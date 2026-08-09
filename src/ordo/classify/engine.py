@@ -1,0 +1,278 @@
+"""Asking, checking, and falling back to triage.
+
+Every way this can go wrong ends in the same place, and that is the design
+rather than a simplification.  A provider that is down, a model that answers
+with prose, an answer that names a category which does not exist, a confidence
+below the threshold, an excerpt that could not be produced at all: each of them
+returns a triage decision carrying the reason.  Nothing here improvises, and
+nothing here raises for an ordinary failure — `classify` always returns a
+`Decision`, for the same reason `route` does, so that "when in doubt, triage"
+cannot be defeated by a call site forgetting to handle a case.
+
+The one exception is `SafetyError`, which is neither caught nor mentioned
+below.  A symlink where a document was expected is not a classification
+problem, and `errors.py` says a safety violation is never swallowed by a
+fallback path — so it travels up through here untouched.
+
+The retry is worth explaining because it is the only place a failure is *not*
+immediately final.  A model that returns something the schema refuses is often
+one nudge away from a valid answer, and the nudge costs one more call: the
+rejection message names the field and what was expected, and goes back in.  A
+second rejection is the end of it.  There is no third attempt, because at that
+point the evidence is that the model cannot answer this question, and spending
+a third inference to confirm that is time the user is waiting for.
+
+The confidence threshold is applied here rather than by the caller, and applies
+in every mode.  An answer below it is not a weak decision to be recorded and
+reviewed; it is the model saying it does not know, which is the same thing as
+no answer at all.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from ordo.classify.prompt import (
+    PROMPT_VERSION,
+    build_messages,
+    render_system_prompt,
+    render_user_prompt,
+)
+from ordo.classify.providers import Provider, ProviderError
+from ordo.classify.schema import Classification, Taxonomy
+from ordo.config.models import TRIAGE_SLUG, Config
+from ordo.errors import ClassificationError
+from ordo.extract.base import ExtractLimits
+from ordo.extract.registry import Registry
+from ordo.extract.runner import ExtractionOutcome, extract_text
+from ordo.pipeline.decision import Decision
+
+__all__ = ["ClassificationOutcome", "Engine"]
+
+#: How many times a provider is asked about one file: the attempt, and one
+#: retry carrying the reason the first answer was refused.
+_MAX_ATTEMPTS = 2
+
+
+@dataclass(frozen=True, slots=True)
+class ClassificationOutcome:
+    """A decision, and everything worth recording about how it was reached.
+
+    Kept separate from `Decision` because these are facts about the *process* —
+    what it cost, what the model was, what the excerpt hashed to — and
+    `Decision` is about the file.  The journal and `ordo stats` want both; the
+    planner wants only the first.
+    """
+
+    decision: Decision
+    #: `None` when nothing was asked, which is the case for every failure that
+    #: happened before the provider was reached.
+    model: str | None = None
+    prompt_version: str = PROMPT_VERSION
+    #: Of the excerpt, not the file.  Part of what a later cache is keyed on.
+    excerpt_hash: str | None = None
+    duration_ms: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    attempts: int = 0
+    extraction: ExtractionOutcome | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Engine:
+    """One provider, one taxonomy, and the rules for using them."""
+
+    provider: Provider
+    taxonomy: Taxonomy
+    config: Config
+    registry: Registry
+    limits: ExtractLimits
+    confidence_threshold: float
+    timeout_seconds: float
+
+    def classify(self, path: Path) -> ClassificationOutcome:
+        """Decide where `path` belongs, or say why it goes to triage.
+
+        Never raises for an ordinary failure.  `SafetyError` from below is the
+        one exception, and it is not caught here either — a symlink where a
+        document was expected is not a classification problem.
+        """
+        started = time.monotonic()
+
+        extraction = extract_text(path, registry=self.registry, limits=self.limits)
+        if extraction.text is None:
+            reason = extraction.failure or "nothing could be read from the file"
+            return self._triage(reason, extraction=extraction, started=started)
+
+        return self._ask(path, extraction, started=started)
+
+    def _ask(
+        self,
+        path: Path,
+        extraction: ExtractionOutcome,
+        *,
+        started: float,
+    ) -> ClassificationOutcome:
+        """Put the question, once, then once more with the complaint."""
+        assert extraction.text is not None
+        system = render_system_prompt(self.taxonomy, self.config)
+        user = render_user_prompt(
+            name=path.name,
+            media_type=extraction.probe.media_type,
+            size_bytes=extraction.probe.size_bytes,
+            excerpt=extraction.text.text,
+            extras=extraction.text.metadata,
+        )
+        schema = self.taxonomy.json_schema()
+
+        rejected: str | None = None
+        prompt_tokens = 0
+        completion_tokens = 0
+
+        for attempt in range(1, _MAX_ATTEMPTS + 1):
+            messages = build_messages(system=system, user=user, rejected=rejected)
+            try:
+                reply = self.provider.complete(
+                    messages,
+                    schema=schema,
+                    timeout_seconds=self.timeout_seconds,
+                )
+            except ProviderError as exc:
+                # The provider is the thing that is broken, and asking it again
+                # with a better-worded question will not fix that.
+                return self._triage(
+                    str(exc),
+                    extraction=extraction,
+                    started=started,
+                    attempts=attempt,
+                )
+
+            prompt_tokens += reply.prompt_tokens
+            completion_tokens += reply.completion_tokens
+
+            try:
+                answer = self._parse(reply.raw)
+            except ClassificationError as exc:
+                rejected = str(exc)
+                if attempt == _MAX_ATTEMPTS:
+                    return self._triage(
+                        f"the model's answer was refused twice: {rejected}",
+                        extraction=extraction,
+                        started=started,
+                        model=reply.model,
+                        attempts=attempt,
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=completion_tokens,
+                    )
+                continue
+
+            return self._accept(
+                answer,
+                extraction=extraction,
+                started=started,
+                model=reply.model,
+                attempts=attempt,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+            )
+
+        raise AssertionError  # pragma: no cover — the loop always returns
+
+    def _parse(self, raw: str) -> Classification:
+        """Read the model's text as JSON, then hold it to the schema.
+
+        A provider enforcing structured output makes the JSON step almost
+        always succeed; almost is why it is checked.
+        """
+        try:
+            payload = json.loads(raw)
+        except ValueError as exc:
+            msg = "the answer was not JSON; reply with a single JSON object and nothing else"
+            raise ClassificationError(msg) from exc
+        return self.taxonomy.validate(payload)
+
+    def _accept(
+        self,
+        answer: Classification,
+        *,
+        extraction: ExtractionOutcome,
+        started: float,
+        model: str,
+        attempts: int,
+        prompt_tokens: int,
+        completion_tokens: int,
+    ) -> ClassificationOutcome:
+        """Take the answer, unless the model said it was unsure.
+
+        A confidence below the threshold is not a weak decision worth recording
+        and reviewing later — it is the model reporting that it does not know,
+        which is the same thing as no answer.  The check applies in every mode,
+        including `auto`, because that is the mode where getting it wrong costs
+        the most.
+        """
+        if answer.confidence < self.confidence_threshold:
+            return self._triage(
+                f"the model was only {answer.confidence:.0%} sure, "
+                f"below the {self.confidence_threshold:.0%} threshold",
+                extraction=extraction,
+                started=started,
+                model=model,
+                attempts=attempts,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+            )
+
+        decision = Decision(
+            category=answer.destination,
+            decided_by="llm_local" if self.provider.is_local else "llm_remote",
+            detail=f"{model} classified the extracted text",
+            title_slug=answer.title_slug,
+            doc_date=answer.doc_date,
+            confidence=answer.confidence,
+            reasoning=answer.reasoning,
+        )
+        return ClassificationOutcome(
+            decision=decision,
+            model=model,
+            excerpt_hash=extraction.excerpt_hash,
+            duration_ms=_elapsed(started),
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            attempts=attempts,
+            extraction=extraction,
+        )
+
+    def _triage(
+        self,
+        reason: str,
+        *,
+        extraction: ExtractionOutcome | None,
+        started: float,
+        model: str | None = None,
+        attempts: int = 0,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+    ) -> ClassificationOutcome:
+        """The one destination every failure shares."""
+        return ClassificationOutcome(
+            decision=Decision(
+                category=TRIAGE_SLUG,
+                decided_by="fallback",
+                detail=reason,
+                confidence=0.0,
+            ),
+            model=model,
+            excerpt_hash=extraction.excerpt_hash if extraction is not None else None,
+            duration_ms=_elapsed(started),
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            attempts=attempts,
+            extraction=extraction,
+        )
+
+
+def _elapsed(started: float) -> int:
+    return int((time.monotonic() - started) * 1000)
