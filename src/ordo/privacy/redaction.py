@@ -1,0 +1,430 @@
+"""Replacing personal data with typed placeholders, before text leaves.
+
+The shape of the problem is that a pattern can only assert *form* and form is
+not evidence.  Eleven digits is a CPF and also an invoice number; sixteen is a
+card and also an order reference.  So every detector here is a pair — a bounded
+pattern that proposes a span, and a function from `ordo.privacy.validators`
+that accepts or rejects it — and a span is only redacted when both agree.  The
+two detectors with no arithmetic available to them, e-mail and CEP, are
+restricted by shape instead, and say so.
+
+**Overlapping spans merge; they do not compete.**  The obvious design is to
+resolve an overlap by picking a winner and dropping the loser, and it has a
+failure mode that is quiet and bad: a short low-value span starting before a
+long high-value one shadows it, and the tail of the long span is written out in
+clear.  Merging cannot do that.  Two spans that touch become one placeholder
+covering the union of both, labelled by whichever detector needed the strongest
+evidence.  A JWT with an e-mail address inside it becomes one `[TOKEN]`, never
+`[TOKEN][EMAIL]` and never a fragment of the token in the open.
+
+**Placeholders are typed, and carry no index.**  `[CNPJ]` tells the classifier
+the document cites a company registration, which is exactly the signal that
+separates an invoice from a payslip, and it does that without disclosing which
+company.  There is deliberately no `[CPF:1]`/`[CPF:2]` numbering: preserving
+which occurrences are the same value is a re-identification aid, and the
+classification task never needs it.
+
+**What this does not do is names.**  There is no detector for "Ana Paula
+Ribeiro", because catching it would need a lexicon, and a lexicon that is
+missing a name fails silently — which is the worst property a privacy control
+can have.  The boundary is stated here, in `PRIVACY.md`, and in the consent
+panel, rather than implied by a list of things that happen to work.
+
+Every pattern uses bounded repetition over character classes with no nested
+quantifier, so catastrophic backtracking is structurally impossible rather than
+merely unobserved.  A property test pins that, and the input has a four
+thousand character ceiling above this anyway.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, field
+from typing import Literal, get_args
+
+from ordo.privacy.validators import (
+    is_assigned_ddd,
+    is_valid_cnpj,
+    is_valid_cpf,
+    is_valid_iban,
+    passes_luhn,
+    shannon_entropy,
+)
+
+__all__ = [
+    "DEFAULT_DETECTORS",
+    "Detector",
+    "PlaceholderKind",
+    "Redaction",
+    "Redactor",
+    "Span",
+    "find_spans",
+    "placeholder_for",
+    "resolve_spans",
+]
+
+#: What a placeholder can say.  A closed set, because it is rendered into a
+#: prompt and read back by a person deciding whether to trust this.
+PlaceholderKind = Literal[
+    "CPF",
+    "CNPJ",
+    "CARD",
+    "IBAN",
+    "PHONE",
+    "EMAIL",
+    "CEP",
+    "PIX",
+    "TOKEN",
+]
+
+#: Priorities, used only to label a merged span.  The order is by how much
+#: evidence a detector had to find, not by how sensitive the data is.
+#:
+#: `CNPJ` sits above `CARD` deliberately: a fourteen-digit number can satisfy
+#: both mod 11 and Luhn, and in the documents ordo actually reads it is a
+#: company registration far more often than a card.  Two mod-11 check digits
+#: are stronger evidence than one Luhn digit either way.
+_PRIORITY: dict[PlaceholderKind, int] = {
+    "TOKEN": 90,
+    "PIX": 80,
+    "IBAN": 70,
+    "CNPJ": 65,
+    "CARD": 60,
+    "CPF": 55,
+    "EMAIL": 30,
+    "PHONE": 20,
+    "CEP": 10,
+}
+
+#: How far back a detector may look for the word that licenses it.  Long enough
+#: to cross a label and its punctuation ("Chave PIX aleatória: ..."), short
+#: enough that a mention two sentences ago does not count.
+_ANCHOR_WINDOW = 48
+
+#: Separators tolerated *inside* an identifier, as a character class fragment.
+#: U+00A0 is here for the same reason it is in the validators: `pdftotext`
+#: emits it between digit groups.
+_SEP = r"[.\-/\s\u00a0]?"
+
+#: Below this, a long alphanumeric run is a word, a path or an identifier
+#: somebody chose.  Above it, nobody typed it by hand.
+_SECRET_ENTROPY = 3.5
+
+_HEX = re.compile(r"\A[0-9a-fA-F]+\Z")
+_SECRET_ANCHOR = re.compile(r"(?i:api|bearer|chave|key|secret|senha|token)")
+_PIX_ANCHOR = re.compile(r"(?i:pix)")
+
+
+@dataclass(frozen=True, slots=True)
+class Span:
+    """A half-open range of `text` that must not be shown, and what it is."""
+
+    start: int
+    end: int
+    kind: PlaceholderKind
+
+    @property
+    def priority(self) -> int:
+        return _PRIORITY[self.kind]
+
+    @property
+    def length(self) -> int:
+        return self.end - self.start
+
+
+@dataclass(frozen=True, slots=True)
+class Detector:
+    """One pattern, and the arithmetic that decides whether it meant anything.
+
+    `verify` receives the matched text alone; `anchor` is matched against the
+    window of text immediately before the span.  A detector with neither is
+    claiming its shape is sufficient on its own, which only e-mail and the
+    prefixed secret formats get to claim.
+    """
+
+    name: str
+    kind: PlaceholderKind
+    pattern: re.Pattern[str]
+    verify: Callable[[str], bool] | None = None
+    anchor: re.Pattern[str] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Redaction:
+    """Text with every accepted span replaced, and a tally of what went."""
+
+    text: str
+    counts: tuple[tuple[PlaceholderKind, int], ...] = ()
+
+    @property
+    def total(self) -> int:
+        return sum(count for _, count in self.counts)
+
+    def merge_counts(self, other: Redaction) -> tuple[tuple[PlaceholderKind, int], ...]:
+        """The two tallies added together, for reporting over several fields."""
+        return _tally([kind for kind, count in (*self.counts, *other.counts) for _ in range(count)])
+
+    def summary(self) -> str:
+        """`"2 CPF, 1 EMAIL"`, or the empty string.  Never a value."""
+        return ", ".join(f"{count} {kind}" for kind, count in self.counts)
+
+
+def placeholder_for(kind: PlaceholderKind) -> str:
+    """The literal text a redacted span is replaced by."""
+    return f"[{kind}]"
+
+
+def _cpf_pattern() -> re.Pattern[str]:
+    return re.compile(rf"(?<!\d)\d{{3}}{_SEP}\d{{3}}{_SEP}\d{{3}}{_SEP}\d{{2}}(?!\d)")
+
+
+def _cnpj_pattern() -> re.Pattern[str]:
+    return re.compile(rf"(?<!\d)\d{{2}}{_SEP}\d{{3}}{_SEP}\d{{3}}{_SEP}\d{{4}}{_SEP}\d{{2}}(?!\d)")
+
+
+# The two verifiers that are not simply a validator live here, above the
+# table rather than below it with the other private helpers: the table
+# names them at import time.  Wrapping them in lambdas to keep the usual
+# ordering would be arranging the code to hide a dependency it has.
+def _is_brazilian_phone(matched: str) -> bool:
+    """Ten or eleven national digits, behind an area code that exists."""
+    digits = re.sub(r"\D", "", matched).removeprefix("55")
+    if len(digits) not in (10, 11):
+        return False
+    if len(set(digits)) == 1:
+        return False
+    # An eleven-digit national number is a mobile, and every mobile gained a
+    # leading 9.  Without it the number is a landline and has ten.
+    if len(digits) == 11 and digits[2] != "9":  # noqa: PLR2004 — the ninth-digit rule
+        return False
+    return is_assigned_ddd(digits[:2])
+
+
+def _looks_random(matched: str) -> bool:
+    """A long run with no structure, which is what a secret looks like."""
+    body = matched.rstrip("=")
+    if _HEX.match(body):
+        # Handled by `token-hex`, which demands a word in front of it.
+        return False
+    return shannon_entropy(body) >= _SECRET_ENTROPY
+
+
+#: The detectors, in no significant order — `resolve_spans` makes the result
+#: independent of which one ran first, and a property test holds it to that.
+DEFAULT_DETECTORS: tuple[Detector, ...] = (
+    Detector(
+        name="cpf",
+        kind="CPF",
+        pattern=_cpf_pattern(),
+        verify=is_valid_cpf,
+    ),
+    Detector(
+        name="cnpj",
+        kind="CNPJ",
+        pattern=_cnpj_pattern(),
+        verify=is_valid_cnpj,
+    ),
+    Detector(
+        name="card",
+        kind="CARD",
+        pattern=re.compile(r"(?<!\d)\d(?:[\s\u00a0-]?\d){12,18}(?!\d)"),
+        verify=passes_luhn,
+    ),
+    Detector(
+        name="iban",
+        kind="IBAN",
+        pattern=re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?:\s?[A-Z0-9]){11,30}(?![A-Za-z0-9])"),
+        verify=is_valid_iban,
+    ),
+    Detector(
+        name="phone",
+        kind="PHONE",
+        # +55 and the parentheses are optional, and the ninth digit is what
+        # separates a mobile from a landline rather than a different format.
+        pattern=re.compile(
+            r"(?<!\d)(?:\+\s?55[\s-]?)?\(?\d{2}\)?[\s\u00a0-]?9?\d{4}[\s\u00a0-]?\d{4}(?!\d)"
+        ),
+        verify=_is_brazilian_phone,
+    ),
+    Detector(
+        name="email",
+        kind="EMAIL",
+        # No checksum exists, so shape is the whole test.  It is a narrow shape.
+        pattern=re.compile(
+            r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,4}"
+        ),
+    ),
+    Detector(
+        name="cep",
+        kind="CEP",
+        # Hyphenated only.  A bare eight-digit run is a CEP exactly as often as
+        # it is a product code, and redacting every one of them would take more
+        # meaning out of an invoice than the postcode puts in.
+        pattern=re.compile(r"(?<!\d)\d{5}-\d{3}(?!\d)"),
+    ),
+    Detector(
+        name="pix-random",
+        kind="PIX",
+        # A PIX key that *is* a CPF, an e-mail or a phone is redacted as that,
+        # because that is what it is.  The random key is the only form with no
+        # detector of its own, and a bare UUID is far more often a document id,
+        # so it needs the word nearby before it counts.
+        pattern=re.compile(
+            r"(?<![0-9a-fA-F-])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}"
+            r"-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![0-9a-fA-F-])"
+        ),
+        anchor=_PIX_ANCHOR,
+    ),
+    Detector(
+        name="token-prefixed",
+        kind="TOKEN",
+        # These prefixes are issued, not chosen, so the shape is conclusive.
+        pattern=re.compile(
+            r"(?<![A-Za-z0-9_-])(?:"
+            r"sk-[A-Za-z0-9_-]{16,96}"
+            r"|gh[pousr]_[A-Za-z0-9]{16,96}"
+            r"|github_pat_[A-Za-z0-9_]{20,96}"
+            r"|AKIA[A-Z0-9]{16}"
+            r"|xox[baprs]-[A-Za-z0-9-]{10,120}"
+            r")(?![A-Za-z0-9_-])"
+        ),
+    ),
+    Detector(
+        name="token-jwt",
+        kind="TOKEN",
+        pattern=re.compile(
+            r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,1024}"
+            r"\.[A-Za-z0-9_-]{8,1024}\.[A-Za-z0-9_=-]{5,1024}(?![A-Za-z0-9_-])"
+        ),
+    ),
+    Detector(
+        name="token-entropy",
+        kind="TOKEN",
+        # The hyphen is deliberately not in the class.  With it, this matches a
+        # bare UUID, which is a document identifier far more often than a
+        # secret — and it would also take the `[PIX]` label off an anchored PIX
+        # key by merging over it.  Hyphenated secrets have issued prefixes and
+        # are caught above.
+        pattern=re.compile(r"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_]{32,256}={0,2}(?![A-Za-z0-9+/_-])"),
+        verify=_looks_random,
+    ),
+    Detector(
+        name="token-hex",
+        kind="TOKEN",
+        # Hex is excluded from the entropy detector so that a SHA-256 digest in
+        # a README survives — including the ones ordo writes itself. With the
+        # word "key" or "senha" in front of it, it is not a digest any more.
+        pattern=re.compile(r"(?<![A-Za-z0-9])[0-9a-fA-F]{32,128}(?![A-Za-z0-9])"),
+        anchor=_SECRET_ANCHOR,
+    ),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Redactor:
+    """The detectors to run, and the text they are allowed to rewrite.
+
+    A value rather than a function so that the engine can hold "redaction is in
+    force" as a thing that either exists or does not, instead of a boolean it
+    might forget to consult.
+    """
+
+    detectors: tuple[Detector, ...] = field(default=DEFAULT_DETECTORS)
+
+    def redact(self, text: str) -> Redaction:
+        """Replace every accepted span in `text` with its placeholder."""
+        spans = resolve_spans(find_spans(text, self.detectors))
+        if not spans:
+            return Redaction(text=text)
+
+        parts: list[str] = []
+        cursor = 0
+        for span in spans:
+            parts.append(text[cursor : span.start])
+            parts.append(placeholder_for(span.kind))
+            cursor = span.end
+        parts.append(text[cursor:])
+        return Redaction(text="".join(parts), counts=_tally([span.kind for span in spans]))
+
+    def redact_pairs(
+        self, pairs: Sequence[tuple[str, str]]
+    ) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[PlaceholderKind, int], ...]]:
+        """Redact the values of key/value metadata, keeping the keys.
+
+        The keys are labels an extractor chose — `author`, `DateTimeOriginal` —
+        and carry nothing about the person.  The values are a PDF's author
+        field and a photograph's camera, and go through exactly what the
+        excerpt goes through.
+        """
+        redacted: list[tuple[str, str]] = []
+        kinds: list[PlaceholderKind] = []
+        for key, value in pairs:
+            result = self.redact(value)
+            redacted.append((key, result.text))
+            kinds.extend(kind for kind, count in result.counts for _ in range(count))
+        return tuple(redacted), _tally(kinds)
+
+
+def find_spans(text: str, detectors: Iterable[Detector] = DEFAULT_DETECTORS) -> tuple[Span, ...]:
+    """Every span every detector proposes and its verifier accepts.
+
+    Overlaps are expected and are not resolved here.  Order of the result
+    follows the order of `detectors`, which `resolve_spans` then discards.
+    """
+    found: list[Span] = []
+    for detector in detectors:
+        for match in detector.pattern.finditer(text):
+            matched = match.group()
+            if detector.verify is not None and not detector.verify(matched):
+                continue
+            if detector.anchor is not None and not _anchored(text, match.start(), detector.anchor):
+                continue
+            found.append(Span(start=match.start(), end=match.end(), kind=detector.kind))
+    return tuple(found)
+
+
+def resolve_spans(spans: Iterable[Span]) -> tuple[Span, ...]:
+    """Merge overlapping spans into disjoint ones, sorted by position.
+
+    The result covers every character any input span covered — that is the
+    property that makes partial exposure impossible — and each merged span is
+    labelled by the highest-priority kind among those that produced it, with a
+    longer span breaking a tie between equals.
+
+    Touching-but-not-overlapping spans stay separate: two adjacent identifiers
+    are two facts about the document, and collapsing them would lose one.
+    """
+    ordered = sorted(spans, key=lambda span: (span.start, -span.end))
+    merged: list[Span] = []
+    for span in ordered:
+        if merged and span.start < merged[-1].end:
+            previous = merged[-1]
+            merged[-1] = Span(
+                start=previous.start,
+                end=max(previous.end, span.end),
+                kind=_stronger(previous, span),
+            )
+            continue
+        merged.append(span)
+    return tuple(merged)
+
+
+def _stronger(left: Span, right: Span) -> PlaceholderKind:
+    """Which of two overlapping spans gets to name the merged one."""
+    if left.priority != right.priority:
+        return left.kind if left.priority > right.priority else right.kind
+    return left.kind if left.length >= right.length else right.kind
+
+
+def _anchored(text: str, start: int, anchor: re.Pattern[str]) -> bool:
+    """Whether the window before `start` licenses a detector that needs one."""
+    return anchor.search(text[max(0, start - _ANCHOR_WINDOW) : start]) is not None
+
+
+def _tally(kinds: Sequence[PlaceholderKind]) -> tuple[tuple[PlaceholderKind, int], ...]:
+    """Counts per kind, ordered by the declared vocabulary for stable output."""
+    counted = Counter(kinds)
+    order: tuple[PlaceholderKind, ...] = get_args(PlaceholderKind)
+    return tuple((kind, counted[kind]) for kind in order if counted[kind])

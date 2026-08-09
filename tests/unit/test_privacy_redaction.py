@@ -1,0 +1,197 @@
+"""What leaves a file, and what stays behind when it does.
+
+The tests are grouped by the two ways this can fail, because they are not
+equally bad.  Missing an identifier is a privacy loss; redacting something that
+was never personal is a loss of the meaning the classifier needs.  So there is
+a class for each, and the second one is longer.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from ordo.privacy.redaction import (
+    DEFAULT_DETECTORS,
+    PlaceholderKind,
+    Redactor,
+    Span,
+    find_spans,
+    placeholder_for,
+    resolve_spans,
+)
+
+#: Valid, and the canonical test values used across the suite.
+CPF = "529.982.247-25"
+CNPJ = "11.222.333/0001-81"
+CARD = "4111 1111 1111 1111"
+IBAN = "GB82 WEST 1234 5698 7654 32"
+
+#: Both a real CPF and a well-formed São Paulo mobile: eleven digits, area code
+#: 11, ninth digit present.  The only genuinely coextensive overlap that occurs
+#: in ordinary text.
+CPF_THAT_IS_ALSO_A_MOBILE = "11987654374"
+
+
+@pytest.fixture
+def redactor() -> Redactor:
+    return Redactor()
+
+
+class TestWhatIsRemoved:
+    """The identifiers that must never reach a provider."""
+
+    @pytest.mark.parametrize(
+        ("text", "kind"),
+        [
+            (f"CPF {CPF}", "CPF"),
+            (f"CNPJ {CNPJ}", "CNPJ"),
+            (f"Cartão {CARD}", "CARD"),
+            (f"Conta {IBAN}", "IBAN"),
+            ("Contato ana.paula@example.com.br", "EMAIL"),
+            ("Fone (11) 98765-4321", "PHONE"),
+            ("Fone (11) 3765-4321", "PHONE"),
+            ("CEP 01310-100", "CEP"),
+            ("Chave PIX: 123e4567-e89b-12d3-a456-426614174000", "PIX"),
+            ("AKIAIOSFODNN7EXAMPLE", "TOKEN"),
+        ],
+    )
+    def test_it_becomes_its_placeholder(
+        self, redactor: Redactor, text: str, kind: PlaceholderKind
+    ) -> None:
+        result = redactor.redact(text)
+        assert placeholder_for(kind) in result.text
+        assert result.counts == ((kind, 1),)
+
+    def test_a_landline_and_a_mobile_are_both_phones(self, redactor: Redactor) -> None:
+        """The ninth digit is what tells them apart, not a different format."""
+        result = redactor.redact("(11) 98765-4321 e (11) 3765-4321")
+        assert result.counts == (("PHONE", 2),)
+
+    def test_a_jwt_goes_whole(self, redactor: Redactor) -> None:
+        token = (
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbmFAZXhhbXBsZS5jb20ifQ"
+            ".dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        )
+        assert redactor.redact(f"Authorization: Bearer {token}").text.endswith("[TOKEN]")
+
+    def test_a_high_entropy_secret_has_no_prefix_to_recognise(self, redactor: Redactor) -> None:
+        secret = "aG9sYUVzdGVFc1VuU2VjcmV0b011eUxhcmdvUXVlTm9UaWVuZQ=="
+        assert redactor.redact(f"senha {secret}").text == "senha [TOKEN]"
+
+    def test_hex_counts_as_a_secret_only_when_something_says_so(self, redactor: Redactor) -> None:
+        digest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        assert redactor.redact(f"sha256 {digest}").text.endswith(digest)
+        assert redactor.redact(f"api key {digest}").text == "api key [TOKEN]"
+
+    def test_a_non_breaking_space_does_not_smuggle_a_cpf_through(self, redactor: Redactor) -> None:
+        assert redactor.redact("CPF 529\u00a0982\u00a0247\u00a025").text == "CPF [CPF]"
+
+
+class TestWhatSurvives:
+    """The false positives.  Each of these destroys meaning if redacted."""
+
+    @pytest.mark.parametrize(
+        ("description", "text"),
+        [
+            ("an eleven-digit invoice number that is not a CPF", "nota fiscal 12345678901"),
+            ("a fourteen-digit order number that is not a CNPJ", "pedido 12345678901234"),
+            ("a sixteen-digit number that fails Luhn", "referência 1234567812345678"),
+            ("a bare eight-digit number that might be a CEP", "código 01310100"),
+            ("an area code Anatel never assigned", "telefone (20) 98765-4321"),
+            ("a version string", "versão 1.2.3.4"),
+            ("an ISO date", "emitido em 2024-03-11"),
+            ("a monetary value", "total R$ 1.234.567,89"),
+            (
+                "a bare UUID, which is a document id far more often than a key",
+                "id 123e4567-e89b-12d3-a456-426614174000",
+            ),
+        ],
+    )
+    def test_it_is_left_alone(self, redactor: Redactor, description: str, text: str) -> None:
+        assert redactor.redact(text).text == text, description
+        assert redactor.redact(text).counts == ()
+
+    def test_a_repdigit_cpf_survives_because_it_was_never_anybodys(
+        self, redactor: Redactor
+    ) -> None:
+        """It satisfies mod 11, so only the blacklist keeps it out."""
+        assert redactor.redact("CPF 111.111.111-11").text == "CPF 111.111.111-11"
+
+    def test_prose_is_untouched(self, redactor: Redactor) -> None:
+        text = "Contrato de prestação de serviços, assinado em três vias."
+        assert redactor.redact(text).text == text
+
+
+class TestOverlaps:
+    """Two detectors claiming the same characters."""
+
+    def test_the_stronger_evidence_names_the_span(self, redactor: Redactor) -> None:
+        """Eleven digits that are both a real CPF and a well-formed mobile."""
+        result = redactor.redact(f"contato {CPF_THAT_IS_ALSO_A_MOBILE}")
+        assert result.counts == (("CPF", 1),)
+
+    def test_a_merged_span_covers_everything_either_span_covered(self) -> None:
+        """The property that makes partial exposure impossible."""
+        spans = (
+            Span(start=0, end=10, kind="EMAIL"),
+            Span(start=4, end=40, kind="TOKEN"),
+        )
+        assert resolve_spans(spans) == (Span(start=0, end=40, kind="TOKEN"),)
+
+    def test_adjacent_spans_stay_separate(self) -> None:
+        """Two identifiers side by side are two facts, not one."""
+        spans = (Span(start=0, end=10, kind="CPF"), Span(start=10, end=20, kind="CPF"))
+        assert len(resolve_spans(spans)) == 2
+
+    def test_a_tie_in_priority_goes_to_the_longer_span(self) -> None:
+        spans = (Span(start=0, end=5, kind="CPF"), Span(start=2, end=30, kind="CPF"))
+        assert resolve_spans(spans) == (Span(start=0, end=30, kind="CPF"),)
+
+    def test_the_result_does_not_depend_on_detector_order(self) -> None:
+        text = f"CPF {CPF} e CNPJ {CNPJ}"
+        forwards = Redactor(detectors=DEFAULT_DETECTORS).redact(text)
+        backwards = Redactor(detectors=tuple(reversed(DEFAULT_DETECTORS))).redact(text)
+        assert forwards.text == backwards.text
+        assert forwards.counts == backwards.counts
+
+
+class TestReporting:
+    """Counting what went, without ever showing it."""
+
+    def test_the_summary_names_kinds_and_never_values(self, redactor: Redactor) -> None:
+        result = redactor.redact(f"{CPF} {CPF} contato ana@example.com")
+        assert result.summary() == "2 CPF, 1 EMAIL"
+        assert "529" not in result.summary()
+
+    def test_nothing_found_is_an_empty_summary(self, redactor: Redactor) -> None:
+        result = redactor.redact("nada aqui")
+        assert result.summary() == ""
+        assert result.total == 0
+
+    def test_counts_follow_the_declared_vocabulary_not_the_text(self, redactor: Redactor) -> None:
+        """Stable output, so a report does not reshuffle between runs."""
+        result = redactor.redact(f"ana@example.com depois {CPF}")
+        assert [kind for kind, _ in result.counts] == ["CPF", "EMAIL"]
+
+
+class TestMetadata:
+    """A PDF's author and a photograph's camera go through the same test."""
+
+    def test_values_are_redacted_and_keys_are_kept(self, redactor: Redactor) -> None:
+        pairs = (("author", f"Ana ({CPF})"), ("producer", "LibreOffice"))
+        redacted, counts = redactor.redact_pairs(pairs)
+        assert redacted == (("author", "Ana ([CPF])"), ("producer", "LibreOffice"))
+        assert counts == (("CPF", 1),)
+
+    def test_no_metadata_is_no_counts(self, redactor: Redactor) -> None:
+        assert redactor.redact_pairs(()) == ((), ())
+
+
+class TestFindSpans:
+    def test_it_proposes_overlaps_and_leaves_them_unresolved(self) -> None:
+        """Resolution is `resolve_spans`' job, and is tested on its own."""
+        spans = find_spans(f"contato {CPF_THAT_IS_ALSO_A_MOBILE}")
+        assert {span.kind for span in spans} == {"CPF", "PHONE"}
+
+    def test_a_verifier_that_refuses_produces_no_span(self) -> None:
+        assert find_spans("nota fiscal 12345678901") == ()
