@@ -1,0 +1,243 @@
+"""Decoding, cleaning and cutting text.
+
+Everything an extractor produces passes through here on its way out, and the
+reason is that the destination is hostile in two directions at once.  The text
+goes into a terminal, where escape sequences and bidirectional overrides
+render; and it goes into a model's prompt, where the same characters are an
+injection vector.  A document whose text reads as one thing visually and is
+another thing lexically is the Trojan Source problem, and it costs nothing to
+make it impossible here rather than reason about it at every consumer.
+
+The decode ladder is ordered rather than statistical.  There is no `chardet`
+and no `charset-normalizer`: those are guessers with a real attack surface, and
+for the population of files this actually sees — overwhelmingly UTF-8, with
+occasional CP1252 legacy — an ordered ladder is smaller and more predictable.
+Guessing wrong costs a few mangled accents inside a four-thousand-character
+excerpt, not data.
+
+`strip_tags` is here rather than in the office extractor because the plain-text
+extractor needs it too, and because it is the piece that lets office documents
+be read with no XML parser at all.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+
+__all__ = [
+    "decode_text",
+    "normalize_text",
+    "strip_tags",
+    "truncate_text",
+]
+
+#: BOM to codec.  The longer marks come first: `\xff\xfe` is a prefix of
+#: `\xff\xfe\x00\x00`, so testing UTF-16 first would decode UTF-32 as UTF-16.
+_BOM_CODECS: tuple[tuple[bytes, str], ...] = (
+    (b"\x00\x00\xfe\xff", "utf-32-be"),
+    (b"\xff\xfe\x00\x00", "utf-32-le"),
+    (b"\xef\xbb\xbf", "utf-8-sig"),
+    (b"\xff\xfe", "utf-16-le"),
+    (b"\xfe\xff", "utf-16-be"),
+)
+
+#: What separates "UTF-8 with a few corrupt bytes" from "not UTF-8 at all".
+#:
+#: The two cases differ in shape, and the ratio is what tells them apart.  A
+#: UTF-8 document that picked up damage has a handful of bad bytes across its
+#: whole length — well under one percent.  A CP1252 document has one wherever
+#: an accent falls, which in Portuguese is every few words, around five
+#: percent.  Accepting the first as UTF-8 keeps the rest of its text intact;
+#: refusing the second is what sends it down to the encoding that actually
+#: reads it, rather than handing back a field of question marks.
+_REPLACEMENT_TOLERANCE = 0.01
+_REPLACEMENT = "\ufffd"
+
+#: Below this many characters the ratio is noise — a single bad byte in one
+#: short line already exceeds any threshold — so the ladder simply continues.
+_MIN_SAMPLE_FOR_TOLERANCE = 200
+
+#: Control characters that survive normalization.  Everything else in C0, and
+#: all of C1, goes: a form feed in an excerpt is noise, and an ESC is the first
+#: byte of a terminal escape sequence.
+_KEEP = frozenset({"\t", "\n"})
+
+#: Unicode general categories deleted outright.
+#:
+#: `Cc` is the control characters.  `Cf` is the format characters, and it is
+#: the one that matters: it holds every bidirectional override and isolate —
+#: the Trojan Source set, which makes text render in an order other than the
+#: one it is stored in — along with the zero-width characters, which are how a
+#: word is split so that a filter misses it while a reader sees it whole.  Both
+#: tricks target a human reading a terminal and a model reading a prompt, and
+#: this excerpt is fed to both.
+#:
+#: Deleting the whole category rather than listing its dangerous members is
+#: deliberate.  A list has to be maintained against a moving standard, and what
+#: the broader rule costs in the meantime — a soft hyphen, an emoji joiner — is
+#: by definition invisible in an excerpt.
+_DELETED_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cs"})
+
+#: U+2028 and U+2029 are the Unicode line and paragraph separators: real
+#: line breaks that are not `\n`, so they are translated rather than deleted.  They
+#: are written as escapes on purpose: a module about characters that are invisible
+#: on screen has no business containing any.
+_LINE_BREAKS = re.compile("\r\n|\r|\f|\v|\u2028|\u2029")
+_HORIZONTAL_RUN = re.compile(r"[ \t]{2,}")
+_BLANK_RUN = re.compile(r"\n{3,}")
+_TRAILING = re.compile(r"[ \t]+$", re.MULTILINE)
+
+#: Markup removal, all bounded.  `[^>]*` is linear and cannot backtrack, so a
+#: megabyte with no closing bracket costs a megabyte of scanning and no more.
+_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+_PROCESSING = re.compile(r"<\?.*?\?>", re.DOTALL)
+_DECLARATION = re.compile(r"<![^>]*>")
+_DROPPED_ELEMENT = re.compile(r"<\s*(script|style)\b[^>]*>.*?<\s*/\s*\1\s*>", re.DOTALL | re.I)
+_ANY_TAG = re.compile(r"<[^>]*>")
+
+#: Tags that end a block of prose, in the three vocabularies this has to
+#: handle: WordprocessingML, OpenDocument, and the HTML the plain-text
+#: extractor sends through.
+_PARAGRAPH_END = re.compile(
+    r"<\s*/\s*(w:p|text:p|text:h|p|div|li|tr|h[1-6]|title)\s*>"
+    r"|<\s*(w:br|text:line-break|br|w:p|text:p)\s*/?\s*>",
+    re.IGNORECASE,
+)
+_TAB = re.compile(r"<\s*(w:tab|text:tab)\s*/?\s*>", re.IGNORECASE)
+
+#: The five XML predefined entities, plus the one HTML name common enough in
+#: office output to be worth resolving.  There is deliberately no general
+#: table: nothing a document itself declares is ever honoured, which is what
+#: makes entity expansion inapplicable rather than merely bounded.
+_NAMED_ENTITIES = {
+    "amp": "&",
+    "lt": "<",
+    "gt": ">",
+    "quot": '"',
+    "apos": "'",
+    "nbsp": " ",
+}
+_ENTITY = re.compile(r"&(#x[0-9a-fA-F]{1,6}|#[0-9]{1,7}|[a-zA-Z]{2,6});")
+
+_MAX_CODE_POINT = 0x10FFFF
+_SURROGATE_RANGE = range(0xD800, 0xE000)
+
+#: How far back `truncate_text` looks for a word boundary rather than cutting
+#: mid-word.  Past this the tidiness is not worth the characters given up.
+_BACKOFF_SHARE = 0.10
+
+
+def decode_text(raw: bytes) -> tuple[str, str]:
+    """Return `(text, encoding name)` for bytes of unknown provenance.
+
+    The ladder, in order: a byte-order mark if there is one, then strict UTF-8,
+    then UTF-8 tolerating a few bad bytes, then CP1252, and finally Latin-1,
+    which cannot fail and therefore terminates the ladder for certain.  The
+    name comes back rather than being discarded because "this was read as
+    latin-1" explains a great deal of otherwise baffling output.
+    """
+    for marker, codec in _BOM_CODECS:
+        if raw.startswith(marker):
+            # The mark is consumed here rather than by the codec: `utf-16-le`
+            # and friends decode it into a stray U+FEFF at the head of the
+            # text, and only the endian-detecting `utf-16` alias strips it.
+            # Naming the endianness and removing the mark ourselves keeps both
+            # the decode and the reported name unambiguous.
+            return raw[len(marker) :].decode(codec, errors="replace"), codec
+
+    try:
+        return raw.decode("utf-8"), "utf-8"
+    except UnicodeDecodeError as exc:
+        # A multibyte sequence chopped by whatever bounded the read is a fact
+        # about the buffer, not about the file.  Drop the stub and carry on.
+        if exc.start >= len(raw) - 3:
+            return raw[: exc.start].decode("utf-8"), "utf-8"
+
+    lossy = raw.decode("utf-8", errors="replace")
+    bad = lossy.count(_REPLACEMENT)
+    if len(lossy) >= _MIN_SAMPLE_FOR_TOLERANCE and bad / len(lossy) <= _REPLACEMENT_TOLERANCE:
+        return lossy, "utf-8"
+
+    try:
+        return raw.decode("cp1252"), "cp1252"
+    except UnicodeDecodeError:
+        return raw.decode("latin-1"), "latin-1"
+
+
+def normalize_text(text: str) -> str:
+    """Return `text` with everything that renders unlike it reads removed.
+
+    Idempotent by construction, which matters because the runner applies this
+    to output that an extractor may already have cleaned.
+    """
+    text = _LINE_BREAKS.sub("\n", text)
+    text = unicodedata.normalize("NFC", text)
+    text = "".join(
+        char
+        for char in text
+        if char in _KEEP or unicodedata.category(char) not in _DELETED_CATEGORIES
+    )
+    text = _HORIZONTAL_RUN.sub(" ", text)
+    text = _TRAILING.sub("", text)
+    text = _BLANK_RUN.sub("\n\n", text)
+    return text.strip()
+
+
+def _resolve_entity(match: re.Match[str]) -> str:
+    """Expand one character reference, or leave it exactly as it was.
+
+    Only the predefined names and numeric references resolve.  A reference
+    outside Unicode or inside the surrogate range is dropped rather than
+    raising, since a malformed document is not an error at this layer.
+    """
+    body = match.group(1)
+    if body.startswith("#"):
+        try:
+            value = int(body[2:], 16) if body[1] in "xX" else int(body[1:])
+        except ValueError:  # pragma: no cover — the pattern already constrains it
+            return match.group(0)
+        if value > _MAX_CODE_POINT or value in _SURROGATE_RANGE:
+            return ""
+        return chr(value)
+    return _NAMED_ENTITIES.get(body.lower(), match.group(0))
+
+
+def strip_tags(markup: str) -> str:
+    """Turn angle-bracket markup into the prose inside it, without a parser.
+
+    Not calling an XML parser is the point, not an optimization.  XXE, billion
+    laughs, quadratic entity blowup, external DTD fetches and parameter-entity
+    tricks are all *inapplicable* to something that never resolves a
+    declaration, where even a hardened parser leaves them merely mitigated.
+    The price is that the document tree cannot be queried — and it never needs
+    to be, because all we want is the words.
+    """
+    markup = _COMMENT.sub("", markup)
+    markup = _PROCESSING.sub("", markup)
+    markup = _DROPPED_ELEMENT.sub(" ", markup)
+    markup = _DECLARATION.sub("", markup)
+    markup = _TAB.sub("\t", markup)
+    markup = _PARAGRAPH_END.sub("\n", markup)
+    markup = _ANY_TAG.sub("", markup)
+    return _ENTITY.sub(_resolve_entity, markup)
+
+
+def truncate_text(text: str, *, max_chars: int) -> tuple[str, bool]:
+    """Return `(text cut to max_chars, whether anything was removed)`.
+
+    Nothing is appended.  An ellipsis would be indistinguishable from content
+    the document actually contained, and the boolean already says that
+    something was left out.
+    """
+    if max_chars <= 0:
+        return "", bool(text)
+    if len(text) <= max_chars:
+        return text, False
+
+    cut = text[:max_chars]
+    floor = max_chars - int(max_chars * _BACKOFF_SHARE)
+    boundary = max(cut.rfind(" "), cut.rfind("\n"))
+    if boundary >= floor:
+        cut = cut[:boundary]
+    return cut.rstrip(), True
