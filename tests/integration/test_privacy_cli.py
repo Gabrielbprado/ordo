@@ -377,3 +377,63 @@ class TestDoctor:
         result = invoke(home, "doctor", extra=local)
 
         assert "consent" not in result.stdout
+
+
+class TestRetentionIsApplied:
+    """By the commands that already write, and by no others."""
+
+    def _expired(self, home: Path) -> int:
+        with Journal(home / "state" / "journal.sqlite3") as journal:
+            record = journal.record(planned(home, "antigo.pdf"), state="applied")
+            with journal.transaction() as cursor:
+                cursor.execute(
+                    "UPDATE operations SET created_at = ? WHERE id = ?",
+                    ("2020-01-01T00:00:00+00:00", record.id),
+                )
+        return record.id
+
+    def _survives(self, home: Path, operation_id: int) -> bool:
+        with Journal(home / "state" / "journal.sqlite3") as journal:
+            return journal.get(operation_id) is not None
+
+    def test_a_scan_removes_what_has_expired_and_says_so(self, home: Path) -> None:
+        operation_id = self._expired(home)
+
+        result = invoke(home, "scan", str(home / "Downloads"))
+
+        assert "retention: removed 1 operation" in result.stdout
+        assert not self._survives(home, operation_id)
+
+    def test_reading_the_history_removes_nothing(self, home: Path) -> None:
+        """Deleting rows somebody is about to read is a bad surprise."""
+        operation_id = self._expired(home)
+
+        invoke(home, "history")
+
+        assert self._survives(home, operation_id)
+
+    def test_exporting_removes_nothing(self, home: Path) -> None:
+        """An export that erased part of what it exported would be indefensible."""
+        operation_id = self._expired(home)
+
+        invoke(home, "export")
+
+        assert self._survives(home, operation_id)
+
+    def test_it_can_be_switched_off(self, home: Path) -> None:
+        operation_id = self._expired(home)
+        off = "\n[journal]\nenforce_retention = false\n"
+
+        result = invoke(home, "scan", str(home / "Downloads"), extra=off)
+
+        assert "retention" not in result.stdout
+        assert self._survives(home, operation_id)
+
+    def test_nothing_expired_is_reported_as_nothing(self, home: Path) -> None:
+        """ "Removed nothing" is not news."""
+        with Journal(home / "state" / "journal.sqlite3") as journal:
+            journal.record(planned(home, "novo.pdf"), state="applied")
+
+        result = invoke(home, "scan", str(home / "Downloads"))
+
+        assert "retention" not in result.stdout

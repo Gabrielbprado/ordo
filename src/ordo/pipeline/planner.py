@@ -60,6 +60,10 @@ def plan_operation(
         decided_by=decision.decided_by,
         decision_detail=decision.detail,
         confidence=decision.confidence,
-        reasoning=decision.reasoning,
+        # Dropped at the boundary rather than earlier, so that `ordo run`
+        # still shows you the model's sentence on screen while nothing about
+        # your document is written to disk.  `decision_detail` survives either
+        # way: it names the layer and the model, not the contents.
+        reasoning=decision.reasoning if config.privacy.keep_reasoning else "",
         mode=config.mode,
     )

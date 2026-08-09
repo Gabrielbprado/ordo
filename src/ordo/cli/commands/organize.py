@@ -17,6 +17,7 @@ from ordo.pipeline.decision import FileCandidate
 from ordo.pipeline.executor import execute
 from ordo.pipeline.planner import plan_operation
 from ordo.pipeline.router import route, should_consider
+from ordo.privacy.retention import enforce_retention
 
 __all__ = ["run_command", "scan_command"]
 
@@ -34,6 +35,7 @@ def run_command(context: AppContext, path: Path, *, dry_run: bool) -> None:
         raise typer.Exit(code=1)
 
     config = _shadowed(context.config) if dry_run else context.config
+    _apply_retention(context, config)
     candidate = FileCandidate.from_path(path)
     content = build_content_layer(config, context.journal, state_dir=context.state_dir)
     outcome = route(candidate, config, content=content)
@@ -83,6 +85,7 @@ def scan_command(
         raise typer.Exit(code=1)
 
     config = context.config if apply else _shadowed(context.config)
+    _apply_retention(context, config)
     folder = _folder_for(config, directory)
     content = build_content_layer(config, context.journal, state_dir=context.state_dir)
 
@@ -181,3 +184,23 @@ def _print_scan(
         console.print(f"[green]{applied} moved[/green]")
     if failures:
         console.print(f"[red]{failures} failed[/red]")
+
+
+def _apply_retention(context: AppContext, config: Config) -> None:
+    """Apply `retention_days` once, here, because there is no daemon yet.
+
+    Only the commands that already open the journal to write do this — never
+    `history`, `explain`, `stats` or `export`, where silently deleting rows
+    somebody is about to read would be a bad surprise and, in the last case,
+    indefensible.
+
+    Silent unless something went, since "removed nothing" is not news.
+    """
+    report = enforce_retention(context.journal, config)
+    if report is None:
+        return
+    console.print(
+        f"[dim]retention: removed {report.operations} operation(s) and "
+        f"{report.classifications} remembered classification(s) "
+        f"older than {config.journal.retention_days} days[/dim]"
+    )

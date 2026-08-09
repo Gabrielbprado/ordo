@@ -19,6 +19,8 @@ from ordo.config.loader import parse_config
 from ordo.config.models import Config
 from ordo.journal.cache import ClassificationCache
 from ordo.journal.store import Journal, PlannedOperation
+from ordo.pipeline.decision import Decision, FileCandidate
+from ordo.pipeline.planner import plan_operation
 from ordo.privacy.retention import (
     UNTOUCHED,
     PurgeRefusedError,
@@ -201,3 +203,41 @@ class TestTheDisclosure:
 
     def test_every_entry_explains_itself(self) -> None:
         assert all(len(why) > 20 for _, why in UNTOUCHED)
+
+
+class TestKeepReasoning:
+    """Dropping the model's prose about your documents, at the boundary."""
+
+    def test_it_is_written_by_default(self, tmp_path: Path) -> None:
+        source = tmp_path / "Downloads" / "nota.txt"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text("uma nota", encoding="utf-8")
+        config = build_config(tmp_path)
+        decision = Decision(
+            category="_triagem",
+            decided_by="llm_local",
+            detail="qwen classified the extracted text",
+            reasoning="fatura do cartao de credito de marco",
+        )
+
+        operation = plan_operation(FileCandidate.from_path(source), decision, config)
+
+        assert operation.reasoning == "fatura do cartao de credito de marco"
+
+    def test_it_can_be_dropped_before_it_reaches_disk(self, tmp_path: Path) -> None:
+        """`decision_detail` survives: it names the layer, not the contents."""
+        source = tmp_path / "Downloads" / "nota.txt"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text("uma nota", encoding="utf-8")
+        config = build_config(tmp_path, extra="\n[privacy]\nkeep_reasoning = false\n")
+        decision = Decision(
+            category="_triagem",
+            decided_by="llm_local",
+            detail="qwen classified the extracted text",
+            reasoning="fatura do cartao de credito de marco",
+        )
+
+        operation = plan_operation(FileCandidate.from_path(source), decision, config)
+
+        assert operation.reasoning == ""
+        assert operation.decision_detail == "qwen classified the extracted text"

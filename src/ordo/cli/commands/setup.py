@@ -28,6 +28,7 @@ from ordo.extract.sandbox import tool_available
 from ordo.journal.reconcile import reconcile
 from ordo.journal.store import Journal
 from ordo.privacy.consent import describe_mismatch, load_consent
+from ordo.privacy.retention import enforce_retention
 from ordo.safety.forbidden import forbidden_reason
 from ordo.safety.fsops import ensure_directory
 from ordo.trash import trash_root_for
@@ -229,6 +230,7 @@ def _run_checks(context: AppContext) -> list[Check]:
     checks.extend(_check_privacy(context, config))
     checks.append(_check_trash())
     checks.extend(_check_journal(context))
+    _sweep_expired(context, config)
     return checks
 
 
@@ -614,3 +616,16 @@ def _check_journal(context: AppContext) -> list[Check]:
             )
         )
     return checks
+
+
+def _sweep_expired(context: AppContext, config: Config) -> None:
+    """Apply retention while we are here, since `doctor` already reported it.
+
+    `doctor` is one of the three commands that opens the journal to write, and
+    it is the one people run when something looks wrong — which makes it the
+    place a backlog of expired rows is most likely to be noticed and cleared.
+    """
+    try:
+        enforce_retention(context.journal, config)
+    except OrdoError:  # pragma: no cover — the journal check already reported it
+        return

@@ -19,7 +19,7 @@ The file is hashed once, here, and the digest travels back out in the
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ordo.classify.engine import Engine
@@ -59,6 +59,10 @@ class ContentClassifier:
     #: `None` disables remembering entirely.  Correct either way — the cache is
     #: an optimization, never a source of truth.
     cache: ClassificationCache | None = None
+    #: Whether the model's prose about the document may be stored.  A cache
+    #: entry is still worth keeping without it: the destination, the slug and
+    #: the confidence are what save the next inference.
+    keep_reasoning: bool = True
 
     @property
     def prompt_version(self) -> str:
@@ -91,7 +95,11 @@ class ContentClassifier:
                 content_hash=digest,
                 taxonomy_fingerprint=self.engine.taxonomy.fingerprint,
                 prompt_version=self.prompt_version,
-                decision=outcome.decision,
+                decision=(
+                    outcome.decision
+                    if self.keep_reasoning
+                    else replace(outcome.decision, reasoning="")
+                ),
                 model=outcome.model,
                 duration_ms=outcome.duration_ms,
                 prompt_tokens=outcome.prompt_tokens,
@@ -183,7 +191,11 @@ def build_content_layer(
         redactor=_redactor_for(provider, config),
     )
     cache = ClassificationCache(journal) if config.classify.cache else None
-    return ContentClassifier(engine=engine, cache=cache)
+    return ContentClassifier(
+        engine=engine,
+        cache=cache,
+        keep_reasoning=config.privacy.keep_reasoning,
+    )
 
 
 def _redactor_for(provider: Provider, config: Config) -> Redactor | None:
