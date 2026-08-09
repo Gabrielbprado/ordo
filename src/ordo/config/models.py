@@ -28,6 +28,7 @@ __all__ = [
     "CATEGORY_SLUG_PATTERN",
     "TRIAGE_SLUG",
     "Category",
+    "ClassifyConfig",
     "Config",
     "ExtractConfig",
     "JournalConfig",
@@ -285,6 +286,71 @@ class ExtractConfig(_Strict):
         return self.max_member_size_mb * 1024 * 1024
 
 
+class ClassifyConfig(_Strict):
+    """Whether to ask a model where a file belongs, and under what terms.
+
+    Off by default, and that is the same rule shadow mode follows: a feature
+    that reads your documents should be switched on deliberately rather than
+    inherited from an installer.  With `enabled = false` ordo behaves exactly
+    as it did before there was a classifier — rules, then triage.
+
+    Only `local` exists as a provider.  A remote one needs consent recorded and
+    personal data redacted before an excerpt may leave the machine, and neither
+    exists yet; shipping the option first would be an invitation to use it
+    without them.
+    """
+
+    enabled: bool = False
+    provider: Literal["local"] = "local"
+    model: str = Field(default="qwen2.5:7b", min_length=1, max_length=120)
+    host: str = Field(default="http://127.0.0.1:11434", min_length=1)
+    #: Two minutes because the first call after a boot loads several gigabytes
+    #: of weights and takes most of a minute; warm calls are well under one.
+    #: A tighter value would fail once per session, on the call a user is most
+    #: likely watching, and read as broken rather than slow.
+    timeout_seconds: float = Field(default=120.0, gt=0, le=600)
+    #: Below this, the answer is treated as "I do not know" and the file goes
+    #: to triage.  Applied in every mode, including `auto`.
+    confidence_threshold: float = Field(default=0.6, ge=0, le=1)
+    cache: bool = True
+    #: Consecutive provider failures before ordo stops asking for a while.
+    #: Without it, a folder of two hundred files means two hundred timeouts.
+    failure_threshold: int = Field(default=3, ge=1, le=100)
+    cooldown_seconds: float = Field(default=60.0, gt=0, le=3600)
+
+    @field_validator("host")
+    @classmethod
+    def _host_must_be_http(cls, value: str) -> str:
+        if not value.startswith(("http://", "https://")):
+            msg = f"host {value!r} must start with http:// or https://"
+            raise ValueError(msg)
+        return value
+
+    @model_validator(mode="after")
+    def _a_local_provider_must_stay_on_this_machine(self) -> ClassifyConfig:
+        """The `local` provider is only local if its host is.
+
+        Pointing it at another machine would send excerpts over the network
+        under a name that says they do not, which is exactly the confusion the
+        consent record in a later phase exists to prevent.
+
+        There is no `provider != "local"` guard here because there is no other
+        provider: the field is a one-value `Literal`, so the branch would be
+        unreachable.  Whoever adds the second one writes the check then, with
+        the case in front of them.
+        """
+        host = self.host.removeprefix("https://").removeprefix("http://")
+        hostname = host.split("/")[0].split(":")[0]
+        if hostname not in ("127.0.0.1", "localhost", "::1", "[::1]"):
+            msg = (
+                f"provider is 'local' but host {self.host} is not this machine; "
+                "sending excerpts elsewhere needs a remote provider, which ordo "
+                "does not offer until consent and redaction exist"
+            )
+            raise ValueError(msg)
+        return self
+
+
 class SafetyConfig(_Strict):
     """Knobs that change how removals are handled.
 
@@ -315,6 +381,7 @@ class Config(_Strict):
     rules: tuple[Rule, ...] = ()
     naming: NamingConfig = NamingConfig()
     extract: ExtractConfig = ExtractConfig()
+    classify: ClassifyConfig = ClassifyConfig()
     safety: SafetyConfig = SafetyConfig()
     journal: JournalConfig = JournalConfig()
 

@@ -319,6 +319,62 @@ class TestExtractSection:
         assert section.max_output_bytes >= section.max_chars * 4
 
 
+class TestClassifySection:
+    """The `[classify]` section, and the two things it refuses."""
+
+    def test_it_is_off_by_default(self, tmp_path: Path) -> None:
+        """A feature that reads your documents is switched on deliberately."""
+        section = parse_config(minimal(tmp_path)).classify
+        assert section.enabled is False
+
+    def test_the_defaults_are_what_the_documentation_says(self, tmp_path: Path) -> None:
+        section = parse_config(minimal(tmp_path)).classify
+        assert section.provider == "local"
+        assert section.model == "qwen2.5:7b"
+        assert section.host == "http://127.0.0.1:11434"
+        assert section.timeout_seconds == 120.0
+        assert section.confidence_threshold == 0.6
+        assert section.cache is True
+
+    def test_values_can_be_overridden(self, tmp_path: Path) -> None:
+        extra = '\n[classify]\nenabled = true\nmodel = "gemma3:4b"\nconfidence_threshold = 0.8\n'
+        section = parse_config(minimal(tmp_path, extra=extra)).classify
+        assert section.enabled is True
+        assert section.model == "gemma3:4b"
+        assert section.confidence_threshold == 0.8
+
+    def test_a_local_provider_pointed_at_another_machine_is_refused(self, tmp_path: Path) -> None:
+        """Otherwise excerpts cross the network under a name that says they do not."""
+        extra = '\n[classify]\nhost = "http://192.168.1.50:11434"\n'
+        with pytest.raises(ConfigError, match="not this machine"):
+            parse_config(minimal(tmp_path, extra=extra))
+
+    def test_localhost_by_name_is_accepted(self, tmp_path: Path) -> None:
+        extra = '\n[classify]\nhost = "http://localhost:11434"\n'
+        assert parse_config(minimal(tmp_path, extra=extra)).classify.host.endswith("11434")
+
+    def test_a_host_that_is_not_http_is_refused(self, tmp_path: Path) -> None:
+        extra = '\n[classify]\nhost = "127.0.0.1:11434"\n'
+        with pytest.raises(ConfigError, match="http://"):
+            parse_config(minimal(tmp_path, extra=extra))
+
+    def test_a_remote_provider_cannot_be_named_yet(self, tmp_path: Path) -> None:
+        """It would be an invitation to use it before consent and redaction exist."""
+        extra = '\n[classify]\nprovider = "openai"\n'
+        with pytest.raises(ConfigError, match="local"):
+            parse_config(minimal(tmp_path, extra=extra))
+
+    def test_a_threshold_outside_zero_to_one_is_refused(self, tmp_path: Path) -> None:
+        extra = "\n[classify]\nconfidence_threshold = 1.5\n"
+        with pytest.raises(ConfigError, match="at most 1"):
+            parse_config(minimal(tmp_path, extra=extra))
+
+    def test_an_unknown_key_is_a_typo(self, tmp_path: Path) -> None:
+        extra = "\n[classify]\nmodell = 3\n"
+        with pytest.raises(ConfigError, match="does not know this key"):
+            parse_config(minimal(tmp_path, extra=extra))
+
+
 class TestLoadFromDisk:
     def test_loads_an_existing_file(self, tmp_path: Path) -> None:
         path = tmp_path / "config.toml"
