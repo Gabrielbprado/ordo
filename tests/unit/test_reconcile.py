@@ -1,0 +1,274 @@
+"""Tests for crash reconciliation.
+
+Each test sets up the filesystem exactly as a crash at a particular instant
+would leave it, then asserts that reconciliation restores the invariant: the
+content exists in exactly one live place, and the journal says where.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from ordo.journal.reconcile import reconcile
+from ordo.journal.store import Journal, PlannedOperation
+from ordo.safety.fsops import hash_file
+
+CONTENT = "conteudo da nota fiscal"
+
+
+@pytest.fixture
+def workspace(tmp_path: Path) -> tuple[Path, Path]:
+    downloads = tmp_path / "Downloads"
+    documents = tmp_path / "Documentos"
+    downloads.mkdir()
+    documents.mkdir()
+    return downloads, documents
+
+
+@pytest.fixture
+def journal(tmp_path: Path) -> Iterator[Journal]:
+    with Journal(tmp_path / "journal.sqlite3") as opened:
+        yield opened
+
+
+def pending_operation(
+    journal: Journal, source: Path, destination: Path, *, content: str = CONTENT
+) -> int:
+    """Write the journal row exactly as the executor would, before moving."""
+    probe = source if source.exists() else destination
+    digest, size = hash_file(probe)
+    record = journal.record(
+        PlannedOperation(
+            source_path=source,
+            planned_path=destination,
+            content_hash=digest,
+            hash_algorithm="blake3" if len(digest) == 64 else "sha256",
+            size_bytes=size,
+            mtime_ns=probe.stat().st_mtime_ns,
+            category="nf",
+            decided_by="rule",
+            mode="auto",
+        ),
+        state="pending",
+    )
+    return record.id
+
+
+class TestCrashAfterTheMoveCompleted:
+    def test_marks_the_operation_applied(
+        self, journal: Journal, workspace: tuple[Path, Path]
+    ) -> None:
+        downloads, documents = workspace
+        source = downloads / "nota.pdf"
+        destination = documents / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        operation_id = pending_operation(journal, source, destination)
+
+        # The crash happened between the move and the journal update.
+        source.rename(destination)
+
+        report = reconcile(journal)
+
+        stored = journal.get(operation_id)
+        assert stored is not None
+        assert stored.state == "applied"
+        assert stored.applied_path == destination
+        assert len(report.completed) == 1
+        assert report.unresolved == []
+
+    def test_finds_the_numbered_variant_the_move_actually_claimed(
+        self, journal: Journal, workspace: tuple[Path, Path]
+    ) -> None:
+        # A collision meant the file landed at nota-2.pdf, and the journal
+        # only ever recorded the planned name.
+        downloads, documents = workspace
+        source = downloads / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        (documents / "nota.pdf").write_text("outro arquivo", encoding="utf-8")
+        operation_id = pending_operation(journal, source, documents / "nota.pdf")
+
+        source.rename(documents / "nota-2.pdf")
+
+        reconcile(journal)
+
+        stored = journal.get(operation_id)
+        assert stored is not None
+        assert stored.state == "applied"
+        assert stored.applied_path == documents / "nota-2.pdf"
+
+    def test_does_not_mistake_a_same_sized_different_file_for_the_move(
+        self, journal: Journal, workspace: tuple[Path, Path]
+    ) -> None:
+        downloads, documents = workspace
+        source = downloads / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        operation_id = pending_operation(journal, source, documents / "nota.pdf")
+
+        # Something else wrote a file of the same size at the destination.
+        (documents / "nota.pdf").write_text("x" * len(CONTENT), encoding="utf-8")
+
+        reconcile(journal)
+
+        stored = journal.get(operation_id)
+        assert stored is not None
+        assert stored.state == "failed", "only a hash match counts as the move having happened"
+        assert source.exists()
+
+
+class TestCrashBetweenCopyAndSourceRemoval:
+    def test_removes_the_verified_leftover_source(
+        self, journal: Journal, workspace: tuple[Path, Path]
+    ) -> None:
+        downloads, documents = workspace
+        source = downloads / "nota.pdf"
+        destination = documents / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        operation_id = pending_operation(journal, source, destination)
+
+        # The cross-device copy finished but the source was never unlinked.
+        destination.write_text(CONTENT, encoding="utf-8")
+
+        reconcile(journal)
+
+        stored = journal.get(operation_id)
+        assert stored is not None
+        assert stored.state == "applied"
+        assert destination.read_text(encoding="utf-8") == CONTENT
+        assert not source.exists(), "the duplicate must not be left behind"
+
+    def test_can_send_the_leftover_source_to_the_trash_instead(
+        self, journal: Journal, workspace: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        downloads, documents = workspace
+        monkeypatch.setenv("XDG_DATA_HOME", str(documents.parent / "xdg"))
+        source = downloads / "nota.pdf"
+        destination = documents / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        pending_operation(journal, source, destination)
+        destination.write_text(CONTENT, encoding="utf-8")
+
+        reconcile(journal, duplicate_disposal="trash")
+
+        assert not source.exists()
+        trashed = documents.parent / "xdg" / "Trash" / "files" / "nota.pdf"
+        assert trashed.read_text(encoding="utf-8") == CONTENT
+
+    def test_leaves_a_source_that_changed_since_the_move_began(
+        self, journal: Journal, workspace: tuple[Path, Path]
+    ) -> None:
+        downloads, documents = workspace
+        source = downloads / "nota.pdf"
+        destination = documents / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        pending_operation(journal, source, destination)
+
+        destination.write_text(CONTENT, encoding="utf-8")
+        source.write_text("o usuario reescreveu este arquivo", encoding="utf-8")
+
+        reconcile(journal)
+
+        assert source.exists(), "a file that is no longer the recorded one is not ours to remove"
+        assert source.read_text(encoding="utf-8") == "o usuario reescreveu este arquivo"
+
+
+class TestCrashBeforeAnythingHappened:
+    def test_rolls_the_operation_back(self, journal: Journal, workspace: tuple[Path, Path]) -> None:
+        downloads, documents = workspace
+        source = downloads / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        operation_id = pending_operation(journal, source, documents / "nota.pdf")
+
+        report = reconcile(journal)
+
+        stored = journal.get(operation_id)
+        assert stored is not None
+        assert stored.state == "failed"
+        assert source.read_text(encoding="utf-8") == CONTENT
+        assert len(report.rolled_back) == 1
+
+    def test_missing_destination_directory_is_not_fatal(
+        self, journal: Journal, workspace: tuple[Path, Path]
+    ) -> None:
+        downloads, documents = workspace
+        source = downloads / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        operation_id = pending_operation(journal, source, documents / "sumiu" / "nota.pdf")
+
+        reconcile(journal)
+
+        stored = journal.get(operation_id)
+        assert stored is not None
+        assert stored.state == "failed"
+        assert source.exists()
+
+
+class TestContentMissingEverywhere:
+    def test_is_reported_rather_than_guessed_at(
+        self, journal: Journal, workspace: tuple[Path, Path]
+    ) -> None:
+        downloads, documents = workspace
+        source = downloads / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        operation_id = pending_operation(journal, source, documents / "nota.pdf")
+
+        # Something outside ordo took the file away.
+        source.unlink()
+
+        report = reconcile(journal)
+
+        stored = journal.get(operation_id)
+        assert stored is not None
+        assert stored.state == "failed"
+        assert stored.error is not None
+        assert "something other than ordo" in stored.error
+        assert len(report.unresolved) == 1
+
+
+class TestTemporaryFileSweep:
+    def test_removes_abandoned_temporaries(
+        self, journal: Journal, workspace: tuple[Path, Path]
+    ) -> None:
+        downloads, documents = workspace
+        source = downloads / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        pending_operation(journal, source, documents / "nota.pdf")
+
+        orphan = documents / ".ordo-tmp-deadbeef"
+        orphan.write_text("copia parcial", encoding="utf-8")
+        old = time.time() - 7200
+        os.utime(orphan, (old, old))
+
+        report = reconcile(journal)
+
+        assert not orphan.exists()
+        assert report.removed_temp_files == [orphan]
+
+    def test_leaves_recent_temporaries_alone(
+        self, journal: Journal, workspace: tuple[Path, Path]
+    ) -> None:
+        # A temporary that is seconds old may belong to a move happening right
+        # now in another process.
+        downloads, documents = workspace
+        source = downloads / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        pending_operation(journal, source, documents / "nota.pdf")
+
+        fresh = documents / ".ordo-tmp-inflight"
+        fresh.write_text("copia em andamento", encoding="utf-8")
+
+        report = reconcile(journal)
+
+        assert fresh.exists()
+        assert report.removed_temp_files == []
+
+
+class TestCleanJournal:
+    def test_nothing_pending_means_nothing_to_do(self, journal: Journal) -> None:
+        report = reconcile(journal)
+        assert report.is_clean
+        assert report.total == 0

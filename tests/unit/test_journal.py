@@ -1,0 +1,224 @@
+"""Unit tests for the operation journal."""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from ordo.errors import JournalError
+from ordo.journal.schema import SCHEMA_VERSION
+from ordo.journal.store import Journal, PlannedOperation
+
+
+@pytest.fixture
+def journal(tmp_path: Path) -> Iterator[Journal]:
+    with Journal(tmp_path / "state" / "journal.sqlite3") as opened:
+        yield opened
+
+
+def planned(tmp_path: Path, name: str = "nota.pdf", **overrides: object) -> PlannedOperation:
+    defaults: dict[str, object] = {
+        "source_path": tmp_path / "Downloads" / name,
+        "planned_path": tmp_path / "Documentos" / name,
+        "content_hash": "a" * 64,
+        "hash_algorithm": "sha256",
+        "size_bytes": 1234,
+        "mtime_ns": 1_700_000_000_000_000_000,
+        "category": "nf",
+        "decided_by": "rule",
+        "mode": "auto",
+    }
+    defaults.update(overrides)
+    return PlannedOperation(**defaults)  # type: ignore[arg-type]
+
+
+class TestSchema:
+    def test_creates_the_database_and_its_parent_directory(self, tmp_path: Path) -> None:
+        path = tmp_path / "deep" / "nested" / "journal.sqlite3"
+        with Journal(path):
+            pass
+        assert path.exists()
+
+    def test_records_its_schema_version(self, journal: Journal) -> None:
+        version = journal._connection.execute("PRAGMA user_version").fetchone()[0]
+        assert version == SCHEMA_VERSION
+
+    def test_uses_wal_and_full_synchronous(self, journal: Journal) -> None:
+        mode = journal._connection.execute("PRAGMA journal_mode").fetchone()[0]
+        sync = journal._connection.execute("PRAGMA synchronous").fetchone()[0]
+        assert mode.lower() == "wal"
+        assert sync == 2, "synchronous=FULL is what makes the pending row survive a power cut"
+
+    def test_reopening_is_idempotent(self, tmp_path: Path) -> None:
+        path = tmp_path / "journal.sqlite3"
+        with Journal(path) as first:
+            first.record(planned(tmp_path), state="applied")
+        with Journal(path) as second:
+            assert len(second.recent()) == 1
+
+    def test_refuses_a_journal_from_a_newer_ordo(self, tmp_path: Path) -> None:
+        path = tmp_path / "journal.sqlite3"
+        with Journal(path):
+            pass
+
+        connection = sqlite3.connect(path)
+        connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 5}")
+        connection.close()
+
+        with pytest.raises(JournalError, match="newer ordo"):
+            Journal(path)
+
+
+class TestRecording:
+    def test_round_trips_every_field(self, journal: Journal, tmp_path: Path) -> None:
+        operation = planned(
+            tmp_path,
+            category="boletos",
+            decided_by="rule",
+            decision_detail="rule 'boletos' matched extension pdf",
+            confidence=None,
+            reasoning="",
+        )
+        record = journal.record(operation, state="pending")
+
+        assert record.id > 0
+        assert record.state == "pending"
+        assert record.source_path == operation.source_path
+        assert record.planned_path == operation.planned_path
+        assert record.source_name == "nota.pdf"
+        assert record.category == "boletos"
+        assert record.decision_detail == "rule 'boletos' matched extension pdf"
+        assert record.applied_path is None
+        assert record.created_at.endswith("+00:00")
+        assert journal.get(record.id) == record
+
+    def test_each_operation_gets_a_distinct_uuid(self, journal: Journal, tmp_path: Path) -> None:
+        first = journal.record(planned(tmp_path), state="pending")
+        second = journal.record(planned(tmp_path), state="pending")
+        assert first.uuid != second.uuid
+
+    def test_mark_applied_closes_the_crash_window(self, journal: Journal, tmp_path: Path) -> None:
+        record = journal.record(planned(tmp_path), state="pending")
+        landed = tmp_path / "Documentos" / "nota-2.pdf"
+
+        journal.mark_applied(record.id, applied_path=landed, cross_filesystem=True)
+
+        stored = journal.get(record.id)
+        assert stored is not None
+        assert stored.state == "applied"
+        assert stored.applied_path == landed
+        assert stored.final_path == landed
+        assert stored.cross_filesystem is True
+        assert stored.applied_at is not None
+        assert journal.pending() == []
+
+    def test_mark_failed_records_the_reason(self, journal: Journal, tmp_path: Path) -> None:
+        record = journal.record(planned(tmp_path), state="pending")
+        journal.mark_failed(record.id, "destination disappeared")
+
+        stored = journal.get(record.id)
+        assert stored is not None
+        assert stored.state == "failed"
+        assert stored.error == "destination disappeared"
+
+    def test_mark_undone_timestamps_the_reversal(self, journal: Journal, tmp_path: Path) -> None:
+        record = journal.record(planned(tmp_path), state="applied")
+        journal.mark_undone(record.id)
+
+        stored = journal.get(record.id)
+        assert stored is not None
+        assert stored.state == "undone"
+        assert stored.undone_at is not None
+
+    def test_updating_an_unknown_operation_is_an_error(self, journal: Journal) -> None:
+        with pytest.raises(JournalError, match="no operation with id"):
+            journal.mark_failed(999, "nope")
+
+    def test_final_path_falls_back_to_the_plan(self, journal: Journal, tmp_path: Path) -> None:
+        record = journal.record(planned(tmp_path), state="planned")
+        assert record.final_path == tmp_path / "Documentos" / "nota.pdf"
+
+
+class TestQuerying:
+    def test_recent_returns_newest_first(self, journal: Journal, tmp_path: Path) -> None:
+        for name in ("a.pdf", "b.pdf", "c.pdf"):
+            journal.record(planned(tmp_path, name), state="applied")
+
+        names = [r.source_name for r in journal.recent()]
+        assert names == ["c.pdf", "b.pdf", "a.pdf"]
+
+    def test_recent_honours_the_limit(self, journal: Journal, tmp_path: Path) -> None:
+        for name in ("a.pdf", "b.pdf", "c.pdf"):
+            journal.record(planned(tmp_path, name), state="applied")
+        assert len(journal.recent(limit=2)) == 2
+
+    def test_recent_filters_by_state(self, journal: Journal, tmp_path: Path) -> None:
+        journal.record(planned(tmp_path, "a.pdf"), state="applied")
+        journal.record(planned(tmp_path, "b.pdf"), state="planned")
+
+        found = journal.recent(states=["planned"])
+        assert [r.source_name for r in found] == ["b.pdf"]
+
+    def test_recent_filters_by_time(self, journal: Journal, tmp_path: Path) -> None:
+        journal.record(planned(tmp_path, "antigo.pdf"), state="applied")
+
+        future = datetime.now(UTC) + timedelta(hours=1)
+        assert journal.recent(since=future) == []
+        assert len(journal.recent(since=datetime.now(UTC) - timedelta(hours=1))) == 1
+
+    def test_last_applied_ignores_other_states(self, journal: Journal, tmp_path: Path) -> None:
+        journal.record(planned(tmp_path, "aplicado.pdf"), state="applied")
+        journal.record(planned(tmp_path, "planejado.pdf"), state="planned")
+
+        last = journal.last_applied()
+        assert last is not None
+        assert last.source_name == "aplicado.pdf"
+
+    def test_last_applied_is_none_on_an_empty_journal(self, journal: Journal) -> None:
+        assert journal.last_applied() is None
+
+    def test_count_by_state(self, journal: Journal, tmp_path: Path) -> None:
+        journal.record(planned(tmp_path, "a.pdf"), state="applied")
+        journal.record(planned(tmp_path, "b.pdf"), state="applied")
+        journal.record(planned(tmp_path, "c.pdf"), state="planned")
+
+        assert journal.count_by_state() == {"applied": 2, "planned": 1}
+
+
+class TestRetention:
+    def test_purges_old_terminal_operations(self, journal: Journal, tmp_path: Path) -> None:
+        old = journal.record(planned(tmp_path, "antigo.pdf"), state="applied")
+        journal._connection.execute(
+            "UPDATE operations SET created_at = ? WHERE id = ?",
+            ((datetime.now(UTC) - timedelta(days=200)).isoformat(), old.id),
+        )
+        recent = journal.record(planned(tmp_path, "novo.pdf"), state="applied")
+
+        removed = journal.purge_older_than(180)
+
+        assert removed == 1
+        assert journal.get(old.id) is None
+        assert journal.get(recent.id) is not None
+
+    def test_never_purges_a_pending_operation(self, journal: Journal, tmp_path: Path) -> None:
+        # A pending row describes a file whose fate is unresolved; dropping it
+        # would strand that file with nothing to reconcile against.
+        stuck = journal.record(planned(tmp_path, "preso.pdf"), state="pending")
+        journal._connection.execute(
+            "UPDATE operations SET created_at = ? WHERE id = ?",
+            ((datetime.now(UTC) - timedelta(days=900)).isoformat(), stuck.id),
+        )
+
+        assert journal.purge_older_than(1) == 0
+        assert journal.get(stuck.id) is not None
+
+    def test_purge_all_empties_the_journal(self, journal: Journal, tmp_path: Path) -> None:
+        journal.record(planned(tmp_path, "a.pdf"), state="applied")
+        journal.record(planned(tmp_path, "b.pdf"), state="pending")
+
+        assert journal.purge_all() == 2
+        assert journal.recent() == []

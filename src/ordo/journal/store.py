@@ -1,0 +1,415 @@
+"""The operation journal.
+
+Every move ordo makes is written here before it happens and updated after it
+finishes.  That ordering is the whole point: a row in `pending` with no
+matching row transition means the process died mid-operation, and
+`ordo.journal.reconcile` can work out what really happened by looking at the
+filesystem.  Without the write-ahead record there would be nothing to
+reconcile against, and "undo" would be guesswork.
+
+`synchronous=FULL` is deliberate.  It is slower than the usual WAL default,
+but ordo writes a handful of rows per file, not thousands per second, and the
+whole value of the journal depends on the `pending` row surviving a power cut
+that happens one instruction later.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+import uuid as uuid_module
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import TracebackType
+from typing import Literal, Self
+
+from ordo.errors import JournalError
+from ordo.journal.schema import MIGRATIONS, SCHEMA_VERSION
+
+__all__ = ["Journal", "OperationRecord", "OperationState", "PlannedOperation"]
+
+#: planned            — shadow mode: recorded, never executed.
+#: awaiting_approval  — assisted mode: queued for the user to confirm.
+#: pending            — written before touching the disk; the crash window.
+#: applied            — the move completed and was verified.
+#: failed             — the move did not happen; the source is untouched.
+#: undone             — the move happened and was later reversed.
+#: rejected           — the user declined it in `ordo review`.
+OperationState = Literal[
+    "planned",
+    "awaiting_approval",
+    "pending",
+    "applied",
+    "failed",
+    "undone",
+    "rejected",
+]
+
+_TERMINAL_STATES = frozenset({"applied", "failed", "undone", "rejected"})
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+@dataclass(frozen=True, slots=True)
+class PlannedOperation:
+    """Everything known about a move before it is attempted."""
+
+    source_path: Path
+    planned_path: Path
+    content_hash: str
+    hash_algorithm: str
+    size_bytes: int
+    mtime_ns: int
+    category: str
+    decided_by: str
+    mode: str
+    decision_detail: str = ""
+    confidence: float | None = None
+    reasoning: str = ""
+
+    @property
+    def source_name(self) -> str:
+        return self.source_path.name
+
+
+@dataclass(frozen=True, slots=True)
+class OperationRecord:
+    """A journal row, as read back."""
+
+    id: int
+    uuid: str
+    state: OperationState
+    mode: str
+    source_path: Path
+    source_name: str
+    planned_path: Path
+    applied_path: Path | None
+    content_hash: str
+    hash_algorithm: str
+    size_bytes: int
+    mtime_ns: int
+    category: str
+    decided_by: str
+    decision_detail: str
+    confidence: float | None
+    reasoning: str
+    deduplicated: bool
+    cross_filesystem: bool
+    trash_path: Path | None
+    error: str | None
+    created_at: str
+    applied_at: str | None
+    undone_at: str | None
+
+    @property
+    def final_path(self) -> Path:
+        """Where the file actually is, falling back to where it was meant to go."""
+        return self.applied_path or self.planned_path
+
+
+def _to_record(row: sqlite3.Row) -> OperationRecord:
+    return OperationRecord(
+        id=row["id"],
+        uuid=row["uuid"],
+        state=row["state"],
+        mode=row["mode"],
+        source_path=Path(row["source_path"]),
+        source_name=row["source_name"],
+        planned_path=Path(row["planned_path"]),
+        applied_path=Path(row["applied_path"]) if row["applied_path"] else None,
+        content_hash=row["content_hash"],
+        hash_algorithm=row["hash_algorithm"],
+        size_bytes=row["size_bytes"],
+        mtime_ns=row["mtime_ns"],
+        category=row["category"],
+        decided_by=row["decided_by"],
+        decision_detail=row["decision_detail"],
+        confidence=row["confidence"],
+        reasoning=row["reasoning"],
+        deduplicated=bool(row["deduplicated"]),
+        cross_filesystem=bool(row["cross_filesystem"]),
+        trash_path=Path(row["trash_path"]) if row["trash_path"] else None,
+        error=row["error"],
+        created_at=row["created_at"],
+        applied_at=row["applied_at"],
+        undone_at=row["undone_at"],
+    )
+
+
+class Journal:
+    """A SQLite-backed record of every operation, open for the process's life."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self._connection = sqlite3.connect(
+                path,
+                check_same_thread=False,
+                isolation_level=None,
+                timeout=15.0,
+            )
+        except sqlite3.Error as exc:
+            msg = f"cannot open the journal at {path}: {exc}"
+            raise JournalError(msg) from exc
+
+        self._connection.row_factory = sqlite3.Row
+        self._lock = threading.RLock()
+        self._configure()
+        self._migrate()
+
+    def _configure(self) -> None:
+        cursor = self._connection.cursor()
+        cursor.execute("PRAGMA journal_mode = WAL")
+        cursor.execute("PRAGMA synchronous = FULL")
+        cursor.execute("PRAGMA foreign_keys = ON")
+        cursor.execute("PRAGMA busy_timeout = 15000")
+
+    def _migrate(self) -> None:
+        """Apply pending migrations, each as a single atomic script.
+
+        `executescript` commits any open transaction before it runs, so the
+        BEGIN/COMMIT has to live inside the script itself rather than around
+        it — otherwise a half-applied migration could survive a crash.
+        """
+        with self._lock:
+            cursor = self._connection.cursor()
+            current: int = cursor.execute("PRAGMA user_version").fetchone()[0]
+            if current > SCHEMA_VERSION:
+                msg = (
+                    f"the journal at {self.path} was written by a newer ordo "
+                    f"(schema {current}, this build understands {SCHEMA_VERSION})"
+                )
+                raise JournalError(msg)
+            for version in range(current, SCHEMA_VERSION):
+                cursor.executescript(
+                    f"BEGIN;\n{MIGRATIONS[version]}\nPRAGMA user_version = {version + 1};\nCOMMIT;"
+                )
+
+    @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Cursor]:
+        """Run a write inside an immediate transaction, committed on success."""
+        with self._lock:
+            cursor = self._connection.cursor()
+            cursor.execute("BEGIN IMMEDIATE")
+            try:
+                yield cursor
+            except BaseException:
+                cursor.execute("ROLLBACK")
+                raise
+            cursor.execute("COMMIT")
+
+    def close(self) -> None:
+        with self._lock:
+            self._connection.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    # -- writing ---------------------------------------------------------
+
+    def record(self, operation: PlannedOperation, *, state: OperationState) -> OperationRecord:
+        """Insert an operation in `state` and return the stored row.
+
+        Called with `state="pending"` this is the write-ahead half of the
+        two-phase protocol: it must be committed before the filesystem is
+        touched, or a crash would leave a move with no record of it.
+        """
+        row_uuid = str(uuid_module.uuid4())
+        created = _now()
+        with self._transaction() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO operations (
+                    uuid, state, mode, source_path, source_name, planned_path,
+                    content_hash, hash_algorithm, size_bytes, mtime_ns,
+                    category, decided_by, decision_detail, confidence, reasoning,
+                    created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row_uuid,
+                    state,
+                    operation.mode,
+                    str(operation.source_path),
+                    operation.source_name,
+                    str(operation.planned_path),
+                    operation.content_hash,
+                    operation.hash_algorithm,
+                    operation.size_bytes,
+                    operation.mtime_ns,
+                    operation.category,
+                    operation.decided_by,
+                    operation.decision_detail,
+                    operation.confidence,
+                    operation.reasoning,
+                    created,
+                ),
+            )
+            new_id = cursor.lastrowid
+
+        if new_id is None:  # pragma: no cover — sqlite always reports it
+            msg = "the journal did not report an id for the inserted operation"
+            raise JournalError(msg)
+        stored = self.get(new_id)
+        if stored is None:  # pragma: no cover
+            msg = f"operation {new_id} vanished immediately after being written"
+            raise JournalError(msg)
+        return stored
+
+    def mark_applied(
+        self,
+        operation_id: int,
+        *,
+        applied_path: Path,
+        deduplicated: bool = False,
+        cross_filesystem: bool = False,
+        trash_path: Path | None = None,
+    ) -> None:
+        """Close the crash window: the move finished and was verified."""
+        self._update(
+            operation_id,
+            """
+            UPDATE operations
+               SET state = 'applied', applied_path = ?, deduplicated = ?,
+                   cross_filesystem = ?, trash_path = ?, applied_at = ?, error = NULL
+             WHERE id = ?
+            """,
+            (
+                str(applied_path),
+                int(deduplicated),
+                int(cross_filesystem),
+                str(trash_path) if trash_path else None,
+                _now(),
+                operation_id,
+            ),
+        )
+
+    def mark_failed(self, operation_id: int, error: str) -> None:
+        """The move did not happen.  The source is expected to be untouched."""
+        self._update(
+            operation_id,
+            "UPDATE operations SET state = 'failed', error = ? WHERE id = ?",
+            (error, operation_id),
+        )
+
+    def mark_undone(self, operation_id: int) -> None:
+        self._update(
+            operation_id,
+            "UPDATE operations SET state = 'undone', undone_at = ? WHERE id = ?",
+            (_now(), operation_id),
+        )
+
+    def mark_rejected(self, operation_id: int) -> None:
+        self._update(
+            operation_id,
+            "UPDATE operations SET state = 'rejected' WHERE id = ?",
+            (operation_id,),
+        )
+
+    def set_state(self, operation_id: int, state: OperationState) -> None:
+        self._update(
+            operation_id,
+            "UPDATE operations SET state = ? WHERE id = ?",
+            (state, operation_id),
+        )
+
+    def _update(self, operation_id: int, sql: str, parameters: tuple[object, ...]) -> None:
+        with self._transaction() as cursor:
+            cursor.execute(sql, parameters)
+            if cursor.rowcount == 0:
+                msg = f"no operation with id {operation_id}"
+                raise JournalError(msg)
+
+    # -- reading ---------------------------------------------------------
+
+    def get(self, operation_id: int) -> OperationRecord | None:
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT * FROM operations WHERE id = ?", (operation_id,)
+            ).fetchone()
+        return _to_record(row) if row else None
+
+    def recent(
+        self,
+        *,
+        limit: int = 20,
+        states: Sequence[OperationState] | None = None,
+        since: datetime | None = None,
+    ) -> list[OperationRecord]:
+        clauses: list[str] = []
+        parameters: list[object] = []
+        if states:
+            clauses.append(f"state IN ({','.join('?' * len(states))})")
+            parameters.extend(states)
+        if since is not None:
+            clauses.append("created_at >= ?")
+            parameters.append(since.astimezone(UTC).isoformat())
+
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        parameters.append(limit)
+        with self._lock:
+            rows = self._connection.execute(
+                f"SELECT * FROM operations {where} ORDER BY id DESC LIMIT ?",  # noqa: S608
+                parameters,
+            ).fetchall()
+        return [_to_record(row) for row in rows]
+
+    def last_applied(self) -> OperationRecord | None:
+        found = self.recent(limit=1, states=["applied"])
+        return found[0] if found else None
+
+    def pending(self) -> list[OperationRecord]:
+        """Operations that were in flight when the process last stopped."""
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT * FROM operations WHERE state = 'pending' ORDER BY id"
+            ).fetchall()
+        return [_to_record(row) for row in rows]
+
+    def count_by_state(self) -> dict[str, int]:
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT state, COUNT(*) AS total FROM operations GROUP BY state"
+            ).fetchall()
+        return {row["state"]: row["total"] for row in rows}
+
+    # -- maintenance -----------------------------------------------------
+
+    def purge_older_than(self, days: int, *, now: datetime | None = None) -> int:
+        """Delete terminal operations older than `days`, returning how many.
+
+        Only terminal states are eligible: an operation still in `pending`
+        describes a file whose fate is unresolved, and dropping it would strand
+        that file with nothing to reconcile against.
+        """
+        cutoff = ((now or datetime.now(UTC)) - timedelta(days=days)).astimezone(UTC).isoformat()
+        placeholders = ",".join("?" * len(_TERMINAL_STATES))
+        with self._transaction() as cursor:
+            cursor.execute(
+                f"DELETE FROM operations WHERE created_at < ? AND state IN ({placeholders})",  # noqa: S608
+                (cutoff, *sorted(_TERMINAL_STATES)),
+            )
+            return cursor.rowcount
+
+    def purge_all(self) -> int:
+        """Erase every recorded operation.  Used by `ordo purge`."""
+        with self._transaction() as cursor:
+            cursor.execute("DELETE FROM operations")
+            removed = cursor.rowcount
+        with self._lock:
+            self._connection.execute("VACUUM")
+        return removed
