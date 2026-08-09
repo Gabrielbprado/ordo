@@ -446,11 +446,48 @@ class Journal:
             )
             return cursor.rowcount
 
-    def purge_all(self) -> int:
-        """Erase every recorded operation.  Used by `ordo purge`."""
+    def purge_everything(self) -> tuple[int, int]:
+        """Erase every operation *and* every remembered classification.
+
+        The two deletions are one transaction because they are one act.  A
+        purge that emptied `operations` and left `classifications` behind would
+        leave the model's prose about those same documents on disk — "fatura do
+        cartao de credito de marco" is a sentence about somebody's finances —
+        while reporting that the history was erased.  That is a purge that lies.
+
+        It names the `classifications` table directly rather than calling
+        `ClassificationCache.clear()`, and that is deliberate: `transaction()`
+        opens `BEGIN IMMEDIATE` and does not nest, so routing the second delete
+        through the cache would either need a second transaction — losing
+        atomicity — or raise "cannot start a transaction within a transaction".
+        Both tables are declared in `journal.schema`, so this module is their
+        owner; the cache is a view over one of them.
+
+        Replaces the earlier `purge_all`, which touched only `operations`.
+        """
         with self.transaction() as cursor:
             cursor.execute("DELETE FROM operations")
-            removed = cursor.rowcount
+            operations = cursor.rowcount
+            cursor.execute("DELETE FROM classifications")
+            classifications = cursor.rowcount
         with self._lock:
             self._connection.execute("VACUUM")
-        return removed
+        return operations, classifications
+
+    def iter_all(self, *, since: datetime | None = None) -> Iterator[OperationRecord]:
+        """Every operation, oldest first, without a ceiling.
+
+        `recent` is capped by `LIMIT ?` with no offset, which is right for a
+        screen and wrong for `ordo export`: a person exercising a data-access
+        right is owed all of it, not the most recent twenty.  A generator so
+        that the whole journal never has to be resident at once.
+        """
+        clause = "" if since is None else "WHERE created_at >= ?"
+        parameters = () if since is None else (since.astimezone(UTC).isoformat(),)
+        with self._lock:
+            rows = self._connection.execute(
+                f"SELECT * FROM operations {clause} ORDER BY id",  # noqa: S608
+                parameters,
+            ).fetchall()
+        for row in rows:
+            yield _to_record(row)

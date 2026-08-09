@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 from ordo.journal.store import Journal
 from ordo.pipeline.decision import Decision, DecisionSource
@@ -199,4 +199,21 @@ class ClassificationCache:
         """Forget everything.  A cache with nothing in it is still correct."""
         with self._journal.transaction() as cursor:
             cursor.execute("DELETE FROM classifications")
+            return int(cursor.rowcount)
+
+    def purge_older_than(self, days: int, *, now: datetime | None = None) -> int:
+        """Forget entries older than `days`, returning how many.
+
+        Subject to the same `retention_days` as the journal, and for the same
+        reason rather than by analogy: a remembered `reasoning` is a sentence
+        the model wrote about a document of yours, which is the same category of
+        data as the operation row that references it.  Keeping one past the
+        other's expiry would make the retention setting mean less than it says.
+
+        There is no `pending` here to be careful of — an entry is a conclusion
+        about content, not an operation in flight — so age is the whole rule.
+        """
+        cutoff = ((now or datetime.now(UTC)) - timedelta(days=days)).astimezone(UTC).isoformat()
+        with self._journal.transaction() as cursor:
+            cursor.execute("DELETE FROM classifications WHERE created_at < ?", (cutoff,))
             return int(cursor.rowcount)

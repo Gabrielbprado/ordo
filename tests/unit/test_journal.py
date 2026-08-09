@@ -216,9 +216,43 @@ class TestRetention:
         assert journal.purge_older_than(1) == 0
         assert journal.get(stuck.id) is not None
 
-    def test_purge_all_empties_the_journal(self, journal: Journal, tmp_path: Path) -> None:
+    def test_purge_everything_empties_both_tables(self, journal: Journal, tmp_path: Path) -> None:
+        """One act, one transaction.
+
+        A purge that emptied `operations` and left `classifications` would keep
+        the model's prose about those same documents on disk while reporting
+        that the history was erased.
+        """
         journal.record(planned(tmp_path, "a.pdf"), state="applied")
         journal.record(planned(tmp_path, "b.pdf"), state="pending")
+        journal._connection.execute(
+            """
+            INSERT INTO classifications (
+                content_hash, taxonomy_fingerprint, prompt_version, category,
+                confidence, reasoning, decided_by, duration_ms, prompt_tokens,
+                completion_tokens, created_at, hits
+            ) VALUES ('abc', 'fp', 'v1', 'nf', 0.9, 'uma fatura', 'llm_local',
+                      1, 1, 1, '2026-01-01T00:00:00+00:00', 0)
+            """
+        )
 
-        assert journal.purge_all() == 2
+        assert journal.purge_everything() == (2, 1)
         assert journal.recent() == []
+
+    def test_iter_all_is_not_capped_the_way_recent_is(
+        self, journal: Journal, tmp_path: Path
+    ) -> None:
+        """`recent` is right for a screen and wrong for `ordo export`."""
+        for index in range(25):
+            journal.record(planned(tmp_path, f"{index}.pdf"), state="applied")
+
+        assert len(journal.recent()) == 20
+        assert len(list(journal.iter_all())) == 25
+
+    def test_iter_all_yields_oldest_first(self, journal: Journal, tmp_path: Path) -> None:
+        """The opposite of `recent`: an export reads like a history."""
+        journal.record(planned(tmp_path, "primeiro.pdf"), state="applied")
+        journal.record(planned(tmp_path, "segundo.pdf"), state="applied")
+
+        names = [record.source_name for record in journal.iter_all()]
+        assert names == ["primeiro.pdf", "segundo.pdf"]
