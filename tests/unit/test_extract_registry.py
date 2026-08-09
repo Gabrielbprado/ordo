@@ -122,6 +122,25 @@ class TestSelection:
     def test_nothing_matches_an_unknown_binary(self) -> None:
         assert build_registry().for_probe(probe("application/x-executable")) == ()
 
+    def test_an_extension_cannot_override_a_contradicting_sniff(self) -> None:
+        """An ELF named `.pdf` is not a PDF, whatever the name claims.
+
+        Trying poppler on it spends a sandboxed subprocess on a file we already
+        know it will reject, and does exactly what renaming a binary was meant
+        to achieve.
+        """
+        chosen = build_registry().for_probe(probe("application/x-executable", extension="pdf"))
+        assert [e.name for e in chosen] == []
+
+    def test_a_damaged_file_is_still_offered_to_its_extension(self) -> None:
+        """Unidentified is not the same as identified as something else.
+
+        A PDF with a damaged header sniffs as an unknown blob, and poppler is
+        much better at reading those than we are at recognising them.
+        """
+        chosen = build_registry().for_probe(probe("application/octet-stream", extension="pdf"))
+        assert [e.name for e in chosen] == ["pdf"]
+
     def test_a_plugin_outranks_a_builtin_at_equal_strength(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

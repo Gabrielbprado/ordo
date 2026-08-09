@@ -1,0 +1,139 @@
+"""`ordo extract`: what ordo would read out of a file, and nothing else.
+
+The justification for this command is not convenience.  Phase three will put a
+classifier behind the extraction layer, and the honest way to answer "what
+exactly are you going to send to a model?" is to let the user run this against
+their most sensitive document and read the precise excerpt.  That makes it a
+privacy feature rather than a debugging aid, which is why it prints the whole
+text rather than a preview, and why it writes nothing anywhere.
+
+Read-only by construction: no journal row, no destination, no `--apply`.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import typer
+from rich.text import Text
+
+from ordo.cli.context import AppContext
+from ordo.cli.render import console, error, extraction_panel
+from ordo.errors import OrdoError
+from ordo.extract.base import ExtractLimits
+from ordo.extract.registry import build_registry
+from ordo.extract.runner import ExtractionOutcome, extract_text, limits_from_config
+
+__all__ = ["extract_command"]
+
+#: The schema's own bounds for `max_chars`, so `--max-chars` cannot ask for
+#: something the configuration would have refused.
+_MIN_CHARS = 200
+_MAX_CHARS = 32_000
+
+
+def extract_command(
+    context: AppContext,
+    path: Path,
+    *,
+    as_json: bool = False,
+    raw: bool = False,
+    max_chars: int | None = None,
+) -> None:
+    """Show the excerpt ordo would produce for one file."""
+    path = path.expanduser().resolve()
+    if not path.is_file():
+        error(f"{path} is not a file.")
+        raise typer.Exit(code=1)
+
+    config = context.config
+    if not config.extract.enabled:
+        error("extraction is disabled in your configuration ([extract] enabled = false).")
+        raise typer.Exit(code=1)
+
+    limits = limits_from_config(config)
+    if max_chars is not None:
+        limits = _with_ceiling(limits, max_chars)
+
+    registry = build_registry(
+        allow_plugins=config.extract.allow_plugins,
+        disabled=config.extract.disabled_extractors,
+    )
+
+    try:
+        outcome = extract_text(path, registry=registry, limits=limits)
+    except OrdoError as exc:
+        # A `SafetyError` reaching here means the file is not something ordo
+        # will read at all, which is a refusal rather than a failure to parse.
+        error(str(exc))
+        raise typer.Exit(code=1) from exc
+
+    if as_json:
+        # Plain `print` rather than the rich console, for the same reason as
+        # `--raw` below: this output is for another program, so it must be the
+        # bytes and nothing else — no styling, no reflowing to the terminal.
+        print(json.dumps(_as_json(outcome), ensure_ascii=False))
+        if not outcome.succeeded:
+            raise typer.Exit(code=1)
+        return
+
+    if raw:
+        if outcome.text is None:
+            error(outcome.failure or "nothing was extracted")
+            raise typer.Exit(code=1)
+        # `--raw` exists so that piping the excerpt somewhere gives exactly the
+        # excerpt: no wrapping, no styling, no truncation to the terminal.
+        print(outcome.text.text)
+        return
+
+    console.print(extraction_panel(outcome))
+    if outcome.text is None:
+        raise typer.Exit(code=1)
+
+    console.print()
+    # As `Text`, never as a string: the excerpt is attacker-controlled and rich
+    # would read `[bold red]` in a document as markup.
+    console.print(Text(outcome.text.text))
+
+
+def _with_ceiling(limits: ExtractLimits, requested: int) -> ExtractLimits:
+    """Apply `--max-chars`, clamped to the bounds the schema itself allows.
+
+    Widening the ceiling for one read-only look is reasonable — this command
+    sends the excerpt nowhere — but it should not be a way to reach a value the
+    configuration file would have rejected.
+    """
+    return replace(limits, max_chars=min(max(requested, _MIN_CHARS), _MAX_CHARS))
+
+
+def _as_json(outcome: ExtractionOutcome) -> dict[str, object]:
+    """One flat object, with the same keys whether or not it worked."""
+    probe = outcome.probe
+    payload: dict[str, object] = {
+        "path": str(probe.path),
+        "size_bytes": probe.size_bytes,
+        "media_type": probe.media_type,
+        "declared_media_type": probe.declared_media_type,
+        "mismatch": probe.mismatch,
+        "duration_ms": outcome.duration_ms,
+        "attempted": list(outcome.attempted),
+    }
+    if outcome.text is None:
+        payload["failure"] = outcome.failure
+        return payload
+
+    payload.update(
+        {
+            "failure": None,
+            "extractor": outcome.text.extractor,
+            "extractor_version": outcome.text.extractor_version,
+            "truncated": outcome.text.truncated,
+            "chars": len(outcome.text.text),
+            "excerpt_hash": outcome.excerpt_hash,
+            "metadata": dict(outcome.text.metadata),
+            "text": outcome.text.text,
+        }
+    )
+    return payload

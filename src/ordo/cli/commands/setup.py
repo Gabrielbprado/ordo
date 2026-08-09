@@ -10,13 +10,18 @@ from pathlib import Path
 import typer
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
+from rich.text import Text
 
 from ordo.cli.context import AppContext
 from ordo.cli.render import console, error, shorten
 from ordo.cli.template import render_config
 from ordo.config.defaults import SUGGESTED_CATEGORIES, SUGGESTED_RULES
 from ordo.config.loader import load_config
+from ordo.config.models import Config
 from ordo.errors import ConfigError, OrdoError
+from ordo.extract.builtins.pdf import PDF_TOOL, POPPLER_HINT
+from ordo.extract.registry import Registry, build_registry
+from ordo.extract.sandbox import tool_available
 from ordo.journal.reconcile import reconcile
 from ordo.journal.store import Journal
 from ordo.safety.forbidden import forbidden_reason
@@ -178,7 +183,11 @@ def doctor_command(context: AppContext) -> None:
             mark, style = "✗", "red"
         else:
             mark, style = "•", "yellow"
-        table.add_row(f"[{style}]{mark}[/{style}]", check.name, check.detail)
+        # The detail is wrapped rather than passed as a string because rich
+        # reads `[word]` as a style tag and silently drops it: a check saying
+        # "disabled in [extract]" would print "disabled in", and a path or a
+        # validation message can contain brackets just as easily.
+        table.add_row(f"[{style}]{mark}[/{style}]", check.name, Text(check.detail))
 
     console.print(table)
 
@@ -210,8 +219,120 @@ def _run_checks(context: AppContext) -> list[Check]:
     )
     checks.extend(_check_watch_folders(config.watch))
     checks.extend(_check_destinations(config.allowed_roots))
+    checks.append(_check_procfs())
+    checks.extend(_check_extraction(config))
     checks.append(_check_trash())
     checks.extend(_check_journal(context))
+    return checks
+
+
+def _check_procfs() -> Check:
+    """`/proc/self/fd` has to exist, and ordo has assumed so since phase one.
+
+    Every file ordo reads or moves is referred to through a descriptor path
+    rather than a name, which is what makes a swap between checking a file and
+    acting on it impossible.  Without procfs that mechanism does not work at
+    all, so this is fatal rather than a warning — and stating it as a check is
+    better than having it fail obscurely somewhere else.
+    """
+    present = Path("/proc/self/fd").is_dir()
+    return Check(
+        "procfs",
+        ok=present,
+        detail=(
+            "/proc/self/fd is available"
+            if present
+            else "/proc is not mounted; ordo refers to files by descriptor, "
+            "and none of its guarantees hold without it"
+        ),
+    )
+
+
+def _check_extraction(config: Config) -> list[Check]:
+    """Report the extractors, the tools they need, and any plugins."""
+    if not config.extract.enabled:
+        return [
+            Check(
+                "extraction",
+                ok=True,
+                detail="disabled in [extract]; files will be routed by name and size only",
+                fatal=False,
+            )
+        ]
+
+    registry = build_registry(
+        allow_plugins=config.extract.allow_plugins,
+        disabled=config.extract.disabled_extractors,
+    )
+    checks = [
+        Check(
+            "extractors",
+            ok=True,
+            detail=f"{len(registry.extractors)} available: {', '.join(registry.names())}",
+            fatal=False,
+        )
+    ]
+
+    # A missing pdftotext degrades rather than breaks: PDFs keep being routed
+    # by their name.  So the check is not fatal, and it names the package for
+    # both major distribution families rather than saying "install poppler".
+    found = tool_available(PDF_TOOL)
+    checks.append(
+        Check(
+            PDF_TOOL,
+            ok=found is not None,
+            detail=(
+                found
+                if found is not None
+                else f"not installed; PDFs cannot be read by content. To fix: {POPPLER_HINT}."
+            ),
+            fatal=False,
+        )
+    )
+
+    checks.extend(_check_plugins(config, registry))
+
+    # A name here that matches nothing is almost always a typo, and a typo in
+    # a disable list silently leaves an extractor enabled.
+    unknown = set(config.extract.disabled_extractors) - set(registry.names())
+    if unknown:
+        checks.append(
+            Check(
+                "disabled_extractors",
+                ok=False,
+                detail=f"names nothing that exists: {', '.join(sorted(unknown))}",
+                fatal=False,
+            )
+        )
+    return checks
+
+
+def _check_plugins(config: Config, registry: Registry) -> list[Check]:
+    """Say what is installed, and whether any of it was allowed to run."""
+    available = registry.available
+    failures = registry.failures
+
+    if not available:
+        detail = "none installed"
+    elif not config.extract.allow_plugins:
+        detail = (
+            f"{len(available)} installed but not loaded: {', '.join(available)}. "
+            "Loading one runs its code inside ordo; set allow_plugins = true in "
+            "[extract] if you trust it."
+        )
+    else:
+        detail = f"{len(available)} installed and loaded: {', '.join(available)}"
+
+    checks = [Check("extractor plugins", ok=True, detail=detail, fatal=False)]
+    checks.extend(
+        Check(
+            f"plugin {failure.entry_point}",
+            ok=False,
+            detail=f"could not be loaded: {failure.reason}",
+            fatal=False,
+        )
+        for failure in failures
+    )
     return checks
 
 

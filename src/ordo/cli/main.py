@@ -9,6 +9,7 @@ from typing import Annotated
 import typer
 
 from ordo import __version__
+from ordo.cli.commands.inspect import extract_command
 from ordo.cli.commands.organize import run_command, scan_command
 from ordo.cli.commands.review import explain_command, history_command, undo_command
 from ordo.cli.commands.setup import doctor_command, init_command
@@ -149,6 +150,25 @@ def undo(
 ) -> None:
     """Undo moves, verifying the file's hash before reversing anything."""
     undo_command(ctx.obj, operation_id, since=since, last=last)
+
+
+@app.command("extract")
+def extract(
+    ctx: typer.Context,
+    path: Annotated[Path, typer.Argument(help="File to read text out of.")],
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Emit one JSON object instead of a table.")
+    ] = False,
+    raw: Annotated[
+        bool, typer.Option("--raw", help="Print only the extracted text, unstyled.")
+    ] = False,
+    max_chars: Annotated[
+        int | None,
+        typer.Option("--max-chars", help="Look at more or less than the configured ceiling."),
+    ] = None,
+) -> None:
+    """Show exactly what ordo would read out of a file, and nothing more."""
+    extract_command(ctx.obj, path, as_json=as_json, raw=raw, max_chars=max_chars)
 
 
 @app.command("version")

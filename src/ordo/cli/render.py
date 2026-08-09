@@ -17,10 +17,19 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
+from ordo.extract.runner import ExtractionOutcome
 from ordo.journal.store import OperationRecord
 from ordo.pipeline.decision import Decision
 
-__all__ = ["console", "decision_panel", "error", "operations_table", "shorten", "warn"]
+__all__ = [
+    "console",
+    "decision_panel",
+    "error",
+    "extraction_panel",
+    "operations_table",
+    "shorten",
+    "warn",
+]
 
 console = Console()
 
@@ -80,6 +89,45 @@ def decision_panel(source: Path, decision: Decision, destination: Path | None) -
         table.add_row("reasoning", decision.reasoning)
     if destination is not None:
         table.add_row("destination", Text(shorten(destination), style="bold"))
+    return table
+
+
+def extraction_panel(outcome: ExtractionOutcome) -> Table:
+    """A two-column summary of what was read out of a file.
+
+    Every value that came from the file itself — the excerpt, the archive
+    member names, an EXIF field — is wrapped in `Text` rather than passed as a
+    string.  Rich interprets square brackets as markup, so a document
+    containing `[bold red]` would otherwise change how the rest of the output
+    renders.  That is a display bug and a spoofing vector at once, since the
+    content is exactly the part an attacker controls.
+    """
+    table = Table(show_header=False, box=None, pad_edge=False)
+    table.add_column(style="dim", justify="right", no_wrap=True)
+    table.add_column(overflow="fold")
+
+    probe = outcome.probe
+    table.add_row("file", shorten(probe.path))
+    table.add_row("size", f"{probe.size_bytes} bytes")
+    table.add_row("type", Text(probe.media_type, style="bold"))
+
+    mismatch = probe.mismatch
+    if mismatch is not None:
+        table.add_row("mismatch", Text(mismatch, style="yellow"))
+
+    if outcome.text is None:
+        table.add_row("result", Text(outcome.failure or "nothing was extracted", style="red"))
+        for attempt in outcome.attempted:
+            table.add_row("tried", Text(attempt))
+        return table
+
+    table.add_row("extractor", Text(outcome.text.extractor, style="bold"))
+    for key, value in outcome.text.metadata:
+        table.add_row(key, Text(value))
+    characters = f"{len(outcome.text.text)} characters"
+    if outcome.text.truncated:
+        characters += " (truncated to the configured ceiling)"
+    table.add_row("excerpt", characters)
     return table
 
 

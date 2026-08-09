@@ -39,6 +39,7 @@ from ordo.extract.builtins.image import ImageExtractor
 from ordo.extract.builtins.office import OfficeExtractor
 from ordo.extract.builtins.pdf import PdfExtractor
 from ordo.extract.builtins.plain import PlainTextExtractor
+from ordo.extract.probe import OCTET_STREAM
 
 __all__ = [
     "ENTRY_POINT_GROUP",
@@ -107,9 +108,23 @@ class Registry:
 
 
 def _specificity(extractor: Extractor, probe: FileProbe) -> int:
+    """How strongly `extractor` claims `probe`, from two to zero.
+
+    The extension only counts when the content could not be identified at all.
+    A file whose bytes say `application/x-executable` while its name says
+    `.pdf` is not a PDF by any reading, and handing it to a PDF parser spends a
+    sandboxed subprocess on a file we already know the parser will reject —
+    while doing exactly what someone who renamed a binary was hoping for.
+
+    Requiring the sniff to be *unidentified* rather than merely *different* is
+    what keeps the recovery case working: a PDF whose header is damaged sniffs
+    as an unknown blob, and should still be offered to poppler, which is rather
+    better at reading damaged PDFs than we are at recognising them.
+    """
     if probe.media_type in extractor.media_types:
         return _BY_MEDIA_TYPE
-    if probe.extension and probe.extension in extractor.extensions:
+    unidentified = probe.media_type == OCTET_STREAM
+    if unidentified and probe.extension and probe.extension in extractor.extensions:
         return _BY_EXTENSION
     return 0
 
