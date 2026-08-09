@@ -260,6 +260,65 @@ class TestRejectedConfig:
         assert message.startswith("3 problem(s)"), message
 
 
+class TestExtractSection:
+    """The `[extract]` limits, and the messages a wrong one produces."""
+
+    def test_the_defaults_are_what_the_documentation_says(self, tmp_path: Path) -> None:
+        section = parse_config(minimal(tmp_path)).extract
+        assert section.enabled is True
+        assert section.max_input_size_mb == 64
+        assert section.timeout_seconds == 10.0
+        assert section.max_chars == 4000
+        assert section.pdf_max_pages == 2
+        assert section.image_include_gps is False
+        assert section.allow_plugins is False
+        assert section.disabled_extractors == ()
+
+    def test_sizes_are_derived_rather_than_written_twice(self, tmp_path: Path) -> None:
+        section = parse_config(minimal(tmp_path)).extract
+        assert section.max_input_bytes == 64 * 1024 * 1024
+        assert section.max_output_bytes == 8 * 1024 * 1024
+        assert section.max_memory_bytes == 512 * 1024 * 1024
+        assert section.max_member_bytes == 4 * 1024 * 1024
+
+    def test_values_can_be_overridden(self, tmp_path: Path) -> None:
+        extra = "\n[extract]\nmax_chars = 1000\npdf_max_pages = 5\nallow_plugins = true\n"
+        section = parse_config(minimal(tmp_path, extra=extra)).extract
+        assert section.max_chars == 1000
+        assert section.pdf_max_pages == 5
+        assert section.allow_plugins is True
+
+    def test_a_number_out_of_range_explains_the_range(self, tmp_path: Path) -> None:
+        """The first section where a wrong number is plausible, not a typo."""
+        extra = "\n[extract]\nmax_chars = 0\n"
+        with pytest.raises(ConfigError) as caught:
+            parse_config(minimal(tmp_path, extra=extra))
+        message = str(caught.value)
+        assert "max_chars" in message
+        assert "at least 200" in message
+
+    def test_an_upper_bound_is_explained_too(self, tmp_path: Path) -> None:
+        extra = "\n[extract]\ntimeout_seconds = 9999\n"
+        with pytest.raises(ConfigError, match="at most 120"):
+            parse_config(minimal(tmp_path, extra=extra))
+
+    def test_a_zero_bound_is_explained(self, tmp_path: Path) -> None:
+        extra = "\n[extract]\npdf_max_pages = 0\n"
+        with pytest.raises(ConfigError, match="greater than 0"):
+            parse_config(minimal(tmp_path, extra=extra))
+
+    def test_an_unknown_key_is_a_typo_rather_than_a_setting(self, tmp_path: Path) -> None:
+        extra = "\n[extract]\nmax_charss = 1000\n"
+        with pytest.raises(ConfigError, match="does not know this key"):
+            parse_config(minimal(tmp_path, extra=extra))
+
+    def test_the_output_budget_can_always_reach_the_character_ceiling(self, tmp_path: Path) -> None:
+        """Guaranteed by the bounds, so there is no validator to trip."""
+        extra = "\n[extract]\nmax_chars = 32000\nmax_output_size_mb = 1\n"
+        section = parse_config(minimal(tmp_path, extra=extra)).extract
+        assert section.max_output_bytes >= section.max_chars * 4
+
+
 class TestLoadFromDisk:
     def test_loads_an_existing_file(self, tmp_path: Path) -> None:
         path = tmp_path / "config.toml"

@@ -29,6 +29,7 @@ __all__ = [
     "TRIAGE_SLUG",
     "Category",
     "Config",
+    "ExtractConfig",
     "JournalConfig",
     "NamingConfig",
     "OperationMode",
@@ -226,6 +227,64 @@ class NamingConfig(_Strict):
         return value
 
 
+class ExtractConfig(_Strict):
+    """The ceilings every extraction runs under.
+
+    These are not tuning knobs for speed.  Each one bounds what a malformed or
+    hostile file is able to cost: how many bytes ordo will read, how long a
+    parser may run, how much memory it may map, and — the one that matters
+    most — how much text can ever reach a classifier.  `max_chars` is the
+    reason ordo can promise that a document is never sent anywhere, only an
+    excerpt of it, so raising it raises how much of that document a model would
+    see.
+
+    Sizes are in mebibytes, matching `max_file_size_mb`, with the byte values
+    derived rather than written by hand.
+
+    One relationship between these is worth naming, because it is guaranteed by
+    the bounds rather than checked: a tool's output must never be cut before
+    `max_chars` can be filled, or the excerpt would be short for a reason
+    nobody could see.  The smallest `max_output_size_mb` is one mebibyte and
+    the largest `max_chars` is thirty-two thousand, which at four bytes per
+    character needs an eighth of that — so the two cannot be set against each
+    other.  A cross-field validator here would be unreachable code, which is
+    worse than no validator at all, since it reads like a check that runs.
+    """
+
+    enabled: bool = True
+    max_input_size_mb: int = Field(default=64, gt=0, le=4096)
+    timeout_seconds: float = Field(default=10.0, gt=0, le=120)
+    max_chars: int = Field(default=4000, ge=200, le=32000)
+    max_output_size_mb: int = Field(default=8, gt=0, le=128)
+    max_memory_mb: int = Field(default=512, gt=0, le=8192)
+    max_cpu_seconds: int = Field(default=10, gt=0, le=120)
+    max_archive_entries: int = Field(default=200, gt=0, le=10000)
+    max_member_size_mb: int = Field(default=4, gt=0, le=128)
+    pdf_max_pages: int = Field(default=2, gt=0, le=20)
+    image_include_gps: bool = False
+    #: Off by default because loading a plugin runs third-party code inside
+    #: ordo, with your permissions and outside every sandbox it builds.  See
+    #: `ordo.extract.registry` for the full argument.
+    allow_plugins: bool = False
+    disabled_extractors: tuple[str, ...] = ()
+
+    @property
+    def max_input_bytes(self) -> int:
+        return self.max_input_size_mb * 1024 * 1024
+
+    @property
+    def max_output_bytes(self) -> int:
+        return self.max_output_size_mb * 1024 * 1024
+
+    @property
+    def max_memory_bytes(self) -> int:
+        return self.max_memory_mb * 1024 * 1024
+
+    @property
+    def max_member_bytes(self) -> int:
+        return self.max_member_size_mb * 1024 * 1024
+
+
 class SafetyConfig(_Strict):
     """Knobs that change how removals are handled.
 
@@ -255,6 +314,7 @@ class Config(_Strict):
     triage: Triage
     rules: tuple[Rule, ...] = ()
     naming: NamingConfig = NamingConfig()
+    extract: ExtractConfig = ExtractConfig()
     safety: SafetyConfig = SafetyConfig()
     journal: JournalConfig = JournalConfig()
 

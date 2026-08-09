@@ -6,6 +6,7 @@ from ordo.config.loader import default_config_path, load_config, render_validati
 from ordo.config.models import (
     Category,
     Config,
+    ExtractConfig,
     NamingConfig,
     OperationMode,
     Rule,
@@ -16,6 +17,7 @@ from ordo.config.models import (
 __all__ = [
     "Category",
     "Config",
+    "ExtractConfig",
     "NamingConfig",
     "OperationMode",
     "Rule",

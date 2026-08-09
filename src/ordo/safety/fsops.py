@@ -44,6 +44,7 @@ __all__ = [
     "SourceDisposal",
     "ensure_directory",
     "fd_path",
+    "hash_bytes",
     "hash_fd",
     "hash_file",
     "open_regular_file",
@@ -142,6 +143,19 @@ def fd_path(fd: int) -> str:
     what makes the file being acted on immune to being swapped underneath us.
     """
     return f"/proc/self/fd/{fd}"
+
+
+def hash_bytes(data: bytes) -> str:
+    """Return the hex digest of `data` under `HASH_ALGORITHM`.
+
+    For callers that already hold their bytes in memory — an extracted excerpt,
+    say — rather than a file to stream.  It lives here so that the choice of
+    algorithm is made in exactly one place and the journal's `hash_algorithm`
+    column stays true of every digest ordo records.
+    """
+    hasher = _new_hasher()
+    hasher.update(data)
+    return hasher.hexdigest()
 
 
 def hash_fd(fd: int) -> tuple[str, int]:

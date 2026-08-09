@@ -116,6 +116,27 @@ def _hint_for(error: ErrorDetails) -> str:
     if kind.startswith("literal_error"):
         expected = error.get("ctx", {}).get("expected", "")
         return f"use one of {expected}" if expected else ""
+    return _bound_hint(kind, key, error.get("ctx", {}))
+
+
+#: Pydantic's bound-violation error types, and how to say each one in a
+#: sentence.  The limits in `[extract]` are the first in the schema where a
+#: number out of range is a plausible mistake rather than a typo, and being
+#: told "input should be greater than 0" without being told what the key was
+#: or what it should be is barely a hint at all.
+_BOUNDS: tuple[tuple[str, str, str], ...] = (
+    ("greater_than_equal", "ge", "at least"),
+    ("less_than_equal", "le", "at most"),
+    ("greater_than", "gt", "greater than"),
+    ("less_than", "lt", "less than"),
+)
+
+
+def _bound_hint(kind: str, key: str, ctx: dict[str, object]) -> str:
+    """Turn a numeric bound violation into a sentence naming the key."""
+    for error_type, field, relation in _BOUNDS:
+        if kind == error_type and field in ctx:
+            return f"{key} must be {relation} {ctx[field]}"
     return ""
 
 
