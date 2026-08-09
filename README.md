@@ -16,12 +16,13 @@ disk is made by deterministic, auditable, reversible code.
 
 ## Status
 
-Early development. **Phases 1 and 2 are done**: the deterministic core, with
-no AI in it at all, plus content extraction. ordo already organizes files by
-rules you write, records every decision, and reverses any of them — and it can
-now read a bounded, sanitized excerpt out of a PDF, a document, an archive or a
-photo's metadata. `ordo extract` shows you exactly that excerpt. Nothing is
-sent anywhere; classification arrives in phase 3.
+Early development. **Phases 1 to 3 are done.** ordo organizes files by rules
+you write, records every decision, and reverses any of them; it reads a
+bounded, sanitized excerpt out of a PDF, a document, an archive or a photo's
+metadata; and it can ask a local model where a file belongs when no rule
+matched. Everything runs on your machine. Redaction of personal data and
+consent for remote providers arrive in phase 4, which is why there is no remote
+provider yet.
 
 ## Design guarantees
 
@@ -39,6 +40,10 @@ sent anywhere; classification arrives in phase 3.
 - **Only text ever leaves a file.** Extraction is capped at 4000 characters,
   external parsers run with memory, CPU and wall-clock limits in their own
   session, and a binary is never forwarded to anything.
+- **The model chooses from a closed list.** It picks one of the categories you
+  declared, or triage. It cannot name a path, cannot compose a filename, and
+  cannot cause a write — a folder that does not exist is a validation error,
+  not a misplaced file.
 - **Local-first.** Nothing leaves your machine unless you explicitly configure
   a remote provider and consent to it.
 
@@ -59,6 +64,7 @@ ordo scan ~/Downloads --apply
 ordo history              # every decision, newest first
 ordo explain 3            # which layer decided, on what input, and why
 ordo undo --last          # verifies the hash before reversing anything
+ordo stats                # which layer is doing the work
 ```
 
 ## Documentation

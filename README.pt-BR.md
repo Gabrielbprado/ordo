@@ -16,13 +16,14 @@ fato caem no disco é tomada por código determinístico, auditável e reversív
 
 ## Status
 
-Em desenvolvimento inicial. **As fases 1 e 2 estão prontas**: o núcleo
-determinístico, sem nenhuma IA, mais a extração de conteúdo. O ordo já organiza
+Em desenvolvimento inicial. **As fases 1 a 3 estão prontas.** O ordo organiza
 arquivos pelas regras que você escrever, registra cada decisão e reverte
-qualquer uma delas — e agora consegue ler um trecho limitado e higienizado de um
-PDF, de um documento, de um arquivo comprimido ou dos metadados de uma foto. O
-`ordo extract` mostra exatamente esse trecho. Nada é enviado a lugar nenhum; a
-classificação chega na fase 3.
+qualquer uma delas; lê um trecho limitado e higienizado de um PDF, de um
+documento, de um arquivo comprimido ou dos metadados de uma foto; e consegue
+perguntar a um modelo local onde um arquivo pertence quando nenhuma regra
+casou. Tudo roda na sua máquina. Redação de dados pessoais e consentimento para
+provedores remotos chegam na fase 4 — que é por que ainda não existe provedor
+remoto.
 
 ## Garantias de projeto
 
@@ -40,6 +41,10 @@ classificação chega na fase 3.
 - **Só texto sai de um arquivo.** A extração tem teto de 4000 caracteres, os
   parsers externos rodam com limites de memória, CPU e relógio numa sessão
   própria, e um binário nunca é encaminhado a lugar nenhum.
+- **O modelo escolhe de uma lista fechada.** Ele escolhe uma das categorias que
+  você declarou, ou triagem. Não pode nomear um caminho, não pode compor um
+  nome de arquivo e não pode causar uma escrita — uma pasta que não existe é
+  erro de validação, não arquivo no lugar errado.
 - **Local-first.** Nada sai da sua máquina a menos que você configure
   explicitamente um provedor remoto e consinta com isso.
 
@@ -60,6 +65,7 @@ ordo scan ~/Downloads --apply
 ordo history              # cada decisão, da mais recente para a mais antiga
 ordo explain 3            # qual camada decidiu, com que entrada e por quê
 ordo undo --last          # confere o hash antes de reverter
+ordo stats                # qual camada está fazendo o trabalho
 ```
 
 ## Documentação

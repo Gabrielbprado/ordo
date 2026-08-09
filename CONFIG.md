@@ -207,6 +207,71 @@ that it must earn authority — shadow mode is the default for the same reason �
 and running third-party code is a larger grant than moving one file. Set
 `allow_plugins = true` once you have decided you trust what is installed.
 
+## `[classify]`
+
+Asking a local model where a file belongs, when no rule matched.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | Whether anything reads your documents at all. |
+| `provider` | `"local"` | `"local"` | The only value there is. See below. |
+| `model` | str | `"qwen2.5:7b"` | The Ollama model to ask. |
+| `host` | str | `"http://127.0.0.1:11434"` | Where Ollama is listening. Must be this machine. |
+| `timeout_seconds` | float | `120` | Budget for one classification. |
+| `confidence_threshold` | float | `0.6` | Below this, the answer is treated as "I do not know". |
+| `cache` | bool | `true` | Remember answers, so the same content is never paid for twice. |
+| `failure_threshold` | int | `3` | Consecutive failures before ordo stops asking for a while. |
+| `cooldown_seconds` | float | `60` | How long it stops for. |
+
+**Off by default, on purpose.** A feature that reads your documents should be
+switched on deliberately rather than inherited from an installer — the same
+reason shadow mode is the default. With it off, ordo behaves exactly as it did
+before it could classify anything: rules, then triage.
+
+**The model never names a destination.** It picks one value from an enum
+generated from your `[[categories]]`, so a folder you did not declare is a
+validation error rather than a file in the wrong place. It never composes a
+filename either: it contributes a slug and a date, both sanitized, into the
+`[naming]` template you control.
+
+**Below `confidence_threshold`, the file goes to triage.** A low confidence is
+the model reporting that it does not know, which is the same as no answer. This
+applies in every mode, including `auto` — the mode where being wrong costs
+most.
+
+**A date the document does not mention is discarded.** Models invent dates, and
+a filename is not the place to find that out. If the year does not appear in
+the extracted text, ordo falls back to the file's modification time.
+
+**Everything that goes wrong goes to triage, with the reason recorded.** A
+daemon that is not running, a model that answers with prose, a file nothing
+could be read from — `ordo explain <id>` will say which it was.
+
+### Only `local`, for now
+
+A remote provider needs your consent on record and personal data redacted
+before an excerpt may leave this machine, and neither exists yet. Shipping the
+option ahead of them would be an invitation to use it without them. For the
+same reason a `local` provider pointed at another machine is a configuration
+error rather than a clever trick: excerpts would cross the network under a name
+that says they do not.
+
+### Turning it on
+
+```bash
+ollama serve &            # if it is not already running
+ollama pull qwen2.5:7b
+ordo doctor               # says whether the model is reachable
+```
+
+Then set `enabled = true` under `[classify]`. The first classification after a
+boot loads several gigabytes of weights and takes most of a minute; later ones
+are well under a second, and repeats of content already seen are instant.
+
+`ordo stats` shows which layer has been deciding. If the model is doing all the
+work, some rules are missing — each one you write turns a second of inference
+into a regular expression.
+
 ## `[safety]`
 
 | Key | Type | Default | Meaning |

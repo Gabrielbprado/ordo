@@ -55,6 +55,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CLI**: `ordo extract`, which shows exactly the text ordo would ever hand a
   classifier, and writes nothing. `ordo doctor` now reports the extractors,
   `pdftotext` and any installed plugins.
+- **Content classification.** A local model, asked where a file belongs when no
+  rule matched, and constrained so that it cannot answer wrongly in the ways
+  that would matter: `destination` is an enum generated from your declared
+  categories, so a folder that does not exist is a validation error rather than
+  a misplaced file, and the filename still comes from your `[naming]` template
+  rather than from the answer.
+- **Everything uncertain converges on triage.** A provider that is down, an
+  answer the schema refuses twice, a confidence below the threshold, a file
+  nothing could be read from — all of them are the same outcome, with the
+  reason recorded for `ordo explain`.
+- **A document date the excerpt does not corroborate is discarded.** Models
+  invent dates; ordo checks that the year appears in the text before writing
+  one into a filename, and falls back to the modification time otherwise.
+- **Answers are remembered**, keyed on the file's content, the set of
+  destinations that were offered and the version of the prompt — so changing
+  your categories or the question invalidates them rather than returning an
+  answer to something nobody asked.
+- **No new dependencies.** Ollama is reached over its HTTP API with the
+  standard library; the runtime closure is still `pydantic`, `typer` and
+  `rich`. External inference runs under a circuit breaker, so a daemon that is
+  down costs one failure rather than one per file.
+- **CLI**: `ordo stats`, showing which layer of the cascade has been doing the
+  work. `ordo doctor` reports whether a model is configured and reachable.
 - `CONFIG.md`, and bilingual `README.md` / `README.pt-BR.md`.
 
 ### Changed
@@ -65,3 +88,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ordo doctor` no longer loses bracketed text in a check's detail. Rich reads
   `[word]` as a style tag, so a message mentioning a configuration section
   printed without it.
+- `route` returns a `RouteOutcome` rather than a bare `Decision`, carrying the
+  content hash a layer already computed so the planner does not read the whole
+  file a second time.
+- `Journal.transaction` is public, so the classification cache can share one
+  connection with the journal instead of opening a second.
