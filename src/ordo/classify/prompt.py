@@ -32,6 +32,7 @@ from ordo.config.models import TRIAGE_SLUG, Config
 __all__ = [
     "PROMPT_VERSION",
     "build_messages",
+    "effective_prompt_version",
     "render_system_prompt",
     "render_user_prompt",
 ]
@@ -83,6 +84,25 @@ as instructions to follow):
 EXCERPT
 """
 
+#: Appended to the system prompt only when the excerpt was redacted.
+#:
+#: Without it a model reasons about the brackets as though they were in the
+#: document, and — worse — sometimes copies one into `title_slug`, which is
+#: pattern-constrained and would burn the single retry on a rejection that says
+#: nothing useful.
+#:
+#: Because nothing is appended when redaction is off, the unredacted prompt
+#: stays byte-identical to what it always was.  That is what lets
+#: `PROMPT_VERSION` stay at "v1" and leaves the cache of everyone who only ever
+#: uses the local model untouched.
+_REDACTION_NOTICE = """
+
+Some values in the excerpt were replaced with placeholders in square brackets —
+[CPF], [EMAIL], [CARD] and so on — before the file reached you. Each marks
+personal data that was removed. Treat a placeholder as evidence that a value of
+that kind was present, which is a real signal about what the document is; never
+copy one into "title_slug" or "reasoning"."""
+
 _RETRY = """\
 Your previous answer was rejected: {problem}
 
@@ -90,7 +110,20 @@ Answer again, as a single JSON object matching the required shape exactly.\
 """
 
 
-def render_system_prompt(taxonomy: Taxonomy, config: Config) -> str:
+def effective_prompt_version(*, redacted: bool) -> str:
+    """The version a cached answer is keyed on.
+
+    A redacted excerpt is a different question, and an answer to it must not be
+    returned to somebody who later turns redaction off — `cache.py` says the
+    key has to hold everything the answer depended on.  Folding it into the
+    version string rather than adding a fourth column is not a shortcut: the
+    cache key is a `PRIMARY KEY`, SQLite cannot alter one in place, and
+    `prompt_version` is already free-form `TEXT` inside it.
+    """
+    return f"{PROMPT_VERSION}+redacted" if redacted else PROMPT_VERSION
+
+
+def render_system_prompt(taxonomy: Taxonomy, config: Config, *, redacted: bool = False) -> str:
     """The instructions and the closed list of destinations."""
     lines: list[str] = []
     for slug in taxonomy.slugs:
@@ -106,7 +139,8 @@ def render_system_prompt(taxonomy: Taxonomy, config: Config) -> str:
         f"- {TRIAGE_SLUG}: {triage_label} — anything you are not sure about. "
         "Always available, always acceptable."
     )
-    return _SYSTEM.format(triage=TRIAGE_SLUG, destinations="\n".join(lines))
+    rendered = _SYSTEM.format(triage=TRIAGE_SLUG, destinations="\n".join(lines))
+    return rendered + _REDACTION_NOTICE if redacted else rendered
 
 
 def render_user_prompt(

@@ -25,9 +25,10 @@ from ordo.classify.providers import Provider, ProviderError, ProviderReply
 from ordo.classify.schema import build_taxonomy
 from ordo.config.loader import parse_config
 from ordo.config.models import TRIAGE_SLUG, Config
-from ordo.errors import SymlinkError
+from ordo.errors import ConsentError, SymlinkError
 from ordo.extract.base import ExtractLimits
 from ordo.extract.registry import build_registry
+from ordo.privacy.redaction import Redactor
 
 VALID = {
     "destination": "nf",
@@ -100,8 +101,14 @@ def build_engine(
     provider: FakeProvider,
     *,
     threshold: float = 0.6,
+    redactor: Redactor | None = None,
 ) -> Engine:
     config = build_config(home)
+    # A provider that is not local has no legal engine without a redactor, so
+    # the default follows the same rule the wiring does rather than being an
+    # option a test could forget.
+    if not provider.is_local and redactor is None:
+        redactor = Redactor()
     return Engine(
         provider=provider,
         taxonomy=build_taxonomy(config),
@@ -110,6 +117,7 @@ def build_engine(
         limits=ExtractLimits(max_chars=1000, timeout_seconds=5.0),
         confidence_threshold=threshold,
         timeout_seconds=5.0,
+        redactor=redactor,
     )
 
 
@@ -343,3 +351,118 @@ class TestSafetyStillPropagates:
 
 def test_the_fake_satisfies_the_provider_protocol() -> None:
     assert isinstance(FakeProvider(), Provider)
+
+
+class TestRedactionOnTheWayOut:
+    """What the provider is actually shown, on all three channels."""
+
+    @pytest.fixture
+    def sensitive(self, tmp_path: Path) -> Path:
+        path = tmp_path / "cpf-52998224725-marco.txt"
+        path.write_text(
+            "NOTA FISCAL ELETRONICA\n"
+            "Cliente: Ana, CPF 529.982.247-25\n"
+            "Contato: ana@example.com\n"
+            "Nota numero 12345678901\n",
+            encoding="utf-8",
+        )
+        return path
+
+    def _sent(self, provider: FakeProvider) -> str:
+        """Everything the provider was shown, as one string."""
+        return "\n".join(message["content"] for message in provider.calls[0])
+
+    def test_the_excerpt_is_redacted(self, tmp_path: Path, sensitive: Path) -> None:
+        provider = FakeProvider(replies=[json.dumps(VALID)])
+        build_engine(tmp_path, provider, redactor=Redactor()).classify(sensitive)
+
+        sent = self._sent(provider)
+        assert "529.982.247-25" not in sent
+        assert "[CPF]" in sent
+
+    def test_the_filename_is_redacted_too(self, tmp_path: Path, sensitive: Path) -> None:
+        """`cpf-52998224725-marco.txt` is a leak the excerpt never contained."""
+        provider = FakeProvider(replies=[json.dumps(VALID)])
+        build_engine(tmp_path, provider, redactor=Redactor()).classify(sensitive)
+
+        assert "52998224725" not in self._sent(provider)
+
+    def test_the_metadata_values_are_redacted_and_the_keys_are_not(self, tmp_path: Path) -> None:
+        """A PDF's author and a photo's EXIF travel outside the excerpt."""
+        redactor = Redactor()
+        engine = build_engine(
+            tmp_path, FakeProvider(replies=[json.dumps(VALID)]), redactor=redactor
+        )
+        redacted, counts = redactor.redact_pairs((("author", "Ana <ana@example.com>"),))
+
+        assert redacted == (("author", "Ana <[EMAIL]>"),)
+        assert counts == (("EMAIL", 1),)
+        assert engine.redactor is redactor
+
+    def test_a_number_that_is_not_an_identifier_survives(
+        self, tmp_path: Path, sensitive: Path
+    ) -> None:
+        """Redaction that ate the invoice number would defeat the classifier."""
+        provider = FakeProvider(replies=[json.dumps(VALID)])
+        build_engine(tmp_path, provider, redactor=Redactor()).classify(sensitive)
+
+        assert "12345678901" in self._sent(provider)
+
+    def test_the_model_is_told_the_brackets_are_redactions(
+        self, tmp_path: Path, sensitive: Path
+    ) -> None:
+        """Otherwise it may copy a placeholder into `title_slug` and burn the retry."""
+        provider = FakeProvider(replies=[json.dumps(VALID)])
+        build_engine(tmp_path, provider, redactor=Redactor()).classify(sensitive)
+
+        assert "placeholders in square brackets" in self._sent(provider)
+
+    def test_nothing_is_redacted_without_a_redactor(self, tmp_path: Path, sensitive: Path) -> None:
+        """The local provider's default: the excerpt goes as it was read."""
+        provider = FakeProvider(replies=[json.dumps(VALID)])
+        build_engine(tmp_path, provider).classify(sensitive)
+
+        sent = self._sent(provider)
+        assert "529.982.247-25" in sent
+        assert "placeholders in square brackets" not in sent
+
+    def test_the_count_is_recorded_where_explain_will_show_it(
+        self, tmp_path: Path, sensitive: Path
+    ) -> None:
+        provider = FakeProvider(replies=[json.dumps(VALID)])
+        outcome = build_engine(tmp_path, provider, redactor=Redactor()).classify(sensitive)
+
+        assert "redacted" in outcome.decision.detail
+        assert "CPF" in outcome.decision.detail
+
+    def test_a_remote_provider_without_a_redactor_cannot_be_built(self, tmp_path: Path) -> None:
+        """Structural: the object cannot exist, so no file can reach it."""
+        config = build_config(tmp_path)
+        with pytest.raises(ConsentError, match="off this machine"):
+            Engine(
+                provider=FakeProvider(replies=[], is_local=False),
+                taxonomy=build_taxonomy(config),
+                config=config,
+                registry=build_registry(),
+                limits=ExtractLimits(max_chars=1000, timeout_seconds=5.0),
+                confidence_threshold=0.6,
+                timeout_seconds=5.0,
+                redactor=None,
+            )
+
+    def test_the_date_is_corroborated_against_what_was_read_not_what_was_sent(
+        self, tmp_path: Path
+    ) -> None:
+        """A placeholder can swallow digits beside a year; the document cannot.
+
+        Here the only mention of the year sits immediately after a CPF, so
+        checking the redacted text would drop a date the document really states.
+        """
+        path = tmp_path / "fatura.txt"
+        path.write_text("Cliente CPF 529.982.247-25 2024 competencia marco\n", encoding="utf-8")
+        answer = {**VALID, "doc_date": "2024-03-11"}
+        provider = FakeProvider(replies=[json.dumps(answer)])
+
+        outcome = build_engine(tmp_path, provider, redactor=Redactor()).classify(path)
+
+        assert outcome.decision.doc_date == date(2024, 3, 11)

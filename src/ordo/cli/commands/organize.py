@@ -35,7 +35,7 @@ def run_command(context: AppContext, path: Path, *, dry_run: bool) -> None:
 
     config = _shadowed(context.config) if dry_run else context.config
     candidate = FileCandidate.from_path(path)
-    content = build_content_layer(config, context.journal)
+    content = build_content_layer(config, context.journal, state_dir=context.state_dir)
     outcome = route(candidate, config, content=content)
     decision = outcome.decision
 
@@ -84,7 +84,7 @@ def scan_command(
 
     config = context.config if apply else _shadowed(context.config)
     folder = _folder_for(config, directory)
-    content = build_content_layer(config, context.journal)
+    content = build_content_layer(config, context.journal, state_dir=context.state_dir)
 
     rows: list[tuple[str, str, str, str]] = []
     skipped: dict[str, int] = {}

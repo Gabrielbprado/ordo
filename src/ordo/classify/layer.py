@@ -20,21 +20,35 @@ The file is hashed once, here, and the digest travels back out in the
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from ordo.classify.engine import Engine
-from ordo.classify.prompt import PROMPT_VERSION
-from ordo.classify.providers import CircuitBreaker, OllamaProvider
+from ordo.classify.prompt import effective_prompt_version
+from ordo.classify.providers import (
+    CircuitBreaker,
+    OllamaProvider,
+    Provider,
+    RemoteProvider,
+)
 from ordo.classify.schema import build_taxonomy
 from ordo.config.models import Config
+from ordo.errors import ConsentError
 from ordo.extract.registry import build_registry
 from ordo.extract.runner import limits_from_config
 from ordo.journal.cache import ClassificationCache
 from ordo.journal.store import Journal
 from ordo.pipeline.decision import Decision, FileCandidate
 from ordo.pipeline.router import RouteOutcome
+from ordo.privacy.consent import (
+    ConsentRecord,
+    ConsentTerms,
+    describe_mismatch,
+    load_consent,
+)
+from ordo.privacy.redaction import Redactor
 from ordo.safety.fsops import hash_file
 
-__all__ = ["ContentClassifier", "build_content_layer"]
+__all__ = ["ContentClassifier", "build_content_layer", "consent_terms"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +59,16 @@ class ContentClassifier:
     #: `None` disables remembering entirely.  Correct either way — the cache is
     #: an optimization, never a source of truth.
     cache: ClassificationCache | None = None
+
+    @property
+    def prompt_version(self) -> str:
+        """What answers are remembered under.
+
+        An answer produced from an excerpt full of `[CPF]` is an answer to a
+        different question, so it must not come back to somebody who has since
+        turned redaction off.
+        """
+        return effective_prompt_version(redacted=self.engine.redactor is not None)
 
     def decide(self, candidate: FileCandidate) -> RouteOutcome | None:
         """Classify `candidate`, or `None` if this layer has nothing to offer.
@@ -66,7 +90,7 @@ class ContentClassifier:
             self.cache.put(
                 content_hash=digest,
                 taxonomy_fingerprint=self.engine.taxonomy.fingerprint,
-                prompt_version=PROMPT_VERSION,
+                prompt_version=self.prompt_version,
                 decision=outcome.decision,
                 model=outcome.model,
                 duration_ms=outcome.duration_ms,
@@ -81,30 +105,70 @@ class ContentClassifier:
         hit = self.cache.get(
             content_hash=digest,
             taxonomy_fingerprint=self.engine.taxonomy.fingerprint,
-            prompt_version=PROMPT_VERSION,
+            prompt_version=self.prompt_version,
         )
         return None if hit is None else hit.as_decision()
 
 
-def build_content_layer(config: Config, journal: Journal) -> ContentClassifier | None:
+def consent_terms(config: Config) -> ConsentTerms:
+    """What a remote classification under this configuration would send.
+
+    Built from the configuration rather than stored, so that it always
+    describes what ordo would do *now*; the record on disk is checked against
+    it.  Shared by the wiring below and by `ordo consent`, so that the panel a
+    person reads and the terms that are enforced cannot drift apart.
+    """
+    return ConsentTerms(
+        provider=config.classify.provider,
+        host=config.classify.host,
+        model=config.classify.model,
+        max_excerpt_chars=config.extract.max_chars,
+        redacted=True,
+    )
+
+
+def build_content_layer(
+    config: Config,
+    journal: Journal,
+    *,
+    state_dir: Path | None = None,
+) -> ContentClassifier | None:
     """Assemble the content layer from configuration, or `None` if it is off.
 
     Returning `None` rather than a disabled object is deliberate: the cascade's
     "is there a content layer" question then has one answer rather than two,
     and a reader of `route` can see that nothing looks inside files without
     following a flag into another module.
+
+    **This is where a remote provider is refused for want of consent**, and the
+    refusal is a raise rather than a decision.  Wiring happens once, before any
+    file is opened, so a `ConsentError` here stops the command with a message
+    naming what to do — where the same check inside the per-file loop would
+    become two hundred triage decisions and a folder that looks organized.
     """
     if not config.classify.enabled:
         return None
 
-    provider = OllamaProvider(
-        model=config.classify.model,
-        host=config.classify.host,
-        breaker=CircuitBreaker(
-            failure_threshold=config.classify.failure_threshold,
-            cooldown_seconds=config.classify.cooldown_seconds,
-        ),
+    breaker = CircuitBreaker(
+        failure_threshold=config.classify.failure_threshold,
+        cooldown_seconds=config.classify.cooldown_seconds,
     )
+    provider: Provider
+    if config.classify.provider == "remote":
+        provider = RemoteProvider(
+            model=config.classify.model,
+            host=config.classify.host,
+            consent=_agreed_consent(config, state_dir),
+            api_key_env=config.classify.api_key_env,
+            breaker=breaker,
+        )
+    else:
+        provider = OllamaProvider(
+            model=config.classify.model,
+            host=config.classify.host,
+            breaker=breaker,
+        )
+
     engine = Engine(
         provider=provider,
         taxonomy=build_taxonomy(config),
@@ -116,6 +180,40 @@ def build_content_layer(config: Config, journal: Journal) -> ContentClassifier |
         limits=limits_from_config(config),
         confidence_threshold=config.classify.confidence_threshold,
         timeout_seconds=config.classify.timeout_seconds,
+        redactor=_redactor_for(provider, config),
     )
     cache = ClassificationCache(journal) if config.classify.cache else None
     return ContentClassifier(engine=engine, cache=cache)
+
+
+def _redactor_for(provider: Provider, config: Config) -> Redactor | None:
+    """Redaction is mandatory off-machine, and optional on it.
+
+    The condition is written as `not provider.is_local or ...` rather than
+    consulting the configuration first, so that no value of any key can produce
+    a remote provider without a redactor.  `redact_local` can only ever add.
+    """
+    if not provider.is_local or config.privacy.redact_local:
+        return Redactor()
+    return None
+
+
+def _agreed_consent(config: Config, state_dir: Path | None) -> ConsentRecord:
+    """The record covering this configuration, or a refusal explaining itself."""
+    if state_dir is None:
+        msg = (
+            "a remote provider needs a recorded consent, and no state directory "
+            "was given to look for one in"
+        )
+        raise ConsentError(msg)
+
+    terms = consent_terms(config)
+    record = load_consent(state_dir)
+    mismatch = describe_mismatch(record, terms)
+    if mismatch is not None or record is None:
+        msg = (
+            f"ordo will not send an excerpt to {config.classify.host}: {mismatch}. "
+            "Run `ordo consent` to see exactly what would be sent and agree to it."
+        )
+        raise ConsentError(msg)
+    return record

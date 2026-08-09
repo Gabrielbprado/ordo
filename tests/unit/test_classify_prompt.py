@@ -17,6 +17,7 @@ import pytest
 from ordo.classify.prompt import (
     PROMPT_VERSION,
     build_messages,
+    effective_prompt_version,
     render_system_prompt,
     render_user_prompt,
 )
@@ -80,10 +81,43 @@ class TestGolden:
         )
         assert rendered == expected
 
+    def test_the_redacted_system_prompt_is_what_was_reviewed(
+        self, taxonomy: Taxonomy, config: Config
+    ) -> None:
+        expected = (FIXTURES / "prompt_v1_system_redacted.txt").read_text(encoding="utf-8")
+        assert render_system_prompt(taxonomy, config, redacted=True) == expected
+
+    def test_the_redacted_prompt_is_the_plain_one_plus_a_notice(
+        self, taxonomy: Taxonomy, config: Config
+    ) -> None:
+        """This is why `PROMPT_VERSION` did not have to move.
+
+        Nothing is appended when redaction is off, so the prompt every existing
+        user gets is byte-identical to what it always was, and none of their
+        cached answers were thrown away for a feature they do not use.
+        """
+        plain = render_system_prompt(taxonomy, config)
+        redacted = render_system_prompt(taxonomy, config, redacted=True)
+        assert redacted.startswith(plain)
+        assert "[CPF]" in redacted.removeprefix(plain)
+
     def test_the_version_matches_the_fixtures_on_disk(self) -> None:
         """A new version means new golden files, under the new name."""
         assert (FIXTURES / f"prompt_{PROMPT_VERSION}_system.txt").is_file()
         assert (FIXTURES / f"prompt_{PROMPT_VERSION}_user.txt").is_file()
+        assert (FIXTURES / f"prompt_{PROMPT_VERSION}_system_redacted.txt").is_file()
+
+
+class TestTheCacheKey:
+    """A redacted excerpt is a different question, and is remembered as one."""
+
+    def test_an_unredacted_answer_is_keyed_on_the_bare_version(self) -> None:
+        assert effective_prompt_version(redacted=False) == PROMPT_VERSION
+
+    def test_a_redacted_answer_is_keyed_on_something_else(self) -> None:
+        """Otherwise turning redaction off would return the degraded answer."""
+        assert effective_prompt_version(redacted=True) != PROMPT_VERSION
+        assert effective_prompt_version(redacted=True).startswith(PROMPT_VERSION)
 
 
 class TestTheDestinationList:
