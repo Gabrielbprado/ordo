@@ -93,6 +93,9 @@ class MoveOutcome:
     cross_filesystem: bool
     deduplicated: bool
     renamed_to_avoid_collision: bool
+    #: Where the source ended up if it was trashed rather than unlinked.
+    #: Recorded so `ordo undo` can put it back.
+    trash_path: Path | None = None
 
 
 def _open_source(path: Path) -> int:
@@ -298,7 +301,7 @@ def safe_move(
                     ):
                         os.close(source_fd)
                         source_fd = -1
-                        _dispose(source, on_duplicate_disposal)
+                        trashed = _dispose(source, on_duplicate_disposal)
                         return MoveOutcome(
                             source=source,
                             destination=destination.parent / candidate,
@@ -309,6 +312,7 @@ def safe_move(
                             cross_filesystem=not same_device,
                             deduplicated=True,
                             renamed_to_avoid_collision=False,
+                            trash_path=trashed,
                         )
                     continue
 
@@ -335,7 +339,7 @@ def safe_move(
 
                 os.close(source_fd)
                 source_fd = -1
-                _dispose(source, "unlink" if same_device else cross_fs_source_disposal)
+                trashed = _dispose(source, "unlink" if same_device else cross_fs_source_disposal)
 
                 return MoveOutcome(
                     source=source,
@@ -347,6 +351,7 @@ def safe_move(
                     cross_filesystem=not same_device,
                     deduplicated=False,
                     renamed_to_avoid_collision=attempt > 0,
+                    trash_path=trashed,
                 )
 
             msg = f"no free name for {destination} after {max_collisions} attempts"
@@ -401,13 +406,16 @@ def _place(
     return True
 
 
-def _dispose(source: Path, disposal: SourceDisposal) -> None:
-    """Remove the source once its content is safe at the destination."""
+def _dispose(source: Path, disposal: SourceDisposal) -> Path | None:
+    """Remove the source once its content is safe at the destination.
+
+    Returns where it went if it was trashed, so undo can find it again.
+    """
     if disposal == "trash":
-        trash_file(source)
-        return
+        return trash_file(source).trashed_path
     try:
         source.unlink()
     except OSError as exc:
         msg = f"content is safe at the destination but {source} could not be removed: {exc}"
         raise FileSystemError(msg) from exc
+    return None

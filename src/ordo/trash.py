@@ -35,6 +35,7 @@ from ordo.safety.paths import numbered_variants
 
 __all__ = [
     "TrashEntry",
+    "info_path_for",
     "read_trash_info",
     "restore_from_trash",
     "trash_file",
@@ -252,26 +253,35 @@ def _move_into_trash(source: Path, destination: Path) -> None:
         source.unlink()
 
 
-def restore_from_trash(entry: TrashEntry, *, destination: Path | None = None) -> Path:
-    """Move a trashed file back and drop its `.trashinfo`.
+def info_path_for(trashed_path: Path) -> Path:
+    """Return the `.trashinfo` that belongs to a file in `Trash/files`."""
+    return trashed_path.parent.parent / "info" / (trashed_path.name + _INFO_SUFFIX)
+
+
+def restore_from_trash(trashed_path: Path, *, destination: Path) -> Path:
+    """Move a trashed file back to `destination` and drop its `.trashinfo`.
 
     Refuses to overwrite: if something already occupies the target, the caller
-    gets a `TrashError` rather than a silently clobbered file.
+    gets a `TrashError` rather than a silently clobbered file.  Takes the path
+    rather than a `TrashEntry` so that `ordo undo` can restore a file trashed
+    by an earlier run, using only what the journal recorded.
     """
-    target = destination or entry.original_path
-    if target.exists() or target.is_symlink():
-        msg = f"cannot restore to {target}: something is already there"
+    if not trashed_path.exists() and not trashed_path.is_symlink():
+        msg = f"cannot restore {trashed_path}: it is no longer in the trash"
+        raise TrashError(msg)
+    if destination.exists() or destination.is_symlink():
+        msg = f"cannot restore to {destination}: something is already there"
         raise TrashError(msg)
 
-    target.parent.mkdir(parents=True, exist_ok=True)
+    destination.parent.mkdir(parents=True, exist_ok=True)
     try:
-        _move_into_trash(entry.trashed_path, target)
+        _move_into_trash(trashed_path, destination)
     except OSError as exc:
-        msg = f"cannot restore {entry.trashed_path} to {target}: {exc}"
+        msg = f"cannot restore {trashed_path} to {destination}: {exc}"
         raise TrashError(msg) from exc
 
-    entry.info_path.unlink(missing_ok=True)
-    return target
+    info_path_for(trashed_path).unlink(missing_ok=True)
+    return destination
 
 
 def read_trash_info(info_path: Path) -> tuple[str, str]:

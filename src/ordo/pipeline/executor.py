@@ -1,0 +1,118 @@
+"""Carrying out a plan, or recording that it was not carried out.
+
+The two-phase protocol lives here:
+
+1. write the operation to the journal as `pending` and commit;
+2. move the file;
+3. record the outcome.
+
+Everything between steps 1 and 3 is the crash window, and the `pending` row is
+what lets `ordo.journal.reconcile` close it after the fact.  Nothing in this
+module may touch the filesystem before step 1 has committed.
+
+The mode decides how far the protocol runs:
+
+* `shadow`   — stop after recording the plan.  Nothing moves.
+* `assisted` — record it as awaiting approval and stop.  `ordo review`
+  resumes it later.
+* `auto`     — run the whole thing.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from ordo.config.models import Config
+from ordo.errors import OrdoError, SafetyError
+from ordo.journal.store import Journal, OperationRecord, PlannedOperation
+from ordo.safety.fsops import ensure_directory, safe_move
+
+__all__ = ["ExecutionResult", "apply_operation", "execute"]
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionResult:
+    """What the executor did, in terms a CLI can report directly."""
+
+    record: OperationRecord
+    moved: bool
+    final_path: Path | None
+    deduplicated: bool = False
+    error: str | None = None
+
+    @property
+    def was_recorded_only(self) -> bool:
+        return not self.moved and self.error is None
+
+
+def execute(
+    operation: PlannedOperation,
+    *,
+    journal: Journal,
+    config: Config,
+) -> ExecutionResult:
+    """Record `operation` and, in `auto` mode, carry it out."""
+    if config.mode == "shadow":
+        record = journal.record(operation, state="planned")
+        return ExecutionResult(record=record, moved=False, final_path=None)
+
+    if config.mode == "assisted":
+        record = journal.record(operation, state="awaiting_approval")
+        return ExecutionResult(record=record, moved=False, final_path=None)
+
+    # Phase one: the write-ahead record, committed before anything moves.
+    record = journal.record(operation, state="pending")
+    return apply_operation(record, journal=journal, config=config)
+
+
+def apply_operation(
+    record: OperationRecord,
+    *,
+    journal: Journal,
+    config: Config,
+) -> ExecutionResult:
+    """Perform the move for an already-journaled operation.
+
+    Used both by `execute` in auto mode and by `ordo review` when the user
+    approves a queued operation, so approval and automation go through exactly
+    the same code path.
+    """
+    if record.state not in ("pending", "awaiting_approval"):
+        msg = f"operation {record.id} is {record.state}, not ready to be applied"
+        raise OrdoError(msg)
+
+    if record.state == "awaiting_approval":
+        journal.set_state(record.id, "pending")
+
+    try:
+        ensure_directory(record.planned_path.parent, allowed_roots=config.allowed_roots)
+        outcome = safe_move(
+            record.source_path,
+            record.planned_path,
+            allowed_roots=config.allowed_roots,
+            on_duplicate_disposal=config.safety.duplicate_disposal,
+            cross_fs_source_disposal=config.safety.cross_fs_source_disposal,
+        )
+    except (SafetyError, OrdoError) as exc:
+        journal.mark_failed(record.id, str(exc))
+        failed = journal.get(record.id)
+        assert failed is not None
+        return ExecutionResult(record=failed, moved=False, final_path=None, error=str(exc))
+
+    journal.mark_applied(
+        record.id,
+        applied_path=outcome.destination,
+        deduplicated=outcome.deduplicated,
+        cross_filesystem=outcome.cross_filesystem,
+        trash_path=outcome.trash_path,
+    )
+    applied = journal.get(record.id)
+    assert applied is not None
+
+    return ExecutionResult(
+        record=applied,
+        moved=True,
+        final_path=outcome.destination,
+        deduplicated=outcome.deduplicated,
+    )

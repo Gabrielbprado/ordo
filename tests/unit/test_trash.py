@@ -122,7 +122,7 @@ class TestRestore:
         source = make_file(downloads, "nota.pdf")
         entry = trash_file(source, data_home=data_home)
 
-        restored = restore_from_trash(entry)
+        restored = restore_from_trash(entry.trashed_path, destination=entry.original_path)
 
         assert restored == source
         assert source.read_text(encoding="utf-8") == "conteudo"
@@ -135,7 +135,7 @@ class TestRestore:
         make_file(downloads, "nota.pdf", "outro arquivo")
 
         with pytest.raises(TrashError, match="already there"):
-            restore_from_trash(entry)
+            restore_from_trash(entry.trashed_path, destination=entry.original_path)
 
         assert entry.trashed_path.exists(), "a refused restore must leave the trash untouched"
 
@@ -143,7 +143,7 @@ class TestRestore:
         entry = trash_file(make_file(downloads, "nota.pdf"), data_home=data_home)
         elsewhere = downloads / "sub" / "outro-nome.pdf"
 
-        assert restore_from_trash(entry, destination=elsewhere) == elsewhere
+        assert restore_from_trash(entry.trashed_path, destination=elsewhere) == elsewhere
         assert elsewhere.read_text(encoding="utf-8") == "conteudo"
 
 
