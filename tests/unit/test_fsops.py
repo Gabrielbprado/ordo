@@ -8,7 +8,14 @@ from pathlib import Path
 import pytest
 
 from ordo.errors import FileSystemError, PathEscapeError, SafetyError, SymlinkError
-from ordo.safety.fsops import HASH_ALGORITHM, ensure_directory, hash_file, safe_move
+from ordo.safety.fsops import (
+    HASH_ALGORITHM,
+    ensure_directory,
+    fd_path,
+    hash_file,
+    open_regular_file,
+    safe_move,
+)
 from ordo.trash import trash_root_for
 
 
@@ -26,6 +33,47 @@ def make_file(directory: Path, name: str, content: str = "conteudo") -> Path:
     path = directory / name
     path.write_text(content, encoding="utf-8")
     return path
+
+
+class TestDescriptorHelpers:
+    """The primitive every layer that reads a user's file starts from.
+
+    Extraction relies on exactly the guarantees moving does, which is why it
+    calls this rather than carrying a second copy of the checks.
+    """
+
+    def test_opens_a_regular_file_and_the_caller_owns_the_descriptor(self, tmp_path: Path) -> None:
+        path = make_file(tmp_path, "a.txt", "abc")
+        fd = open_regular_file(path)
+        try:
+            assert os.read(fd, 16) == b"abc"
+        finally:
+            os.close(fd)
+
+    def test_refuses_a_symlink(self, tmp_path: Path) -> None:
+        target = make_file(tmp_path, "alvo.txt")
+        link = tmp_path / "atalho.txt"
+        link.symlink_to(target)
+        with pytest.raises(SymlinkError):
+            open_regular_file(link)
+
+    def test_refuses_something_that_is_not_a_regular_file(self, tmp_path: Path) -> None:
+        fifo = tmp_path / "cano"
+        os.mkfifo(fifo)
+        with pytest.raises(SafetyError):
+            open_regular_file(fifo)
+
+    def test_refuses_a_missing_file(self, tmp_path: Path) -> None:
+        with pytest.raises(FileSystemError):
+            open_regular_file(tmp_path / "ausente.txt")
+
+    def test_fd_path_resolves_back_to_the_file_it_was_opened_from(self, tmp_path: Path) -> None:
+        path = make_file(tmp_path, "a.txt")
+        fd = open_regular_file(path)
+        try:
+            assert Path(fd_path(fd)).readlink() == path
+        finally:
+            os.close(fd)
 
 
 class TestHashing:

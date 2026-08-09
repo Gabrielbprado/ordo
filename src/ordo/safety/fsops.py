@@ -43,7 +43,10 @@ __all__ = [
     "MoveOutcome",
     "SourceDisposal",
     "ensure_directory",
+    "fd_path",
+    "hash_fd",
     "hash_file",
+    "open_regular_file",
     "safe_move",
 ]
 
@@ -98,13 +101,28 @@ class MoveOutcome:
     trash_path: Path | None = None
 
 
-def _open_source(path: Path) -> int:
-    """Open a regular file without following symlinks, or raise."""
+def open_regular_file(path: Path) -> int:
+    """Open a regular file read-only, without following symlinks.
+
+    Every part of ordo that touches a file the user did not hand it directly
+    starts here: moving it, hashing it, and reading it to extract text.
+    Callers refer to the result through `fd_path` afterwards, so the bytes that
+    get inspected are provably the bytes that get acted on, even if the name is
+    re-pointed in between.
+
+    The caller owns the descriptor and must close it.
+
+    `O_NONBLOCK` is here so that a FIFO or a character device cannot make this
+    hang: opening one read-only blocks until a peer shows up, which would turn
+    `ordo extract /path/to/a/fifo` into a process that never returns.  It has
+    no effect whatsoever on the regular files this is allowed to return, and
+    anything else is rejected by the `S_ISREG` check below anyway.
+    """
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
     except OSError as exc:
         if exc.errno in (errno.ELOOP, errno.EMLINK):
-            msg = f"refusing to move {path}: it is a symlink"
+            msg = f"refusing to open {path}: it is a symlink"
             raise SymlinkError(msg) from exc
         msg = f"cannot open {path}: {exc.strerror}"
         raise FileSystemError(msg) from exc
@@ -112,16 +130,16 @@ def _open_source(path: Path) -> int:
     info = os.fstat(fd)
     if not stat_module.S_ISREG(info.st_mode):
         os.close(fd)
-        msg = f"refusing to move {path}: it is not a regular file"
+        msg = f"refusing to open {path}: it is not a regular file"
         raise SafetyError(msg)
     return fd
 
 
-def _fd_path(fd: int) -> str:
+def fd_path(fd: int) -> str:
     """A path that refers to an open descriptor rather than a name on disk.
 
     Everything after the initial `O_NOFOLLOW` open goes through this, which is
-    what makes the source immune to being swapped underneath us.
+    what makes the file being acted on immune to being swapped underneath us.
     """
     return f"/proc/self/fd/{fd}"
 
@@ -140,7 +158,7 @@ def hash_fd(fd: int) -> tuple[str, int]:
 
 def hash_file(path: Path) -> tuple[str, int]:
     """Return `(hex digest, size)` for `path`, refusing to follow symlinks."""
-    fd = _open_source(path)
+    fd = open_regular_file(path)
     try:
         return hash_fd(fd)
     finally:
@@ -163,7 +181,7 @@ def _open_destination_directory(directory: Path, allowed_roots: Sequence[Path]) 
         raise FileSystemError(msg) from exc
 
     try:
-        real = Path(os.readlink(_fd_path(dir_fd)))
+        real = Path(os.readlink(fd_path(dir_fd)))
     except OSError:  # pragma: no cover — /proc missing
         real = directory.resolve()
 
@@ -206,7 +224,7 @@ def _hash_existing(name: str, dir_fd: int) -> str | None:
 
 def _link_from_fd(source_fd: int, name: str, dir_fd: int) -> None:
     """Hard-link the open source into `dir_fd/name`, failing if the name exists."""
-    os.link(_fd_path(source_fd), name, dst_dir_fd=dir_fd, follow_symlinks=True)
+    os.link(fd_path(source_fd), name, dst_dir_fd=dir_fd, follow_symlinks=True)
 
 
 def _copy_to_temp(source_fd: int, dir_fd: int, mode: int, mtime_ns: int) -> str:
@@ -281,7 +299,7 @@ def safe_move(
     `resolve_safe_destination`; the allow-list is re-checked here anyway,
     against the directory as actually opened.
     """
-    source_fd = _open_source(source)
+    source_fd = open_regular_file(source)
     try:
         source_info = os.fstat(source_fd)
         digest, size = hash_fd(source_fd)
