@@ -88,6 +88,9 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 # Tests deliberately exercise unsafe paths, subprocesses and hardcoded fixtures.
 "tests/**" = ["S", "PLR2004", "ARG"]
+# fsops works at the syscall level on purpose: pathlib cannot express O_NOFOLLOW,
+# dir_fd-relative operations, or linking through /proc/self/fd.
+"src/ordo/safety/fsops.py" = ["PTH"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "parents"

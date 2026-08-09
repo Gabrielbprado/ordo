@@ -1,0 +1,325 @@
+"""Unit tests for atomic, non-destructive file movement."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from ordo.errors import FileSystemError, PathEscapeError, SafetyError, SymlinkError
+from ordo.safety.fsops import HASH_ALGORITHM, ensure_directory, hash_file, safe_move
+from ordo.trash import trash_root_for
+
+
+@pytest.fixture
+def workspace(tmp_path: Path) -> tuple[Path, Path]:
+    """Return `(downloads, documents)`, with `documents` as the only allowed root."""
+    downloads = tmp_path / "Downloads"
+    documents = tmp_path / "Documentos"
+    downloads.mkdir()
+    documents.mkdir()
+    return downloads, documents
+
+
+def make_file(directory: Path, name: str, content: str = "conteudo") -> Path:
+    path = directory / name
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+class TestHashing:
+    def test_hash_is_stable_and_reports_size(self, tmp_path: Path) -> None:
+        path = make_file(tmp_path, "a.txt", "abc")
+        digest, size = hash_file(path)
+        assert size == 3
+        assert digest == hash_file(path)[0]
+        assert len(digest) >= 32
+
+    def test_different_content_gives_different_hashes(self, tmp_path: Path) -> None:
+        a = make_file(tmp_path, "a.txt", "um")
+        b = make_file(tmp_path, "b.txt", "dois")
+        assert hash_file(a)[0] != hash_file(b)[0]
+
+    def test_hash_refuses_to_follow_a_symlink(self, tmp_path: Path) -> None:
+        target = make_file(tmp_path, "alvo.txt")
+        link = tmp_path / "link.txt"
+        link.symlink_to(target)
+        with pytest.raises(SymlinkError):
+            hash_file(link)
+
+    def test_hash_of_a_large_file_spans_chunks(self, tmp_path: Path) -> None:
+        path = tmp_path / "grande.bin"
+        path.write_bytes(b"x" * (3 * 1024 * 1024 + 7))
+        digest, size = hash_file(path)
+        assert size == 3 * 1024 * 1024 + 7
+        assert digest
+
+
+class TestSafeMoveSameFilesystem:
+    def test_moves_the_file(self, workspace: tuple[Path, Path]) -> None:
+        downloads, documents = workspace
+        source = make_file(downloads, "nota.pdf")
+
+        outcome = safe_move(source, documents / "nota.pdf", allowed_roots=[documents])
+
+        assert outcome.destination == documents / "nota.pdf"
+        assert outcome.destination.read_text(encoding="utf-8") == "conteudo"
+        assert not source.exists()
+        assert outcome.cross_filesystem is False
+        assert outcome.deduplicated is False
+        assert outcome.hash_algorithm == HASH_ALGORITHM
+        assert outcome.size_bytes == len("conteudo")
+
+    def test_preserves_mtime(self, workspace: tuple[Path, Path]) -> None:
+        downloads, documents = workspace
+        source = make_file(downloads, "nota.pdf")
+        os.utime(source, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+
+        outcome = safe_move(source, documents / "nota.pdf", allowed_roots=[documents])
+
+        assert outcome.destination.stat().st_mtime_ns == 1_700_000_000_000_000_000
+
+    def test_collision_with_different_content_gets_a_suffix(
+        self, workspace: tuple[Path, Path]
+    ) -> None:
+        downloads, documents = workspace
+        make_file(documents, "nota.pdf", "ja existe")
+        source = make_file(downloads, "nota.pdf", "novo")
+
+        outcome = safe_move(source, documents / "nota.pdf", allowed_roots=[documents])
+
+        assert outcome.destination == documents / "nota-2.pdf"
+        assert outcome.renamed_to_avoid_collision is True
+        assert (documents / "nota.pdf").read_text(encoding="utf-8") == "ja existe"
+        assert (documents / "nota-2.pdf").read_text(encoding="utf-8") == "novo"
+
+    def test_repeated_collisions_keep_counting(self, workspace: tuple[Path, Path]) -> None:
+        downloads, documents = workspace
+        make_file(documents, "nota.pdf", "a")
+        make_file(documents, "nota-2.pdf", "b")
+
+        source = make_file(downloads, "nota.pdf", "c")
+        outcome = safe_move(source, documents / "nota.pdf", allowed_roots=[documents])
+
+        assert outcome.destination == documents / "nota-3.pdf"
+
+    def test_identical_content_is_deduplicated_not_duplicated(
+        self, workspace: tuple[Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+        downloads, documents = workspace
+        make_file(documents, "nota.pdf", "mesmo conteudo")
+        source = make_file(downloads, "nota.pdf", "mesmo conteudo")
+
+        outcome = safe_move(source, documents / "nota.pdf", allowed_roots=[documents])
+
+        assert outcome.deduplicated is True
+        assert outcome.destination == documents / "nota.pdf"
+        assert not source.exists(), "the duplicate source must be disposed of"
+        assert not (documents / "nota-2.pdf").exists(), "must not create a second copy"
+        trashed = tmp_path / "xdg" / "Trash" / "files" / "nota.pdf"
+        assert trashed.read_text(encoding="utf-8") == "mesmo conteudo"
+
+    def test_same_size_different_content_is_not_a_duplicate(
+        self, workspace: tuple[Path, Path]
+    ) -> None:
+        downloads, documents = workspace
+        make_file(documents, "nota.pdf", "aaaa")
+        source = make_file(downloads, "nota.pdf", "bbbb")
+
+        outcome = safe_move(source, documents / "nota.pdf", allowed_roots=[documents])
+
+        assert outcome.deduplicated is False
+        assert outcome.destination == documents / "nota-2.pdf"
+
+    def test_never_overwrites_an_existing_file(self, workspace: tuple[Path, Path]) -> None:
+        downloads, documents = workspace
+        victim = make_file(documents, "nota.pdf", "nao me sobrescreva")
+        source = make_file(downloads, "nota.pdf", "outro")
+
+        safe_move(source, documents / "nota.pdf", allowed_roots=[documents])
+
+        assert victim.read_text(encoding="utf-8") == "nao me sobrescreva"
+
+    def test_symlinked_source_is_refused(self, workspace: tuple[Path, Path]) -> None:
+        downloads, documents = workspace
+        target = make_file(downloads, "alvo.pdf")
+        link = downloads / "link.pdf"
+        link.symlink_to(target)
+
+        with pytest.raises(SymlinkError):
+            safe_move(link, documents / "nota.pdf", allowed_roots=[documents])
+
+        assert link.is_symlink(), "the refused source must be left alone"
+        assert target.exists()
+
+    def test_directory_source_is_refused(self, workspace: tuple[Path, Path]) -> None:
+        downloads, documents = workspace
+        directory = downloads / "pasta"
+        directory.mkdir()
+
+        with pytest.raises(SafetyError):
+            safe_move(directory, documents / "pasta", allowed_roots=[documents])
+
+        assert directory.is_dir()
+
+    def test_destination_outside_the_allow_list_is_refused(
+        self, workspace: tuple[Path, Path], tmp_path: Path
+    ) -> None:
+        downloads, documents = workspace
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        source = make_file(downloads, "nota.pdf")
+
+        with pytest.raises(PathEscapeError):
+            safe_move(source, elsewhere / "nota.pdf", allowed_roots=[documents])
+
+        assert source.exists(), "a refused move must leave the source in place"
+
+    def test_destination_directory_swapped_for_an_escaping_symlink_is_caught(
+        self, workspace: tuple[Path, Path], tmp_path: Path
+    ) -> None:
+        # The TOCTOU shape: the caller validated `documents/sub`, but by the
+        # time we open it, it points outside the allow-list.
+        downloads, documents = workspace
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (documents / "sub").symlink_to(outside, target_is_directory=True)
+        source = make_file(downloads, "nota.pdf")
+
+        with pytest.raises(PathEscapeError):
+            safe_move(source, documents / "sub" / "nota.pdf", allowed_roots=[documents])
+
+        assert source.exists()
+        assert not (outside / "nota.pdf").exists()
+
+    def test_missing_destination_directory_is_an_error_not_a_silent_mkdir(
+        self, workspace: tuple[Path, Path]
+    ) -> None:
+        downloads, documents = workspace
+        source = make_file(downloads, "nota.pdf")
+
+        with pytest.raises(FileSystemError):
+            safe_move(source, documents / "inexistente" / "nota.pdf", allowed_roots=[documents])
+
+        assert source.exists()
+
+    def test_giving_up_after_max_collisions_leaves_the_source(
+        self, workspace: tuple[Path, Path]
+    ) -> None:
+        downloads, documents = workspace
+        make_file(documents, "nota.pdf", "a")
+        make_file(documents, "nota-2.pdf", "b")
+        source = make_file(downloads, "nota.pdf", "c")
+
+        with pytest.raises(FileSystemError, match="no free name"):
+            safe_move(source, documents / "nota.pdf", allowed_roots=[documents], max_collisions=2)
+
+        assert source.read_text(encoding="utf-8") == "c"
+
+
+class TestSafeMoveCrossFilesystem:
+    def test_copies_verifies_and_removes_the_source(self, other_fs: Path, tmp_path: Path) -> None:
+        documents = tmp_path / "Documentos"
+        documents.mkdir()
+        source = make_file(other_fs, "nota.pdf", "conteudo cruzado")
+
+        outcome = safe_move(source, documents / "nota.pdf", allowed_roots=[documents])
+
+        assert outcome.cross_filesystem is True
+        assert outcome.destination.read_text(encoding="utf-8") == "conteudo cruzado"
+        assert not source.exists()
+        assert hash_file(outcome.destination)[0] == outcome.content_hash
+
+    def test_leaves_no_temporary_files_behind(self, other_fs: Path, tmp_path: Path) -> None:
+        documents = tmp_path / "Documentos"
+        documents.mkdir()
+        source = make_file(other_fs, "nota.pdf")
+
+        safe_move(source, documents / "nota.pdf", allowed_roots=[documents])
+
+        assert [p.name for p in documents.iterdir()] == ["nota.pdf"]
+
+    def test_preserves_mode_and_mtime(self, other_fs: Path, tmp_path: Path) -> None:
+        documents = tmp_path / "Documentos"
+        documents.mkdir()
+        source = make_file(other_fs, "nota.pdf")
+        source.chmod(0o640)
+        os.utime(source, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+
+        outcome = safe_move(source, documents / "nota.pdf", allowed_roots=[documents])
+
+        info = outcome.destination.stat()
+        assert info.st_mode & 0o777 == 0o640
+        assert info.st_mtime_ns == 1_700_000_000_000_000_000
+
+    def test_collision_across_filesystems_still_numbers(
+        self, other_fs: Path, tmp_path: Path
+    ) -> None:
+        documents = tmp_path / "Documentos"
+        documents.mkdir()
+        make_file(documents, "nota.pdf", "ja existe")
+        source = make_file(other_fs, "nota.pdf", "novo")
+
+        outcome = safe_move(source, documents / "nota.pdf", allowed_roots=[documents])
+
+        assert outcome.destination == documents / "nota-2.pdf"
+        assert (documents / "nota.pdf").read_text(encoding="utf-8") == "ja existe"
+
+    def test_source_can_be_sent_to_the_trash_instead_of_unlinked(
+        self, other_fs: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+        documents = tmp_path / "Documentos"
+        documents.mkdir()
+        source = make_file(other_fs, "nota.pdf")
+
+        safe_move(
+            source,
+            documents / "nota.pdf",
+            allowed_roots=[documents],
+            cross_fs_source_disposal="trash",
+        )
+
+        assert not source.exists()
+        assert (documents / "nota.pdf").exists()
+
+        # The source lives on the other filesystem, so the trash that receives
+        # it is the one on *that* mount, not the home trash.
+        media_trash = trash_root_for(source, data_home=tmp_path / "xdg")
+        assert media_trash != tmp_path / "xdg" / "Trash"
+        assert (media_trash / "files" / "nota.pdf").read_text(encoding="utf-8") == "conteudo"
+
+    def test_large_file_survives_the_copy_intact(self, other_fs: Path, tmp_path: Path) -> None:
+        documents = tmp_path / "Documentos"
+        documents.mkdir()
+        payload = os.urandom(2 * 1024 * 1024 + 13)
+        source = other_fs / "grande.bin"
+        source.write_bytes(payload)
+
+        outcome = safe_move(source, documents / "grande.bin", allowed_roots=[documents])
+
+        assert outcome.destination.read_bytes() == payload
+
+
+class TestEnsureDirectory:
+    def test_creates_nested_directories(self, tmp_path: Path) -> None:
+        root = tmp_path / "Documentos"
+        root.mkdir()
+        created = ensure_directory(root / "financeiro" / "notas", allowed_roots=[root])
+        assert created.is_dir()
+
+    def test_refuses_outside_the_allow_list(self, tmp_path: Path) -> None:
+        root = tmp_path / "Documentos"
+        root.mkdir()
+        with pytest.raises(PathEscapeError):
+            ensure_directory(tmp_path / "outro", allowed_roots=[root])
+        assert not (tmp_path / "outro").exists()
+
+    def test_is_idempotent(self, tmp_path: Path) -> None:
+        root = tmp_path / "Documentos"
+        root.mkdir()
+        first = ensure_directory(root / "notas", allowed_roots=[root])
+        second = ensure_directory(root / "notas", allowed_roots=[root])
+        assert first == second
