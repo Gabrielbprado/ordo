@@ -1,13 +1,23 @@
 """The cascade: cheapest layer first, triage as the floor.
 
-In this phase the cascade is short — guards, then rules, then triage — but the
-shape is the one every later layer plugs into.  Each layer either returns a
-`Decision` or declines, and the last word always belongs to triage.
+Guards, then rules, then — if one is configured — content, then triage.  Each
+layer either answers or declines, and the last word always belongs to triage.
 
 The guards come first because they are about whether a file should be
 *considered at all*, which is a different question from where it belongs.  A
 half-finished download has no correct destination; the answer is to leave it
 alone until it stops changing.
+
+Rules come before content for a reason that is about cost rather than quality:
+a rule is a regular expression against a name, and content classification reads
+the file, runs a parser and asks a model.  When the cheap layer is certain,
+paying for the expensive one buys nothing.
+
+**This module knows nothing about classification.**  The content layer arrives
+through the `ContentLayer` protocol below, which is why `ordo.pipeline` does
+not import `ordo.classify` — the same one-way arrangement that keeps
+`ordo.safety` unaware that a model exists.  A reader of the cascade can see its
+shape without any of the machinery underneath.
 """
 
 from __future__ import annotations
@@ -15,12 +25,39 @@ from __future__ import annotations
 import fnmatch
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from ordo.config.models import TRIAGE_SLUG, Config, WatchFolder
 from ordo.pipeline.decision import Decision, FileCandidate
 from ordo.pipeline.rules import match_rules
 
-__all__ = ["SkipReason", "route", "should_consider"]
+__all__ = ["ContentLayer", "RouteOutcome", "SkipReason", "route", "should_consider"]
+
+
+@dataclass(frozen=True, slots=True)
+class RouteOutcome:
+    """Where a file goes, and anything the cascade computed on the way.
+
+    `content_hash` exists so the planner does not read the file a second time.
+    A layer that needed the digest — the classification cache is keyed on it —
+    has already paid for it, and hashing a large file twice per decision is a
+    cost with nothing to show for it.  It is `None` when no layer needed one,
+    which is every rule match.
+    """
+
+    decision: Decision
+    content_hash: str | None = None
+
+
+class ContentLayer(Protocol):
+    """A layer that decides by looking inside the file.
+
+    Returns `None` to decline, in which case the cascade falls through to
+    triage.  Declining is different from answering "triage": the first says
+    this layer has nothing to offer, the second is a judgement.
+    """
+
+    def decide(self, candidate: FileCandidate) -> RouteOutcome | None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,21 +93,38 @@ def should_consider(path: Path, folder: WatchFolder) -> SkipReason | None:
     return None
 
 
-def route(candidate: FileCandidate, config: Config) -> Decision:
+def route(
+    candidate: FileCandidate,
+    config: Config,
+    *,
+    content: ContentLayer | None = None,
+) -> RouteOutcome:
     """Decide where `candidate` belongs.
 
-    Always returns a decision: when no layer is confident, that decision is
+    Always returns an outcome: when no layer is confident, its decision is
     triage.  Callers never have to handle "no answer", which is what keeps the
     "on doubt, `_triagem`" rule from depending on every call site remembering
     to apply it.
     """
     by_rule = match_rules(candidate, config.rules)
     if by_rule is not None:
-        return by_rule
+        return RouteOutcome(decision=by_rule)
 
-    return Decision(
-        category=TRIAGE_SLUG,
-        decided_by="fallback",
-        detail="no rule matched and no classifier is configured",
-        confidence=0.0,
+    if content is not None:
+        by_content = content.decide(candidate)
+        if by_content is not None:
+            return by_content
+
+    detail = (
+        "no rule matched and nothing looks inside files"
+        if content is None
+        else "no rule matched and nothing could be decided from the content"
+    )
+    return RouteOutcome(
+        decision=Decision(
+            category=TRIAGE_SLUG,
+            decided_by="fallback",
+            detail=detail,
+            confidence=0.0,
+        )
     )

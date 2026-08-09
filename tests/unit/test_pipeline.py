@@ -125,7 +125,7 @@ class TestRules:
 class TestRouter:
     def test_unmatched_files_go_to_triage(self, home: Path) -> None:
         config = build_config(home)
-        decision = route(candidate(home, "documento_final_v2(3).pdf"), config)
+        decision = route(candidate(home, "documento_final_v2(3).pdf"), config).decision
 
         assert decision.category == TRIAGE_SLUG
         assert decision.decided_by == "fallback"
@@ -133,7 +133,7 @@ class TestRouter:
 
     def test_rules_take_precedence_over_triage(self, home: Path) -> None:
         config = build_config(home)
-        assert route(candidate(home, "foto.png"), config).category == "imagens"
+        assert route(candidate(home, "foto.png"), config).decision.category == "imagens"
 
 
 class TestGuards:
@@ -258,7 +258,7 @@ class TestPlanner:
     def test_produces_a_resolved_destination(self, home: Path) -> None:
         config = build_config(home)
         file_candidate = candidate(home, "nota-fiscal.pdf")
-        decision = route(file_candidate, config)
+        decision = route(file_candidate, config).decision
 
         operation = plan_operation(file_candidate, decision, config)
 
@@ -271,7 +271,7 @@ class TestPlanner:
         config = build_config(home)
         file_candidate = candidate(home, "misterioso.xyz")
 
-        operation = plan_operation(file_candidate, route(file_candidate, config), config)
+        operation = plan_operation(file_candidate, route(file_candidate, config).decision, config)
 
         assert operation.planned_path.parent == home / "Documentos" / "_triagem"
 
@@ -288,7 +288,7 @@ class TestExecutor:
     def test_shadow_mode_records_without_moving(self, home: Path, journal: Journal) -> None:
         config = build_config(home, mode="shadow")
         file_candidate = candidate(home, "foto.png")
-        operation = plan_operation(file_candidate, route(file_candidate, config), config)
+        operation = plan_operation(file_candidate, route(file_candidate, config).decision, config)
 
         result = execute(operation, journal=journal, config=config)
 
@@ -300,7 +300,7 @@ class TestExecutor:
     def test_assisted_mode_queues_for_approval(self, home: Path, journal: Journal) -> None:
         config = build_config(home, mode="assisted")
         file_candidate = candidate(home, "foto.png")
-        operation = plan_operation(file_candidate, route(file_candidate, config), config)
+        operation = plan_operation(file_candidate, route(file_candidate, config).decision, config)
 
         result = execute(operation, journal=journal, config=config)
 
@@ -310,7 +310,7 @@ class TestExecutor:
     def test_auto_mode_moves_the_file(self, home: Path, journal: Journal) -> None:
         config = build_config(home, mode="auto")
         file_candidate = candidate(home, "foto.png")
-        operation = plan_operation(file_candidate, route(file_candidate, config), config)
+        operation = plan_operation(file_candidate, route(file_candidate, config).decision, config)
 
         result = execute(operation, journal=journal, config=config)
 
@@ -325,7 +325,7 @@ class TestExecutor:
     ) -> None:
         config = build_config(home, mode="auto")
         file_candidate = candidate(home, "foto.png")
-        operation = plan_operation(file_candidate, route(file_candidate, config), config)
+        operation = plan_operation(file_candidate, route(file_candidate, config).decision, config)
 
         def explode(*args: object, **kwargs: object) -> None:
             raise PathEscapeError("destination went missing")
@@ -346,7 +346,7 @@ class TestExecutor:
         # safe_move, reconciliation must find a pending row waiting for it.
         config = build_config(home, mode="auto")
         file_candidate = candidate(home, "foto.png")
-        operation = plan_operation(file_candidate, route(file_candidate, config), config)
+        operation = plan_operation(file_candidate, route(file_candidate, config).decision, config)
 
         seen: list[str] = []
 
@@ -365,7 +365,7 @@ class TestUndo:
         config = build_config(home, mode="auto")
         file_candidate = candidate(home, "foto.png")
         original = file_candidate.path
-        operation = plan_operation(file_candidate, route(file_candidate, config), config)
+        operation = plan_operation(file_candidate, route(file_candidate, config).decision, config)
         result = execute(operation, journal=journal, config=config)
 
         undone = undo_operation(result.record, journal=journal)
@@ -385,7 +385,7 @@ class TestUndo:
     ) -> None:
         config = build_config(home, mode="auto")
         file_candidate = candidate(home, "foto.png")
-        operation = plan_operation(file_candidate, route(file_candidate, config), config)
+        operation = plan_operation(file_candidate, route(file_candidate, config).decision, config)
         result = execute(operation, journal=journal, config=config)
 
         assert result.final_path is not None
@@ -401,7 +401,7 @@ class TestUndo:
     def test_refuses_when_the_file_is_gone(self, home: Path, journal: Journal) -> None:
         config = build_config(home, mode="auto")
         file_candidate = candidate(home, "foto.png")
-        operation = plan_operation(file_candidate, route(file_candidate, config), config)
+        operation = plan_operation(file_candidate, route(file_candidate, config).decision, config)
         result = execute(operation, journal=journal, config=config)
 
         assert result.final_path is not None
@@ -417,7 +417,7 @@ class TestUndo:
     ) -> None:
         config = build_config(home, mode="shadow")
         file_candidate = candidate(home, "foto.png")
-        operation = plan_operation(file_candidate, route(file_candidate, config), config)
+        operation = plan_operation(file_candidate, route(file_candidate, config).decision, config)
         result = execute(operation, journal=journal, config=config)
 
         undone = undo_operation(result.record, journal=journal)
@@ -435,7 +435,7 @@ class TestUndo:
         destination_dir = home / "Imagens"
         destination_dir.mkdir()
         file_candidate = candidate(home, "foto.png")
-        operation = plan_operation(file_candidate, route(file_candidate, config), config)
+        operation = plan_operation(file_candidate, route(file_candidate, config).decision, config)
         operation.planned_path.write_text("conteudo", encoding="utf-8")
 
         result = execute(operation, journal=journal, config=config)
@@ -457,7 +457,7 @@ class TestUndo:
         destination_dir = home / "Imagens"
         destination_dir.mkdir()
         file_candidate = candidate(home, "foto.png")
-        operation = plan_operation(file_candidate, route(file_candidate, config), config)
+        operation = plan_operation(file_candidate, route(file_candidate, config).decision, config)
         operation.planned_path.write_text("conteudo", encoding="utf-8")
 
         result = execute(operation, journal=journal, config=config)

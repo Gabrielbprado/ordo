@@ -8,6 +8,7 @@ import typer
 from rich.table import Table
 from rich.text import Text
 
+from ordo.classify.layer import build_content_layer
 from ordo.cli.context import AppContext
 from ordo.cli.render import console, decision_panel, error, shorten, warn
 from ordo.config.models import Config, WatchFolder
@@ -34,10 +35,12 @@ def run_command(context: AppContext, path: Path, *, dry_run: bool) -> None:
 
     config = _shadowed(context.config) if dry_run else context.config
     candidate = FileCandidate.from_path(path)
-    decision = route(candidate, config)
+    content = build_content_layer(config, context.journal)
+    outcome = route(candidate, config, content=content)
+    decision = outcome.decision
 
     try:
-        operation = plan_operation(candidate, decision, config)
+        operation = plan_operation(candidate, decision, config, content_hash=outcome.content_hash)
     except SafetyError as exc:
         error(str(exc))
         raise typer.Exit(code=1) from exc
@@ -81,6 +84,7 @@ def scan_command(
 
     config = context.config if apply else _shadowed(context.config)
     folder = _folder_for(config, directory)
+    content = build_content_layer(config, context.journal)
 
     rows: list[tuple[str, str, str, str]] = []
     skipped: dict[str, int] = {}
@@ -94,9 +98,12 @@ def scan_command(
             continue
 
         candidate = FileCandidate.from_path(path)
-        decision = route(candidate, config)
+        outcome = route(candidate, config, content=content)
+        decision = outcome.decision
         try:
-            operation = plan_operation(candidate, decision, config)
+            operation = plan_operation(
+                candidate, decision, config, content_hash=outcome.content_hash
+            )
         except (SafetyError, OrdoError) as exc:
             failures += 1
             rows.append((path.name, "—", "[red]error[/red]", str(exc)))

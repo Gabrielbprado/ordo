@@ -25,6 +25,8 @@ def plan_operation(
     candidate: FileCandidate,
     decision: Decision,
     config: Config,
+    *,
+    content_hash: str | None = None,
 ) -> PlannedOperation:
     """Produce the operation that would carry out `decision` for `candidate`.
 
@@ -40,7 +42,12 @@ def plan_operation(
         allowed_roots=config.allowed_roots,
     )
 
-    digest, size = hash_file(candidate.path)
+    # A layer that keyed a cache on the digest has already read the whole
+    # file; hashing it again here would be a second full read per decision.
+    if content_hash is None:
+        digest, size = hash_file(candidate.path)
+    else:
+        digest, size = content_hash, candidate.size_bytes
 
     return PlannedOperation(
         source_path=candidate.path,
