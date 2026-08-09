@@ -34,6 +34,7 @@ __all__ = [
     "JournalConfig",
     "NamingConfig",
     "OperationMode",
+    "PrivacyConfig",
     "Rule",
     "SafetyConfig",
     "WatchFolder",
@@ -58,6 +59,15 @@ TEMPLATE_FIELDS = frozenset({"date", "category", "slug", "ext", "original"})
 
 _PLACEHOLDER = re.compile(r"\{([a-z_]+)\}")
 
+#: Where Ollama listens when nobody has said otherwise.  Named because two
+#: places need it: the default for `host`, and the check that refuses a remote
+#: provider still pointed at it.
+_DEFAULT_OLLAMA_HOST = "http://127.0.0.1:11434"
+
+#: Every spelling of "this machine".  A hostname outside this set means the
+#: bytes reach a network interface, whatever the provider is called.
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+
 #: Suffixes that mean "this download is still in flight".  Acting on one of
 #: these is how a file organizer corrupts a download.
 DEFAULT_IGNORE_GLOBS: tuple[str, ...] = (
@@ -80,6 +90,19 @@ def _expand(value: str | Path) -> Path:
     """Expand `~` and environment variables, then make the path absolute."""
     text = os.path.expandvars(str(value))
     return Path(text).expanduser()
+
+
+def _is_loopback(host: str) -> bool:
+    """Whether `host` names this machine.
+
+    Deliberately textual rather than a DNS lookup: resolving a name here would
+    make the meaning of the configuration depend on what a resolver says at
+    validation time, and would let a name that resolves to 127.0.0.1 today
+    stand in for `local` tomorrow.
+    """
+    without_scheme = host.removeprefix("https://").removeprefix("http://")
+    hostname = without_scheme.split("/")[0].rsplit(":", 1)[0] or without_scheme.split("/")[0]
+    return hostname in _LOOPBACK_HOSTS
 
 
 class _Strict(BaseModel):
@@ -294,16 +317,23 @@ class ClassifyConfig(_Strict):
     inherited from an installer.  With `enabled = false` ordo behaves exactly
     as it did before there was a classifier — rules, then triage.
 
-    Only `local` exists as a provider.  A remote one needs consent recorded and
-    personal data redacted before an excerpt may leave the machine, and neither
-    exists yet; shipping the option first would be an invitation to use it
-    without them.
+    Two providers exist.  `local` reaches Ollama on this machine and sends
+    nothing anywhere.  `remote` reaches an OpenAI-compatible API, and is only
+    usable with a consent record that matches these settings and with redaction
+    in force — neither of which is a key in this file, because neither is
+    something a configuration file should be able to switch off.
     """
 
     enabled: bool = False
-    provider: Literal["local"] = "local"
+    provider: Literal["local", "remote"] = "local"
     model: str = Field(default="qwen2.5:7b", min_length=1, max_length=120)
-    host: str = Field(default="http://127.0.0.1:11434", min_length=1)
+    host: str = Field(default=_DEFAULT_OLLAMA_HOST, min_length=1)
+    #: The *name* of the environment variable holding the API key, never the
+    #: key.  `ordo init` writes this file with the ordinary umask, it is what
+    #: people paste whole into bug reports, and ordo refuses `~/.ssh` as a
+    #: destination — writing a credential into its own configuration would
+    #: contradict all three.  Configurable so two providers can coexist.
+    api_key_env: str = Field(default="ORDO_API_KEY", pattern=r"^[A-Z][A-Z0-9_]*$")
     #: Two minutes because the first call after a boot loads several gigabytes
     #: of weights and takes most of a minute; warm calls are well under one.
     #: A tighter value would fail once per session, on the call a user is most
@@ -327,27 +357,44 @@ class ClassifyConfig(_Strict):
         return value
 
     @model_validator(mode="after")
-    def _a_local_provider_must_stay_on_this_machine(self) -> ClassifyConfig:
-        """The `local` provider is only local if its host is.
+    def _the_provider_and_the_host_must_agree(self) -> ClassifyConfig:
+        """A provider's name is a claim about where text goes.  Hold it to it.
 
-        Pointing it at another machine would send excerpts over the network
-        under a name that says they do not, which is exactly the confusion the
-        consent record in a later phase exists to prevent.
+        The two halves are deliberately asymmetric, because the two names mean
+        different things to a reader.
 
-        There is no `provider != "local"` guard here because there is no other
-        provider: the field is a one-value `Literal`, so the branch would be
-        unreachable.  Whoever adds the second one writes the check then, with
-        the case in front of them.
+        **`local` is a promise, so it is enforced strictly.**  Pointing it at
+        another machine would send excerpts over the network under a name that
+        says they do not, and no consent record would ever be asked for.
+
+        **`remote` is a warning, so it is allowed to be over-cautious.**  A
+        loopback host is permitted: somebody running vLLM or llama.cpp behind
+        an OpenAI-compatible API is a real and privacy-positive deployment, and
+        calling it remote costs them a consent record and forced redaction —
+        stricter than the truth, never looser.  What is refused is plaintext to
+        anywhere that is not this machine, since the API key travels with it.
         """
-        host = self.host.removeprefix("https://").removeprefix("http://")
-        hostname = host.split("/")[0].split(":")[0]
-        if hostname not in ("127.0.0.1", "localhost", "::1", "[::1]"):
+        loopback = _is_loopback(self.host)
+        if self.provider == "local" and not loopback:
             msg = (
                 f"provider is 'local' but host {self.host} is not this machine; "
-                "sending excerpts elsewhere needs a remote provider, which ordo "
-                "does not offer until consent and redaction exist"
+                "sending excerpts elsewhere needs provider = 'remote', which asks "
+                "for your consent and redacts before anything leaves"
             )
             raise ValueError(msg)
+        if self.provider == "remote":
+            if not loopback and not self.host.startswith("https://"):
+                msg = (
+                    f"provider is 'remote' but host {self.host} is not https; "
+                    "the excerpt and the API key would both cross the network in clear"
+                )
+                raise ValueError(msg)
+            if self.host == _DEFAULT_OLLAMA_HOST:
+                msg = (
+                    "provider is 'remote' but host is still the local default "
+                    f"{_DEFAULT_OLLAMA_HOST}; set the host of the API you mean to use"
+                )
+                raise ValueError(msg)
         return self
 
 
@@ -364,10 +411,38 @@ class SafetyConfig(_Strict):
     cross_fs_source_disposal: Literal["trash", "unlink"] = "unlink"
 
 
+class PrivacyConfig(_Strict):
+    """What ordo keeps about your documents, and what it strips before asking.
+
+    The two keys here are the ones a person can reasonably differ on.  The
+    things they cannot differ on are absent by design: there is no key that
+    disables redaction for a remote provider, and no per-detector switch.  A
+    way to turn off the CPF detector while sending excerpts to a third party
+    would empty the only promise this section makes.
+    """
+
+    #: A remote provider is always redacted; this is about the local one, which
+    #: sends nothing anywhere.  Off by default because redaction costs signal —
+    #: `[CPF]` says less to a classifier than the number did — and paying that
+    #: for a model running on your own machine buys nothing.  On for anybody
+    #: who would rather the boundary be one rule instead of two.
+    redact_local: bool = False
+
+    #: The model's own prose about the document, kept in `operations.reasoning`
+    #: and in the classification cache.  It is the most revealing free text
+    #: ordo stores — "fatura do cartão de crédito de março" is a sentence about
+    #: your finances — and `ordo explain` is the only thing that reads it.
+    keep_reasoning: bool = True
+
+
 class JournalConfig(_Strict):
     """Retention for the operation journal."""
 
     retention_days: int = Field(default=180, ge=1, le=36500)
+    #: Whether `retention_days` is applied on its own.  There is no daemon yet,
+    #: so it is applied by the commands that already open the journal to write
+    #: — `run`, `scan` and `doctor` — and never by one that only reads.
+    enforce_retention: bool = True
 
 
 class Config(_Strict):
@@ -382,6 +457,7 @@ class Config(_Strict):
     naming: NamingConfig = NamingConfig()
     extract: ExtractConfig = ExtractConfig()
     classify: ClassifyConfig = ClassifyConfig()
+    privacy: PrivacyConfig = PrivacyConfig()
     safety: SafetyConfig = SafetyConfig()
     journal: JournalConfig = JournalConfig()
 

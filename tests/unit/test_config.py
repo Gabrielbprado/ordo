@@ -358,8 +358,7 @@ class TestClassifySection:
         with pytest.raises(ConfigError, match="http://"):
             parse_config(minimal(tmp_path, extra=extra))
 
-    def test_a_remote_provider_cannot_be_named_yet(self, tmp_path: Path) -> None:
-        """It would be an invitation to use it before consent and redaction exist."""
+    def test_a_provider_that_does_not_exist_is_refused(self, tmp_path: Path) -> None:
         extra = '\n[classify]\nprovider = "openai"\n'
         with pytest.raises(ConfigError, match="local"):
             parse_config(minimal(tmp_path, extra=extra))
@@ -373,6 +372,71 @@ class TestClassifySection:
         extra = "\n[classify]\nmodell = 3\n"
         with pytest.raises(ConfigError, match="does not know this key"):
             parse_config(minimal(tmp_path, extra=extra))
+
+
+class TestTheRemoteProvider:
+    """`local` is a promise and is enforced strictly; `remote` is a warning
+    and is allowed to be over-cautious.  That asymmetry is the design."""
+
+    def test_https_to_a_real_host_is_accepted(self, tmp_path: Path) -> None:
+        extra = '\n[classify]\nprovider = "remote"\nhost = "https://api.example.com/v1"\n'
+        section = parse_config(minimal(tmp_path, extra=extra)).classify
+        assert section.provider == "remote"
+
+    def test_plaintext_to_another_machine_is_refused(self, tmp_path: Path) -> None:
+        """The excerpt and the API key would both cross the network in clear."""
+        extra = '\n[classify]\nprovider = "remote"\nhost = "http://api.example.com/v1"\n'
+        with pytest.raises(ConfigError, match="not https"):
+            parse_config(minimal(tmp_path, extra=extra))
+
+    def test_plaintext_to_loopback_is_allowed(self, tmp_path: Path) -> None:
+        """A local vLLM behind an OpenAI-compatible API is a real deployment.
+
+        Calling it remote costs it consent and forced redaction, which is
+        stricter than the truth rather than looser — so it is permitted.
+        """
+        extra = '\n[classify]\nprovider = "remote"\nhost = "http://127.0.0.1:8000/v1"\n'
+        assert parse_config(minimal(tmp_path, extra=extra)).classify.provider == "remote"
+
+    def test_leaving_the_host_at_the_ollama_default_is_refused(self, tmp_path: Path) -> None:
+        """It means one key was changed and the other was forgotten."""
+        extra = '\n[classify]\nprovider = "remote"\n'
+        with pytest.raises(ConfigError, match="still the local default"):
+            parse_config(minimal(tmp_path, extra=extra))
+
+    def test_the_key_variable_is_a_name_not_a_key(self, tmp_path: Path) -> None:
+        extra = '\n[classify]\napi_key_env = "sk-not-a-variable-name"\n'
+        with pytest.raises(ConfigError, match="api_key_env"):
+            parse_config(minimal(tmp_path, extra=extra))
+
+    def test_the_default_variable_is_what_the_documentation_says(self, tmp_path: Path) -> None:
+        assert parse_config(minimal(tmp_path)).classify.api_key_env == "ORDO_API_KEY"
+
+
+class TestPrivacySection:
+    """One key a person can differ on, and the ones they cannot."""
+
+    def test_the_local_provider_is_not_redacted_by_default(self, tmp_path: Path) -> None:
+        """Redaction costs signal, and buys nothing for a model on this machine."""
+        assert parse_config(minimal(tmp_path)).privacy.redact_local is False
+
+    def test_reasoning_is_kept_by_default(self, tmp_path: Path) -> None:
+        assert parse_config(minimal(tmp_path)).privacy.keep_reasoning is True
+
+    def test_both_can_be_turned_around(self, tmp_path: Path) -> None:
+        extra = "\n[privacy]\nredact_local = true\nkeep_reasoning = false\n"
+        section = parse_config(minimal(tmp_path, extra=extra)).privacy
+        assert section.redact_local is True
+        assert section.keep_reasoning is False
+
+    def test_there_is_no_way_to_switch_off_a_detector(self, tmp_path: Path) -> None:
+        """It would empty the only promise this section makes."""
+        extra = '\n[privacy]\ndisabled_detectors = ["cpf"]\n'
+        with pytest.raises(ConfigError, match="does not know this key"):
+            parse_config(minimal(tmp_path, extra=extra))
+
+    def test_retention_is_enforced_by_default(self, tmp_path: Path) -> None:
+        assert parse_config(minimal(tmp_path)).journal.enforce_retention is True
 
 
 class TestLoadFromDisk:
