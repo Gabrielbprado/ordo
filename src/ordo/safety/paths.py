@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path, PurePosixPath
 
 from ordo.errors import ForbiddenZoneError, PathEscapeError, SymlinkError, UnsafeNameError
@@ -28,10 +28,12 @@ from ordo.safety.forbidden import forbidden_reason
 __all__ = [
     "MAX_COMPONENT_BYTES",
     "MAX_PATH_BYTES",
+    "numbered_variants",
     "reject_hostile_component",
     "resolve_safe_destination",
     "sanitize_component",
     "sanitize_filename",
+    "split_extension",
 ]
 
 #: Linux's per-component limit on every common filesystem.
@@ -162,6 +164,37 @@ def sanitize_filename(raw: str, *, max_bytes: int = MAX_COMPONENT_BYTES) -> str:
         raise UnsafeNameError(msg)
 
     return sanitize_component(stem, max_bytes=budget) + ext
+
+
+#: Compound suffixes that must be kept together when a name is numbered, so
+#: `backup.tar.gz` becomes `backup-2.tar.gz` rather than `backup.tar-2.gz`.
+_COMPOUND_STEMS = (".tar",)
+
+
+def split_extension(filename: str) -> tuple[str, str]:
+    """Split `filename` into a stem and an extension, keeping `.tar.gz` intact."""
+    path = PurePosixPath(filename)
+    suffix = path.suffix
+    if not suffix:
+        return filename, ""
+
+    stem = filename[: -len(suffix)]
+    inner = PurePosixPath(stem).suffix
+    if inner in _COMPOUND_STEMS:
+        return stem[: -len(inner)], inner + suffix
+    return stem, suffix
+
+
+def numbered_variants(filename: str, *, limit: int = 1000) -> Iterator[str]:
+    """Yield `filename`, then `stem-2.ext`, `stem-3.ext`, ... up to `limit`.
+
+    Used wherever ordo needs a free name without ever overwriting: destination
+    collisions and trash collisions both draw from this.
+    """
+    yield filename
+    stem, ext = split_extension(filename)
+    for n in range(2, limit + 1):
+        yield f"{stem}-{n}{ext}"
 
 
 def _resolved_roots(allowed_roots: Sequence[Path]) -> list[PurePosixPath]:
