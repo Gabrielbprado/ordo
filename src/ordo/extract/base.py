@@ -198,10 +198,23 @@ class Extractor(Protocol):
     "no extractor handles application/pdf", which tells nobody anything.
     """
 
-    name: str
-    version: str
-    extensions: frozenset[str]
-    media_types: frozenset[str]
+    #: Declared as read-only properties rather than plain attributes so that a
+    #: frozen implementation satisfies the protocol.  A bare `name: str` in a
+    #: protocol demands an attribute that can also be *written*, which a frozen
+    #: dataclass by definition does not provide — and an extractor whose
+    #: identity can be reassigned after registration is not something we want
+    #: anyway.  A plain attribute still satisfies a read-only property.
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def version(self) -> str: ...
+
+    @property
+    def extensions(self) -> frozenset[str]: ...
+
+    @property
+    def media_types(self) -> frozenset[str]: ...
 
     def can_handle(self, probe: FileProbe) -> bool: ...
 
