@@ -64,3 +64,15 @@ class ExtractionError(OrdoError):
 
 class ClassificationError(OrdoError):
     """The classifier could not produce a valid decision."""
+
+
+class ConsentError(OrdoError):
+    """Text was about to leave the machine without a matching consent record.
+
+    A sibling of `ConfigError` rather than a `SafetyError`, because
+    `SafetyError` is scoped to the user's filesystem and diluting a precise
+    definition costs more than adding a class.  The guarantee that this is
+    never swallowed into triage is made structurally instead: the check runs
+    while the classification layer is being wired, before any file is opened,
+    so nothing in the per-file path can catch it — that path never starts.
+    """
