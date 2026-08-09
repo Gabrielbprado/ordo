@@ -118,7 +118,7 @@ def journal(tmp_path: Path) -> Iterator[Journal]:
 @pytest.fixture
 def sample(tmp_path: Path) -> Path:
     path = tmp_path / "documento_final_v2.txt"
-    path.write_text("NOTA FISCAL ELETRONICA\nTotal: R$ 42,50\n", encoding="utf-8")
+    path.write_text("NOTA FISCAL ELETRONICA\nData: 11/03/2024\nTotal: R$ 42,50\n", encoding="utf-8")
     return path
 
 

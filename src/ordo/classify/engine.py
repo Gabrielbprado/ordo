@@ -33,6 +33,7 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 from ordo.classify.prompt import (
@@ -213,6 +214,7 @@ class Engine:
         including `auto`, because that is the mode where getting it wrong costs
         the most.
         """
+        assert extraction.text is not None
         if answer.confidence < self.confidence_threshold:
             return self._triage(
                 f"the model was only {answer.confidence:.0%} sure, "
@@ -225,12 +227,13 @@ class Engine:
                 completion_tokens=completion_tokens,
             )
 
+        doc_date = _corroborated_date(answer.doc_date, extraction.text.text)
         decision = Decision(
             category=answer.destination,
             decided_by="llm_local" if self.provider.is_local else "llm_remote",
             detail=f"{model} classified the extracted text",
             title_slug=answer.title_slug,
-            doc_date=answer.doc_date,
+            doc_date=doc_date,
             confidence=answer.confidence,
             reasoning=answer.reasoning,
         )
@@ -272,6 +275,32 @@ class Engine:
             attempts=attempts,
             extraction=extraction,
         )
+
+
+def _corroborated_date(proposed: date | None, excerpt: str) -> date | None:
+    """Keep the model's date only if the excerpt actually mentions its year.
+
+    Models invent dates.  Observed on the very first end-to-end run: an invoice
+    excerpt containing no date at all came back with a confident
+    `doc_date`, which the naming template would have written into a filename as
+    though it were a fact about the document.
+
+    The rest of this package works by making a wrong answer unrepresentable
+    rather than by asking for a right one, and this is the same move applied to
+    the one field where the enum cannot help.  Requiring the year to appear
+    literally in the text is a cheap, deterministic corroboration: ordo has the
+    excerpt in front of it and can simply look.
+
+    It is deliberately loose — the year, not the whole date — because a
+    document may write "11 de março de 2024" and still be talking about
+    2024-03-11.  And the cost of being wrong is asymmetric: dropping a real
+    date falls back to the file's modification time, which is what every
+    pre-classification version of ordo used anyway, while keeping an invented
+    one puts a false fact in a filename and in the journal for good.
+    """
+    if proposed is None:
+        return None
+    return proposed if str(proposed.year) in excerpt else None
 
 
 def _elapsed(started: float) -> int:

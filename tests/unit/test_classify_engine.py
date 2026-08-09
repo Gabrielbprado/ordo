@@ -117,7 +117,8 @@ def build_engine(
 def invoice(tmp_path: Path) -> Path:
     path = tmp_path / "documento_final_v2.txt"
     path.write_text(
-        "NOTA FISCAL ELETRONICA\nEmitente: Padaria Central\nTotal: R$ 42,50\n",
+        "NOTA FISCAL ELETRONICA\nEmitente: Padaria Central\n"
+        "Data de emissao: 11/03/2024\nTotal: R$ 42,50\n",
         encoding="utf-8",
     )
     return path
@@ -242,6 +243,51 @@ class TestEverythingElseIsTriage:
 
         assert outcome.decision.category == TRIAGE_SLUG
         assert outcome.decision.decided_by == "llm_local"
+
+
+class TestTheDateIsCorroborated:
+    """A model will invent a date, and a filename is not the place to find out.
+
+    Observed on the first end-to-end run against a real model: an excerpt with
+    no date in it came back with a confident `doc_date`, which the naming
+    template would have written into a filename as though it were a fact.
+    """
+
+    def test_a_date_the_excerpt_does_not_mention_is_dropped(self, tmp_path: Path) -> None:
+        undated = tmp_path / "sem-data.txt"
+        undated.write_text("NOTA FISCAL ELETRONICA\nTotal: R$ 42,50\n", encoding="utf-8")
+        answer = json.dumps({**VALID, "doc_date": "2023-04-05"})
+        provider = FakeProvider(replies=[answer])
+        outcome = build_engine(tmp_path, provider).classify(undated)
+
+        assert outcome.decision.category == "nf", "the classification itself still stands"
+        assert outcome.decision.doc_date is None
+
+    def test_a_date_the_excerpt_supports_is_kept(self, tmp_path: Path) -> None:
+        path = tmp_path / "nota.txt"
+        path.write_text("NOTA FISCAL\nData de emissao: 11/03/2024\n", encoding="utf-8")
+        provider = FakeProvider(replies=[json.dumps(VALID)])
+        outcome = build_engine(tmp_path, provider).classify(path)
+
+        assert outcome.decision.doc_date == date(2024, 3, 11)
+
+    def test_the_year_is_enough_because_documents_write_dates_in_prose(
+        self, tmp_path: Path
+    ) -> None:
+        """ "11 de marco de 2024" is a real date the model may read correctly."""
+        path = tmp_path / "nota.txt"
+        path.write_text("Recibo emitido em 11 de marco de 2024.\n", encoding="utf-8")
+        provider = FakeProvider(replies=[json.dumps(VALID)])
+        outcome = build_engine(tmp_path, provider).classify(path)
+
+        assert outcome.decision.doc_date == date(2024, 3, 11)
+
+    def test_no_date_at_all_stays_no_date(self, tmp_path: Path, invoice: Path) -> None:
+        answer = json.dumps({k: v for k, v in VALID.items() if k != "doc_date"})
+        provider = FakeProvider(replies=[answer])
+        outcome = build_engine(tmp_path, provider).classify(invoice)
+
+        assert outcome.decision.doc_date is None
 
 
 class TestTheRetry:
