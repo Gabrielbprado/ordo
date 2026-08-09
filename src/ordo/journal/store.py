@@ -192,8 +192,15 @@ class Journal:
                 )
 
     @contextmanager
-    def _transaction(self) -> Iterator[sqlite3.Cursor]:
-        """Run a write inside an immediate transaction, committed on success."""
+    def transaction(self) -> Iterator[sqlite3.Cursor]:
+        """Run a write inside an immediate transaction, committed on success.
+
+        Public because the classification cache composes with the journal
+        rather than duplicating it: sharing one connection keeps the two in a
+        single transaction domain, so a run that records an operation and the
+        answer behind it does so atomically, and there is one file to back up
+        instead of two.
+        """
         with self._lock:
             cursor = self._connection.cursor()
             cursor.execute("BEGIN IMMEDIATE")
@@ -230,7 +237,7 @@ class Journal:
         """
         row_uuid = str(uuid_module.uuid4())
         created = _now()
-        with self._transaction() as cursor:
+        with self.transaction() as cursor:
             cursor.execute(
                 """
                 INSERT INTO operations (
@@ -328,7 +335,7 @@ class Journal:
         )
 
     def _update(self, operation_id: int, sql: str, parameters: tuple[object, ...]) -> None:
-        with self._transaction() as cursor:
+        with self.transaction() as cursor:
             cursor.execute(sql, parameters)
             if cursor.rowcount == 0:
                 msg = f"no operation with id {operation_id}"
@@ -398,7 +405,7 @@ class Journal:
         """
         cutoff = ((now or datetime.now(UTC)) - timedelta(days=days)).astimezone(UTC).isoformat()
         placeholders = ",".join("?" * len(_TERMINAL_STATES))
-        with self._transaction() as cursor:
+        with self.transaction() as cursor:
             cursor.execute(
                 f"DELETE FROM operations WHERE created_at < ? AND state IN ({placeholders})",  # noqa: S608
                 (cutoff, *sorted(_TERMINAL_STATES)),
@@ -407,7 +414,7 @@ class Journal:
 
     def purge_all(self) -> int:
         """Erase every recorded operation.  Used by `ordo purge`."""
-        with self._transaction() as cursor:
+        with self.transaction() as cursor:
             cursor.execute("DELETE FROM operations")
             removed = cursor.rowcount
         with self._lock:

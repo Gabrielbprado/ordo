@@ -53,8 +53,48 @@ CREATE INDEX operations_hash_idx        ON operations (content_hash);
 CREATE INDEX operations_applied_idx     ON operations (applied_path);
 """
 
+_V2 = """
+-- Answers a model has already given, so the same content is never paid for
+-- twice.  Keyed on what the answer actually depended on: the bytes, the set of
+-- destinations that were offered, and the wording of the question.  Change any
+-- of the three and the old answer is an answer to a different question, so it
+-- misses rather than misleads.
+--
+-- Separate from `operations` on purpose.  An operation is something that
+-- happened to a file; a classification is something known about content, and
+-- the same content can be classified once and moved many times — or moved
+-- never, in shadow mode, and still be worth not asking about again.
+CREATE TABLE classifications (
+    content_hash         TEXT    NOT NULL,
+    taxonomy_fingerprint TEXT    NOT NULL,
+    prompt_version       TEXT    NOT NULL,
+
+    category             TEXT    NOT NULL,
+    title_slug           TEXT,
+    doc_date             TEXT,
+    confidence           REAL    NOT NULL,
+    reasoning            TEXT    NOT NULL DEFAULT '',
+
+    -- Who answered, and what it cost.  `ordo stats` reads these; they are also
+    -- what makes a cached decision explainable a month later.
+    decided_by           TEXT    NOT NULL,
+    model                TEXT,
+    duration_ms          INTEGER NOT NULL DEFAULT 0,
+    prompt_tokens        INTEGER NOT NULL DEFAULT 0,
+    completion_tokens    INTEGER NOT NULL DEFAULT 0,
+
+    created_at           TEXT    NOT NULL,
+    used_at              TEXT,
+    hits                 INTEGER NOT NULL DEFAULT 0,
+
+    PRIMARY KEY (content_hash, taxonomy_fingerprint, prompt_version)
+);
+
+CREATE INDEX classifications_created_at_idx ON classifications (created_at);
+"""
+
 #: Ordered list of migration scripts.  Index + 1 is the schema version each
 #: one produces.
-MIGRATIONS: tuple[str, ...] = (_V1,)
+MIGRATIONS: tuple[str, ...] = (_V1, _V2)
 
 SCHEMA_VERSION = len(MIGRATIONS)
