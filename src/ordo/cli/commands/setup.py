@@ -1,0 +1,308 @@
+"""`ordo init` and `ordo doctor`."""
+
+from __future__ import annotations
+
+import os
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+
+import typer
+from rich.prompt import Confirm, Prompt
+from rich.table import Table
+
+from ordo.cli.context import AppContext
+from ordo.cli.render import console, error, shorten
+from ordo.cli.template import render_config
+from ordo.config.defaults import SUGGESTED_CATEGORIES, SUGGESTED_RULES
+from ordo.config.loader import load_config
+from ordo.errors import ConfigError, OrdoError
+from ordo.journal.reconcile import reconcile
+from ordo.journal.store import Journal
+from ordo.safety.forbidden import forbidden_reason
+from ordo.safety.fsops import ensure_directory
+from ordo.trash import trash_root_for
+
+__all__ = ["doctor_command", "init_command"]
+
+_USER_DIRS = Path(".config/user-dirs.dirs")
+
+
+def xdg_user_dir(name: str, fallback: str, *, home: Path | None = None) -> Path:
+    """Read a directory from `user-dirs.dirs`, honouring localized names.
+
+    On a Brazilian Portuguese desktop the documents folder is `Documentos`,
+    not `Documents`; guessing the English name would quietly create a second,
+    empty folder next to the one the user actually uses.
+    """
+    home = home or Path.home()
+    definitions = home / _USER_DIRS
+    key = f"XDG_{name}_DIR"
+    if definitions.is_file():
+        for line in definitions.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if not stripped.startswith(key):
+                continue
+            _, _, value = stripped.partition("=")
+            value = value.strip().strip('"')
+            if value.startswith("$HOME/"):
+                return home / value[len("$HOME/") :]
+            if value:
+                return Path(value)
+    return home / fallback
+
+
+def init_command(
+    context: AppContext,
+    *,
+    force: bool = False,
+    accept_defaults: bool = False,
+) -> None:
+    """Write a commented configuration, asking before assuming anything."""
+    home = Path.home()
+
+    if context.config_path.exists() and not force:
+        error(f"{context.config_path} already exists. Use --force to overwrite it.")
+        raise typer.Exit(code=1)
+
+    console.print("[bold]ordo setup[/bold]\n")
+    console.print(
+        "ordo starts in [bold]shadow mode[/bold]: it records what it would do and "
+        "moves nothing. You decide when to give it autonomy.\n"
+    )
+
+    downloads = xdg_user_dir("DOWNLOAD", "Downloads", home=home)
+    documents = xdg_user_dir("DOCUMENTS", "Documents", home=home)
+
+    if not accept_defaults:
+        downloads = Path(Prompt.ask("Folder to watch", default=str(downloads))).expanduser()
+        documents = Path(
+            Prompt.ask("Where organized files should go", default=str(documents))
+        ).expanduser()
+
+    chosen = _choose_categories(documents, accept_defaults=accept_defaults)
+    slugs = {slug for slug, _, _, _ in chosen}
+    rules = [rule for rule in SUGGESTED_RULES if rule[1] in slugs]
+
+    body = render_config(
+        home=home,
+        watch_paths=[downloads],
+        triage=documents / "_triagem",
+        categories=chosen,
+        rules=rules,
+    )
+
+    context.config_path.parent.mkdir(parents=True, exist_ok=True)
+    context.config_path.write_text(body, encoding="utf-8")
+    console.print(f"\n[green]✓[/green] configuration written to {context.config_path}")
+
+    try:
+        config = load_config(context.config_path)
+    except ConfigError as exc:  # pragma: no cover — the template is always valid
+        error(str(exc))
+        raise typer.Exit(code=1) from exc
+
+    created = _create_destinations(config.allowed_roots)
+    console.print(f"[green]✓[/green] {created} destination folder(s) ready")
+
+    _report_classifier_availability()
+
+    console.print(
+        "\nNext steps:\n"
+        "  [bold]ordo doctor[/bold]           check the environment\n"
+        f"  [bold]ordo scan {shorten(downloads, home=home)}[/bold]  see what it would do with "
+        "what is already there\n"
+        "  [bold]ordo history[/bold]          list the decisions it recorded"
+    )
+
+
+def _choose_categories(
+    documents: Path, *, accept_defaults: bool
+) -> list[tuple[str, str, Path, str]]:
+    chosen: list[tuple[str, str, Path, str]] = []
+    if not accept_defaults:
+        console.print("\n[bold]Suggested categories[/bold] (the closed set of destinations):")
+
+    for slug, label, relative, description in SUGGESTED_CATEGORIES:
+        destination = documents / relative
+        if accept_defaults or Confirm.ask(
+            f"  {label} → {destination}", default=True, console=console
+        ):
+            chosen.append((slug, label, destination, description))
+    return chosen
+
+
+def _create_destinations(roots: tuple[Path, ...]) -> int:
+    for root in roots:
+        ensure_directory(root, allowed_roots=roots)
+    return len(roots)
+
+
+def _report_classifier_availability() -> None:
+    """Say plainly whether a local model is available, without installing anything."""
+    if shutil.which("ollama"):
+        console.print(
+            "[green]✓[/green] Ollama found — content classification will run locally, "
+            "with nothing leaving this machine."
+        )
+    else:
+        console.print(
+            "[yellow]•[/yellow] Ollama not found. The deterministic rules already work; "
+            "content classification arrives in phase 3."
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Check:
+    """One diagnostic and its outcome."""
+
+    name: str
+    ok: bool
+    detail: str
+    fatal: bool = True
+
+
+def doctor_command(context: AppContext) -> None:
+    """Check the environment and say exactly what to fix."""
+    checks = list(_run_checks(context))
+
+    table = Table(show_header=False, box=None)
+    table.add_column(no_wrap=True)
+    table.add_column(no_wrap=True)
+    table.add_column(overflow="fold")
+
+    for check in checks:
+        if check.ok:
+            mark, style = "✓", "green"
+        elif check.fatal:
+            mark, style = "✗", "red"
+        else:
+            mark, style = "•", "yellow"
+        table.add_row(f"[{style}]{mark}[/{style}]", check.name, check.detail)
+
+    console.print(table)
+
+    problems = [c for c in checks if not c.ok and c.fatal]
+    if problems:
+        console.print(f"\n[bold red]{len(problems)} problem(s) to fix.[/bold red]")
+        raise typer.Exit(code=1)
+    console.print("\n[bold green]All good.[/bold green]")
+
+
+def _run_checks(context: AppContext) -> list[Check]:
+    checks = [_check_not_root()]
+
+    try:
+        config = context.config
+    except ConfigError as exc:
+        checks.append(Check("configuration", ok=False, detail=str(exc)))
+        return checks
+
+    checks.append(Check("configuration", ok=True, detail=f"{context.config_path} — valid"))
+    checks.append(
+        Check(
+            "mode",
+            ok=True,
+            detail=f"{config.mode}"
+            + (" — nothing will be moved" if config.mode == "shadow" else ""),
+            fatal=False,
+        )
+    )
+    checks.extend(_check_watch_folders(config.watch))
+    checks.extend(_check_destinations(config.allowed_roots))
+    checks.append(_check_trash())
+    checks.extend(_check_journal(context))
+    return checks
+
+
+def _check_not_root() -> Check:
+    if os.getuid() == 0:
+        return Check(
+            "privileges",
+            ok=False,
+            detail=(
+                "ordo is running as root. It moves files on its own and must not "
+                "have permission to touch anything outside your account. Run it "
+                "as a normal user, via `systemd --user`."
+            ),
+        )
+    return Check("privileges", ok=True, detail=f"unprivileged user (uid {os.getuid()})")
+
+
+def _check_watch_folders(folders: tuple[object, ...]) -> list[Check]:
+    checks: list[Check] = []
+    for folder in folders:
+        path: Path = folder.path  # type: ignore[attr-defined]
+        if not path.is_dir():
+            checks.append(
+                Check(f"watching {shorten(path)}", ok=False, detail="the folder does not exist")
+            )
+        elif not os.access(path, os.R_OK):
+            checks.append(Check(f"watching {shorten(path)}", ok=False, detail="not readable"))
+        else:
+            checks.append(Check(f"watching {shorten(path)}", ok=True, detail="readable"))
+    if not folders:
+        checks.append(
+            Check("watched folders", ok=False, detail="none declared; add a [[watch]] section")
+        )
+    return checks
+
+
+def _check_destinations(roots: tuple[Path, ...]) -> list[Check]:
+    checks: list[Check] = []
+    for root in roots:
+        reason = forbidden_reason(root.resolve())
+        if reason is not None:  # pragma: no cover — config validation catches this first
+            checks.append(Check(f"destination {shorten(root)}", ok=False, detail=reason))
+            continue
+        try:
+            ensure_directory(root, allowed_roots=roots)
+        except OrdoError as exc:
+            checks.append(Check(f"destination {shorten(root)}", ok=False, detail=str(exc)))
+            continue
+        writable = os.access(root, os.W_OK)
+        checks.append(
+            Check(
+                f"destination {shorten(root)}",
+                ok=writable,
+                detail="ready" if writable else "not writable",
+            )
+        )
+    return checks
+
+
+def _check_trash() -> Check:
+    try:
+        root = trash_root_for(Path.home())
+    except OrdoError as exc:  # pragma: no cover — only on a broken home
+        return Check("trash", ok=False, detail=str(exc))
+    return Check("trash", ok=True, detail=f"{shorten(root)} — nothing is ever really deleted")
+
+
+def _check_journal(context: AppContext) -> list[Check]:
+    try:
+        journal: Journal = context.journal
+    except OrdoError as exc:
+        return [Check("history", ok=False, detail=str(exc))]
+
+    counts = journal.count_by_state()
+    total = sum(counts.values())
+    where = shorten(context.journal_path)
+    checks = [Check("history", ok=True, detail=f"{where} — {total} operation(s)")]
+
+    stuck = journal.pending()
+    if stuck:
+        report = reconcile(journal, duplicate_disposal="unlink")
+        checks.append(
+            Check(
+                "reconciliation",
+                ok=len(report.unresolved) == 0,
+                detail=(
+                    f"{len(stuck)} interrupted operation(s): "
+                    f"{len(report.completed)} completed, "
+                    f"{len(report.rolled_back)} rolled back, "
+                    f"{len(report.unresolved)} unresolved"
+                ),
+            )
+        )
+    return checks

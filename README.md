@@ -16,7 +16,9 @@ disk is made by deterministic, auditable, reversible code.
 
 ## Status
 
-Early development. Phase 1 (the safe deterministic core, no AI) is being built.
+Early development. **Phase 1 is done**: the deterministic core, with no AI in
+it at all. ordo already organizes files by rules you write, records every
+decision, and reverses any of them. Content classification arrives in phase 3.
 
 ## Design guarantees
 
@@ -38,19 +40,33 @@ Early development. Phase 1 (the safe deterministic core, no AI) is being built.
 
 ```bash
 uv tool install ordo
-ordo init      # interactive wizard: detects your folders, writes a commented config
-ordo doctor    # checks dependencies, permissions and configuration
+ordo init                 # wizard: detects your folders, writes a commented config
+ordo doctor               # checks dependencies, permissions and configuration
+ordo scan ~/Downloads     # shows the whole plan; moves nothing without --apply
+```
+
+Then, once you trust it:
+
+```bash
+ordo scan ~/Downloads --apply
+ordo history              # every decision, newest first
+ordo explain 3            # which layer decided, on what input, and why
+ordo undo --last          # verifies the hash before reversing anything
 ```
 
 ## Documentation
 
 | Document | Contents |
 |---|---|
-| [`ARCHITECTURE.md`](ARCHITECTURE.md) | Pipeline, data model and design decisions |
 | [`CONFIG.md`](CONFIG.md) | Every configuration key |
-| [`PRIVACY.md`](PRIVACY.md) / [`PRIVACIDADE.md`](PRIVACIDADE.md) | What data is processed, why, and how to erase it |
-| [`SECURITY.md`](SECURITY.md) | Vulnerability disclosure policy |
-| [`CONTRIBUTING.md`](CONTRIBUTING.md) | How to contribute |
+
+`ARCHITECTURE.md`, `PRIVACY.md`/`PRIVACIDADE.md`, `SECURITY.md` and
+`CONTRIBUTING.md` land in later phases, alongside the features they describe.
+
+## Language
+
+The command line speaks English, matching the messages the library layers
+record in the journal. User-facing documentation is bilingual.
 
 ## License
 

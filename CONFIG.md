@@ -1,0 +1,200 @@
+# Configuration reference
+
+ordo reads `~/.config/ordo/config.toml` (or `$XDG_CONFIG_HOME/ordo/config.toml`).
+Run `ordo init` to generate a commented one, and `ordo doctor` to validate it.
+
+Unknown keys are **errors**, not warnings. A misspelled `ignore_globs` that
+quietly stopped ignoring `.part` files would be the kind of bug that eats a
+half-finished download, so ordo refuses to start rather than guess.
+
+Every validation error names the line and says what to write instead.
+
+## Top level
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `version` | `1` | `1` | Configuration format version. |
+| `mode` | `"shadow"` \| `"assisted"` \| `"auto"` | `"shadow"` | How much autonomy ordo has. See below. |
+
+### Modes
+
+| Mode | What happens |
+|---|---|
+| `shadow` | Every decision is recorded and nothing is moved. Inspect with `ordo history`. |
+| `assisted` | Moves are queued as `awaiting_approval` and wait for you. |
+| `auto` | Moves are carried out; anything ordo is unsure about goes to triage. |
+
+Start in `shadow`. Change it once the decisions ordo recorded for a few days
+are the ones you would have made.
+
+## `[triage]`
+
+Where everything ordo is not confident about goes. Required — there is no
+configuration in which ordo has nowhere safe to put an uncertain file.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `destination` | path | — | Directory for uncertain files. |
+| `label` | string | `"Triagem"` | Human-readable name. |
+
+## `[[watch]]`
+
+A directory ordo watches. Declare as many as you like; each has its own limits.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `path` | path | — | Directory to watch. |
+| `enabled` | bool | `true` | Turn one entry off without deleting it. |
+| `recursive` | bool | `false` | Descend into subdirectories. |
+| `stable_seconds` | float | `5.0` | How long size and mtime must stay unchanged before a download counts as finished. |
+| `max_file_size_mb` | int | `2048` | Files larger than this are left alone. |
+| `ignore_globs` | list of strings | see below | Names that are never touched. |
+
+Default `ignore_globs`:
+
+```
+*.part  *.crdownload  *.download  *.opdownload  *.tmp  *.temp
+*.partial  *.aria2  *.!ut  *.!qb  .*  ~$*
+```
+
+These are the suffixes browsers and torrent clients use for files still being
+written. Overriding this list replaces it entirely — include the ones you still
+want ignored.
+
+## `[[categories]]`
+
+The **closed set of destinations**. The classifier chooses one of these and
+nothing else; it cannot name a path. Adding a category is the only way to widen
+where ordo is allowed to write.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `slug` | string | — | Identifier: lowercase letters, digits and hyphens, 2–32 characters. |
+| `label` | string | — | Human-readable name. |
+| `destination` | path | — | Directory for this category. |
+| `description` | string | `""` | What belongs here. Used by the classifier from phase 3 on. |
+
+```toml
+[[categories]]
+slug = "nf"
+label = "Notas fiscais"
+destination = "~/Documentos/financeiro/notas-fiscais"
+description = "Invoices, receipts and till slips"
+```
+
+Rejected destinations:
+
+- anything inside a forbidden zone (see below);
+- anything inside a watched folder, since ordo would re-process its own output
+  forever;
+- relative paths.
+
+Directories are created by `ordo init` and `ordo doctor` — never at runtime, and
+never from a classifier's answer.
+
+## `[[rules]]`
+
+Deterministic rules: the cheapest layer of the cascade, evaluated in declaration
+order. The first match wins, so put specific rules above general ones. Whatever
+a rule settles, the classifier never has to look at.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `name` | string | — | Identifier shown in `ordo explain`. |
+| `category` | string | — | A declared category slug, or `_triagem`. |
+| `extensions` | list of strings | `[]` | Matched case-insensitively; a leading dot is optional. |
+| `name_pattern` | regex | — | Python regex searched against the filename. |
+| `min_size_bytes` | int | — | Lower size bound. |
+| `max_size_bytes` | int | — | Upper size bound. |
+
+**Every declared condition must hold.** A rule with both `extensions` and
+`name_pattern` matches only files satisfying both. A rule that declares no
+condition at all is rejected, because it would swallow every file.
+
+```toml
+[[rules]]
+name = "notas fiscais"
+category = "nf"
+extensions = ["pdf", "xml"]
+name_pattern = "(?i)nota|nfe|danfe"
+```
+
+## `[naming]`
+
+The classifier never writes a filename. It fills fields in; this template
+assembles them, so the same fields always produce the same name.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `rename` | bool | `true` | With `false`, files keep their original (sanitized) name. |
+| `template` | string | `"{date}__{category}__{slug}{ext}"` | How the name is composed. |
+| `date_format` | strftime | `"%Y-%m-%d"` | Format for `{date}`. |
+
+Available fields:
+
+| Field | Value |
+|---|---|
+| `{date}` | The date found inside the document, falling back to the file's own timestamp. |
+| `{category}` | The category slug. |
+| `{slug}` | The title the classifier produced, falling back to the original name. |
+| `{ext}` | The extension, dot included. `.tar.gz` stays intact. |
+| `{original}` | The original name without its extension. |
+
+`{ext}` is mandatory: without it, files would lose their extension and the
+desktop would no longer know how to open them. Unknown fields are rejected, with
+the valid ones listed in the error.
+
+Each field is sanitized on its own before substitution, and the composed name is
+sanitized again. A classifier that answers `../../etc/passwd` produces an
+ordinary filename, not a path.
+
+## `[safety]`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `duplicate_disposal` | `"trash"` \| `"unlink"` | `"trash"` | What happens to the source when the destination already holds byte-identical content. |
+| `cross_fs_source_disposal` | `"trash"` \| `"unlink"` | `"unlink"` | What happens to the source after a verified copy across devices. |
+
+The two defaults differ on purpose. A duplicate goes to the trash because
+nothing has verified that its content is wanted elsewhere. The source of a
+cross-device copy is unlinked because its bytes are provably preserved at the
+destination — a hash check ran before anything was removed — and keeping a
+second copy would fill the trash for no safety gain.
+
+Setting `duplicate_disposal = "unlink"` means `ordo undo` cannot restore a
+de-duplicated source: there is nothing left to restore.
+
+## `[journal]`
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `retention_days` | int | `180` | How long finished operations are kept. |
+
+Only finished operations are purged. One still in flight describes a file whose
+fate is unresolved, and dropping it would strand that file with nothing to
+reconcile against.
+
+## Forbidden zones
+
+These are hard-coded and not configurable. A destination inside one is a
+configuration error, not a warning.
+
+```
+/  /boot  /etc  /usr  /var  /proc  /sys  /dev  /bin  /sbin  /lib  /lib64
+/home  /root  /mnt  /media  /run/media          (the directories themselves)
+~/.ssh  ~/.gnupg  ~/.config  ~/.local/share/keyrings
+~/.pki  ~/.aws  ~/.kube  ~/.docker  ~/.password-store
+any path containing .git, .ssh, .gnupg or .password-store
+```
+
+A home directory that lives under `/var` — Fedora Silverblue and other
+image-based systems put it at `/var/home/you` — is still your own space, and the
+`/var` rule does not apply to it. The credential rules still do.
+
+## Environment variables
+
+| Variable | Effect |
+|---|---|
+| `XDG_CONFIG_HOME` | Where `ordo/config.toml` is looked for. |
+| `XDG_DATA_HOME` | Where the trash and, by default, the journal live. |
+| `ORDO_STATE_DIR` | Overrides where the journal lives. Also settable with `--state-dir`. |

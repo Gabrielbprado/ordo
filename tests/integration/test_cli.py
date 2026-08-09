@@ -1,0 +1,312 @@
+"""End-to-end tests for the command line, driven through Typer's runner.
+
+These run against a real temporary home directory: a real config file, a real
+journal, real files being moved.  The point is to catch the wiring — a command
+that reads the wrong path, or reports success while doing nothing — which unit
+tests on the individual layers cannot see.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from ordo import __version__
+from ordo.cli.main import app
+
+runner = CliRunner()
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """A self-contained home directory, isolated from the real one."""
+    root = tmp_path / "home"
+    (root / "Downloads").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(root))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(root / ".config"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(root / ".local" / "share"))
+    monkeypatch.setenv("ORDO_STATE_DIR", str(root / ".local" / "share" / "ordo"))
+    # Rich wraps to 80 columns when stdout is not a terminal, which would split
+    # the messages these tests assert on across lines.
+    monkeypatch.setenv("COLUMNS", "200")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: root))
+    yield root
+
+
+def invoke(*args: str) -> str:
+    result = runner.invoke(app, list(args))
+    assert result.exit_code == 0, f"`ordo {' '.join(args)}` failed:\n{result.output}"
+    return result.output
+
+
+def invoke_failing(*args: str) -> str:
+    result = runner.invoke(app, list(args))
+    assert result.exit_code != 0, f"`ordo {' '.join(args)}` should have failed:\n{result.output}"
+    return result.output
+
+
+def initialized(home: Path) -> None:
+    invoke("init", "--yes")
+
+
+def set_mode(home: Path, mode: str) -> None:
+    config = home / ".config" / "ordo" / "config.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8").replace('mode = "shadow"', f'mode = "{mode}"'),
+        encoding="utf-8",
+    )
+
+
+class TestInit:
+    def test_writes_a_valid_configuration_and_creates_destinations(self, home: Path) -> None:
+        output = invoke("init", "--yes")
+
+        config = home / ".config" / "ordo" / "config.toml"
+        assert config.exists()
+        assert "configuration written to" in output
+        assert 'mode = "shadow"' in config.read_text(encoding="utf-8")
+        assert (home / "Documents" / "_triagem").is_dir()
+
+        # The generated file must survive its own validator.
+        invoke("doctor")
+
+    def test_refuses_to_overwrite_without_force(self, home: Path) -> None:
+        invoke("init", "--yes")
+        output = invoke_failing("init", "--yes")
+        assert "already exists" in output
+
+    def test_force_overwrites(self, home: Path) -> None:
+        invoke("init", "--yes")
+        invoke("init", "--yes", "--force")
+
+    def test_respects_localized_user_directories(self, home: Path) -> None:
+        # A Brazilian Portuguese desktop calls it Documentos, not Documents.
+        (home / ".config").mkdir(exist_ok=True)
+        (home / ".config" / "user-dirs.dirs").write_text(
+            'XDG_DOWNLOAD_DIR="$HOME/Downloads"\nXDG_DOCUMENTS_DIR="$HOME/Documentos"\n',
+            encoding="utf-8",
+        )
+
+        invoke("init", "--yes")
+
+        assert (home / "Documentos" / "_triagem").is_dir()
+        assert not (home / "Documents").exists()
+
+
+class TestDoctor:
+    def test_reports_a_healthy_setup(self, home: Path) -> None:
+        initialized(home)
+        output = invoke("doctor")
+
+        assert "All good" in output
+        assert "unprivileged user" in output
+        assert "nothing will be moved" in output
+
+    def test_without_a_configuration_it_points_at_init(self, home: Path) -> None:
+        output = invoke_failing("doctor")
+        assert "ordo init" in output
+
+    def test_reports_a_broken_configuration_with_detail(self, home: Path) -> None:
+        initialized(home)
+        config = home / ".config" / "ordo" / "config.toml"
+        config.write_text(
+            config.read_text(encoding="utf-8").replace("retention_days = 180", "retenção = 180"),
+            encoding="utf-8",
+        )
+
+        output = invoke_failing("doctor")
+
+        assert "problem(s) to fix" in output
+
+
+class TestRunAndScan:
+    def test_run_shows_the_reasoning_without_moving_in_shadow(self, home: Path) -> None:
+        initialized(home)
+        target = home / "Downloads" / "ordo-0.1.0.rpm"
+        target.write_text("pacote", encoding="utf-8")
+
+        output = invoke("run", str(target))
+
+        assert "instaladores" in output
+        assert "rule" in output
+        assert "nothing moved" in output
+        assert target.exists()
+
+    def test_dry_run_never_moves_even_in_auto_mode(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        target = home / "Downloads" / "foto.png"
+        target.write_text("imagem", encoding="utf-8")
+
+        output = invoke("run", "--dry-run", str(target))
+
+        assert target.exists(), "--dry-run must not move the file"
+        assert "nothing moved" in output
+
+    def test_run_moves_in_auto_mode(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        target = home / "Downloads" / "foto.png"
+        target.write_text("imagem", encoding="utf-8")
+
+        output = invoke("run", str(target))
+
+        assert "moved" in output
+        assert not target.exists()
+        moved = list((home / "Documents" / "imagens").iterdir())
+        assert len(moved) == 1
+        assert moved[0].read_text(encoding="utf-8") == "imagem"
+
+    def test_run_on_a_missing_file_fails_clearly(self, home: Path) -> None:
+        initialized(home)
+        output = invoke_failing("run", str(home / "Downloads" / "ausente.pdf"))
+        assert "is not a file" in output
+
+    def test_scan_without_apply_moves_nothing(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        downloads = home / "Downloads"
+        for name in ("foto.png", "pacote.rpm", "misterio.xyz"):
+            (downloads / name).write_text(name, encoding="utf-8")
+
+        output = invoke("scan", str(downloads))
+
+        assert "Nothing was moved" in output
+        assert len(list(downloads.iterdir())) == 3
+
+    def test_scan_with_apply_moves_everything_eligible(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        downloads = home / "Downloads"
+        for name in ("foto.png", "pacote.rpm", "misterio.xyz"):
+            (downloads / name).write_text(name, encoding="utf-8")
+
+        output = invoke("scan", str(downloads), "--apply")
+
+        assert "3 moved" in output
+        assert list(downloads.iterdir()) == []
+        assert len(list((home / "Documents" / "_triagem").iterdir())) == 1
+
+    def test_scan_skips_in_flight_downloads_and_symlinks(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        downloads = home / "Downloads"
+        (downloads / "filme.mkv.part").write_text("parcial", encoding="utf-8")
+        (downloads / "iso.img.!ut").write_text("torrent", encoding="utf-8")
+        (downloads / "alvo.pdf").write_text("real", encoding="utf-8")
+        (downloads / "atalho.pdf").symlink_to(downloads / "alvo.pdf")
+
+        invoke("scan", str(downloads), "--apply")
+
+        assert (downloads / "filme.mkv.part").exists()
+        assert (downloads / "iso.img.!ut").exists()
+        assert (downloads / "atalho.pdf").is_symlink()
+
+    def test_scan_honours_the_limit(self, home: Path) -> None:
+        initialized(home)
+        downloads = home / "Downloads"
+        for index in range(5):
+            (downloads / f"arquivo-{index}.png").write_text("x", encoding="utf-8")
+
+        output = invoke("scan", str(downloads), "--limit", "2")
+        assert "2 file(s)" in output
+
+    def test_scan_on_a_missing_directory_fails_clearly(self, home: Path) -> None:
+        initialized(home)
+        output = invoke_failing("scan", str(home / "inexistente"))
+        assert "is not a directory" in output
+
+
+class TestHistoryExplainUndo:
+    def test_history_is_empty_before_anything_happens(self, home: Path) -> None:
+        initialized(home)
+        assert "no operations recorded yet" in invoke("history")
+
+    def test_history_lists_what_happened(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        target = home / "Downloads" / "foto.png"
+        target.write_text("imagem", encoding="utf-8")
+        invoke("run", str(target))
+
+        output = invoke("history")
+
+        assert "applied" in output
+        assert "imagens" in output
+
+    def test_explain_names_the_deciding_layer(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        target = home / "Downloads" / "pacote.rpm"
+        target.write_text("pacote", encoding="utf-8")
+        invoke("run", str(target))
+
+        output = invoke("explain", "1")
+
+        assert "deterministic rule" in output
+        assert "instaladores" in output
+        assert "extension" in output
+
+    def test_explain_on_an_unknown_id_fails_clearly(self, home: Path) -> None:
+        initialized(home)
+        assert "no operation #99" in invoke_failing("explain", "99")
+
+    def test_undo_last_restores_the_original_name(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        target = home / "Downloads" / "Captura de Tela (1).png"
+        target.write_text("imagem", encoding="utf-8")
+        invoke("run", str(target))
+        assert not target.exists()
+
+        output = invoke("undo", "--last")
+
+        assert "restored to" in output
+        assert target.read_text(encoding="utf-8") == "imagem", (
+            "undo must restore the original filename, spaces and parentheses included"
+        )
+
+    def test_undo_since_reverses_a_whole_window(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        downloads = home / "Downloads"
+        for name in ("a.png", "b.png", "c.rpm"):
+            (downloads / name).write_text(name, encoding="utf-8")
+        invoke("scan", str(downloads), "--apply")
+
+        output = invoke("undo", "--since", "1h")
+
+        assert "3 of 3 operation(s) undone" in output
+        assert sorted(p.name for p in downloads.iterdir()) == ["a.png", "b.png", "c.rpm"]
+
+    def test_undo_refuses_a_file_changed_since_the_move(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        target = home / "Downloads" / "foto.png"
+        target.write_text("imagem", encoding="utf-8")
+        invoke("run", str(target))
+
+        moved = next((home / "Documents" / "imagens").iterdir())
+        moved.write_text("editado depois", encoding="utf-8")
+
+        output = invoke("undo", "--last")
+
+        assert "not undone" in output
+        assert "has changed" in output
+        assert moved.read_text(encoding="utf-8") == "editado depois"
+
+    def test_undo_needs_to_be_told_what_to_undo(self, home: Path) -> None:
+        initialized(home)
+        assert "say what to undo" in invoke_failing("undo")
+
+    def test_undo_rejects_an_unparseable_period(self, home: Path) -> None:
+        initialized(home)
+        assert "cannot parse the period" in invoke_failing("undo", "--since", "ontem")
+
+
+class TestVersion:
+    def test_prints_the_version(self) -> None:
+        assert __version__ in invoke("version")

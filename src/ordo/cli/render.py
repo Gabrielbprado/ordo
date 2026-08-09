@@ -1,0 +1,105 @@
+"""Shared terminal output.
+
+Anything a command prints about a *decision* goes through here, so the
+vocabulary stays consistent: the same word means the same thing in `run`,
+`scan`, `history` and `explain`.
+
+Interface text is English, matching the messages the library layers produce
+and store in the journal.  User-facing documentation is bilingual; see
+`README.md` and `README.pt-BR.md`.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from rich.console import Console
+from rich.table import Table
+from rich.text import Text
+
+from ordo.journal.store import OperationRecord
+from ordo.pipeline.decision import Decision
+
+__all__ = ["console", "decision_panel", "error", "operations_table", "shorten", "warn"]
+
+console = Console()
+
+_STATE_STYLES = {
+    "applied": "green",
+    "planned": "cyan",
+    "awaiting_approval": "yellow",
+    "pending": "yellow",
+    "failed": "red",
+    "undone": "magenta",
+    "rejected": "dim",
+}
+
+_SOURCE_LABELS = {
+    "rule": "rule",
+    "cache": "cache",
+    "llm_local": "local model",
+    "llm_remote": "remote model",
+    "fallback": "nothing was confident",
+}
+
+
+def error(message: str) -> None:
+    console.print(f"[bold red]error:[/bold red] {message}")
+
+
+def warn(message: str) -> None:
+    console.print(f"[bold yellow]warning:[/bold yellow] {message}")
+
+
+def shorten(path: Path, *, home: Path | None = None) -> str:
+    """Render a path with `~` for the home directory, as the user would write it."""
+    home = home or Path.home()
+    try:
+        return f"~/{path.relative_to(home)}"
+    except ValueError:
+        return str(path)
+
+
+def decision_label(decision: Decision) -> str:
+    return _SOURCE_LABELS.get(decision.decided_by, decision.decided_by)
+
+
+def decision_panel(source: Path, decision: Decision, destination: Path | None) -> Table:
+    """A two-column explanation of one decision, used by `run` and `explain`."""
+    table = Table(show_header=False, box=None, pad_edge=False)
+    table.add_column(style="dim", justify="right", no_wrap=True)
+    table.add_column(overflow="fold")
+
+    table.add_row("file", shorten(source))
+    table.add_row("category", Text(decision.category, style="bold"))
+    table.add_row("decided by", decision_label(decision))
+    table.add_row("because", decision.detail or "—")
+    if decision.confidence is not None:
+        table.add_row("confidence", f"{decision.confidence:.0%}")
+    if decision.reasoning:
+        table.add_row("reasoning", decision.reasoning)
+    if destination is not None:
+        table.add_row("destination", Text(shorten(destination), style="bold"))
+    return table
+
+
+def operations_table(records: list[OperationRecord], *, title: str | None = None) -> Table:
+    table = Table(title=title, header_style="bold")
+    table.add_column("id", justify="right", no_wrap=True)
+    table.add_column("state", no_wrap=True)
+    table.add_column("from", overflow="fold")
+    table.add_column("to", overflow="fold")
+    table.add_column("category", no_wrap=True)
+    table.add_column("when", no_wrap=True)
+
+    for record in records:
+        style = _STATE_STYLES.get(record.state, "")
+        table.add_row(
+            str(record.id),
+            Text(record.state, style=style),
+            record.source_name,
+            record.final_path.name,
+            record.category,
+            record.created_at[:19].replace("T", " "),
+        )
+    return table
