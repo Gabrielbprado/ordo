@@ -11,6 +11,7 @@ import typer
 from ordo import __version__
 from ordo.cli.commands.inspect import extract_command
 from ordo.cli.commands.organize import run_command, scan_command
+from ordo.cli.commands.privacy import consent_command, export_command, purge_command
 from ordo.cli.commands.report import stats_command
 from ordo.cli.commands.review import explain_command, history_command, undo_command
 from ordo.cli.commands.setup import doctor_command, init_command
@@ -176,6 +177,51 @@ def extract(
 def stats(ctx: typer.Context) -> None:
     """Show which layer of the cascade has been doing the work."""
     stats_command(ctx.obj)
+
+
+@app.command("consent")
+def consent(
+    ctx: typer.Context,
+    show: Annotated[
+        bool, typer.Option("--show", help="Report the current record and whether it still holds.")
+    ] = False,
+    revoke: Annotated[
+        bool, typer.Option("--revoke", help="Withdraw it. A remote provider then refuses to run.")
+    ] = False,
+) -> None:
+    """Show exactly what a remote provider would be sent, and agree to it."""
+    consent_command(ctx.obj, show=show, revoke=revoke)
+
+
+@app.command("purge")
+def purge(
+    ctx: typer.Context,
+    everything: Annotated[
+        bool, typer.Option("--all", help="Erase every operation and every remembered answer.")
+    ] = False,
+    older_than: Annotated[
+        int | None,
+        typer.Option("--older-than", help="Erase finished operations older than N days."),
+    ] = None,
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask for confirmation.")] = False,
+) -> None:
+    """Erase what ordo recorded. Without a scope it erases nothing and reports."""
+    purge_command(ctx.obj, everything=everything, older_than=older_than, yes=yes)
+
+
+@app.command("export")
+def export(
+    ctx: typer.Context,
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Write here instead of stdout, mode 0600.")
+    ] = None,
+    redact: Annotated[
+        bool, typer.Option("--redact", help="Strip personal data, for attaching to a bug report.")
+    ] = False,
+    force: Annotated[bool, typer.Option("--force", help="Replace an existing file.")] = False,
+) -> None:
+    """Write out everything ordo has recorded, as one JSON document."""
+    export_command(ctx.obj, output=output, redact=redact, force=force)
 
 
 @app.command("version")

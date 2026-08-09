@@ -1,0 +1,374 @@
+"""`ordo consent`, `ordo purge` and `ordo export`.
+
+Three commands about the same thing from three directions: what may leave, what
+is kept, and what you are owed a copy of.
+
+**Consent is typed, not confirmed.**  Every other yes/no in ordo is a
+`Confirm.ask`, and a reflexive `y` is fine for "create this folder?".  It is not
+fine for "send excerpts of your documents to a company".  There is also no
+`--yes`: consent a script can grant on your behalf is not consent, and the cost
+of that decision is that automated setup has one manual step.
+
+**Purge with no scope erases nothing.**  It follows `ordo scan`'s `--apply`
+rather than `ordo run`'s `--dry-run`, because it is the one command in ordo that
+destroys information for good: there is no trash for a database row and no undo.
+Bare `ordo purge` reports what exists and what you would type.
+
+**Purge always says what it did not touch.**  The list comes from
+`retention.UNTOUCHED` rather than being written here, so the command and
+`PRIVACY.md` cannot come to disagree.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+import typer
+from rich.panel import Panel
+from rich.prompt import Confirm, Prompt
+from rich.table import Table
+from rich.text import Text
+
+from ordo import __version__
+from ordo.classify.layer import consent_terms
+from ordo.cli.context import AppContext
+from ordo.cli.render import console, error, warn
+from ordo.journal.cache import ClassificationCache
+from ordo.journal.store import Journal, OperationRecord
+from ordo.privacy.consent import (
+    POLICY_VERSION,
+    ConsentTerms,
+    consent_path,
+    describe_mismatch,
+    load_consent,
+    revoke_consent,
+    store_consent,
+)
+from ordo.privacy.redaction import Redactor
+from ordo.privacy.retention import (
+    UNTOUCHED,
+    PurgeRefusedError,
+    purge_everything,
+    purge_older_than,
+)
+
+__all__ = ["consent_command", "export_command", "purge_command"]
+
+#: The word that records consent.  Exact, lowercase, and not a default.
+_AGREEMENT = "agree"
+
+#: How many times a mistyped word is treated as a typo rather than a refusal.
+_ATTEMPTS = 3
+
+
+def consent_command(
+    context: AppContext,
+    *,
+    show: bool = False,
+    revoke: bool = False,
+) -> None:
+    """Show what a remote provider would be sent, and record agreement to it."""
+    state_dir = context.state_dir
+
+    if revoke:
+        removed = revoke_consent(state_dir)
+        message = (
+            "Consent withdrawn. A remote provider will now refuse to run."
+            if removed
+            else "There was no consent record to withdraw."
+        )
+        console.print(message)
+        return
+
+    config = context.config
+    if show:
+        _show_consent(context)
+        return
+
+    if config.classify.provider != "remote":
+        # Consenting in the abstract is not consenting to anything: the panel
+        # would have to invent a host and a model to describe.
+        error(
+            "your configuration does not use a remote provider "
+            f"(classify.provider is {config.classify.provider!r}), so there is "
+            "nothing to consent to. Set it, and its host, first."
+        )
+        raise typer.Exit(code=1)
+
+    terms = consent_terms(config)
+    console.print(_consent_panel(terms, config.classify.api_key_env))
+
+    if not _typed_agreement():
+        console.print("Nothing was recorded.")
+        raise typer.Exit(code=1)
+
+    record = store_consent(state_dir, terms)
+    console.print(f"Recorded at {record.granted_at}, in {consent_path(state_dir)}.")
+    console.print("[dim]Withdraw it at any time with `ordo consent --revoke`.[/dim]")
+
+
+def purge_command(
+    context: AppContext,
+    *,
+    everything: bool = False,
+    older_than: int | None = None,
+    yes: bool = False,
+) -> None:
+    """Erase what ordo has recorded about your documents."""
+    journal = context.journal
+    config = context.config
+
+    if not everything and older_than is None:
+        _describe_what_exists(context)
+        return
+
+    scope = (
+        "everything ordo has recorded" if everything else f"anything older than {older_than} days"
+    )
+    if not yes and not Confirm.ask(
+        f"Erase {scope}? This cannot be undone", default=False, console=console
+    ):
+        console.print("Nothing was erased.")
+        return
+
+    try:
+        report = (
+            purge_everything(journal)
+            if everything
+            else purge_older_than(journal, older_than or config.journal.retention_days)
+        )
+    except PurgeRefusedError as exc:
+        error(str(exc))
+        raise typer.Exit(code=1) from exc
+
+    console.print(
+        f"Removed {report.operations} operation(s) and "
+        f"{report.classifications} remembered classification(s)."
+    )
+    console.print(_untouched_table())
+
+
+def export_command(
+    context: AppContext,
+    *,
+    output: Path | None = None,
+    redact: bool = False,
+    force: bool = False,
+) -> None:
+    """Write out everything ordo has recorded, as one JSON document."""
+    document = _export_document(context, redact=redact)
+    rendered = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+
+    if output is None:
+        # Plain `print`, as `ordo extract --json` does: this output is for
+        # another program, so it must be the bytes and nothing else.
+        print(rendered, end="")
+        return
+
+    output = output.expanduser()
+    if output.exists() and not force:
+        error(f"{output} already exists. Pass --force to replace it.")
+        raise typer.Exit(code=1)
+
+    # 0600 before any content, because this file holds every filename ordo has
+    # ever organized — the most revealing thing it can produce.
+    descriptor = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(rendered)
+    output.chmod(0o600)
+
+    console.print(f"Wrote {output} ({len(rendered)} bytes, readable only by you).")
+    if not redact:
+        warn("this file is not redacted. Use --redact before attaching it to a bug report.")
+
+
+def _show_consent(context: AppContext) -> None:
+    """Report the record and whether it still covers the configuration."""
+    record = load_consent(context.state_dir)
+    if record is None:
+        console.print("No consent record. A remote provider would refuse to run.")
+        return
+
+    console.print(f"Agreed at {record.granted_at}, under policy {record.policy_version}.")
+    console.print(f"  host  {record.terms.host}")
+    console.print(f"  model {record.terms.model}")
+    console.print(f"  up to {record.terms.max_excerpt_chars} characters per file, redacted")
+
+    if context.config.classify.provider != "remote":
+        console.print("[dim]Your configuration does not currently use a remote provider.[/dim]")
+        return
+
+    mismatch = describe_mismatch(record, consent_terms(context.config))
+    if mismatch is None:
+        console.print("[green]It matches your configuration.[/green]")
+    else:
+        warn(f"it no longer covers your configuration: {mismatch}")
+
+
+def _consent_panel(terms: ConsentTerms, api_key_env: str) -> Panel:
+    """Exactly what would be sent, in a border, because it must not be skimmed.
+
+    A real `Panel` where the rest of ordo uses borderless tables.  This is the
+    one screen where a person is agreeing to something on the strength of
+    having read it, and the border is what marks it as different.
+    """
+    lines = [
+        "ordo would send, for each file no rule matched:",
+        "",
+    ]
+    lines.extend(f"  • {field}" for field in terms.fields)
+    lines.extend(
+        [
+            "",
+            f"  to      {terms.host}",
+            f"  model   {terms.model}",
+            f"  at most {terms.max_excerpt_chars} characters of text per file",
+            "",
+            "Personal data is removed first, and that cannot be switched off: CPF,",
+            "CNPJ, cards, phones, e-mail, PIX keys and API tokens become typed",
+            "placeholders like [CPF]. Names are NOT removed — catching those needs a",
+            "lexicon, and one with a gap in it would fail silently.",
+            "",
+            "The file itself never leaves. Only text, and never more than the ceiling",
+            "above. Run `ordo extract --redact <file>` to see it for yourself first.",
+            "",
+            "What happens to it after that is that provider's policy, not ordo's.",
+            f"Your API key is read from ${api_key_env}, never from the config file.",
+        ]
+    )
+    return Panel(
+        Text("\n".join(lines)),
+        title="What would leave this machine",
+        subtitle=f"policy {POLICY_VERSION}",
+        border_style="yellow",
+    )
+
+
+def _typed_agreement() -> bool:
+    """Require the word, not a keystroke.  See the module docstring."""
+    console.print()
+    for _ in range(_ATTEMPTS):
+        typed = Prompt.ask(
+            f"Type [bold]{_AGREEMENT}[/bold] to record this, or anything else to cancel",
+            console=console,
+        )
+        if typed.strip().lower() == _AGREEMENT:
+            return True
+        if typed.strip():
+            return False
+    return False
+
+
+def _describe_what_exists(context: AppContext) -> None:
+    """The no-scope form: report, and say what you would type."""
+    journal = context.journal
+    operations = sum(journal.count_by_state().values())
+    remembered, _ = ClassificationCache(journal).totals()
+    retention = context.config.journal.retention_days
+
+    console.print(
+        f"{operations} recorded operation(s) and {remembered} remembered "
+        f"classification(s), kept for {retention} days."
+    )
+    console.print()
+    console.print("This command erases for good — there is no trash for a database row.")
+    hints = (
+        (f"ordo purge --older-than {retention}", "apply your retention now"),
+        ("ordo purge --all", "erase all of it"),
+    )
+    width = max(len(command) for command, _ in hints)
+    for command, what in hints:
+        console.print(f"  [bold]{command:<{width}}[/bold]   {what}")
+    console.print(_untouched_table())
+
+
+def _untouched_table() -> Table:
+    """What a purge leaves behind, from the one place that list is written."""
+    table = Table(show_header=False, box=None, padding=(0, 2, 0, 0))
+    table.add_column(style="bold")
+    table.add_column()
+    table.add_row("", "")
+    table.add_row("not touched", "")
+    for what, why in UNTOUCHED:
+        table.add_row(f"  {what}", Text(why))
+    return table
+
+
+def _export_document(context: AppContext, *, redact: bool) -> dict[str, Any]:
+    """Everything on record, as one self-describing object."""
+    journal = context.journal
+    redactor = Redactor() if redact else None
+    record = load_consent(context.state_dir)
+
+    return {
+        "ordo_version": __version__,
+        "policy_version": POLICY_VERSION,
+        "redacted": redact,
+        "consent": None if record is None else record.as_json(),
+        "operations": [_operation_json(row, redactor) for row in journal.iter_all()],
+        "classifications": _classifications_json(journal, redactor),
+    }
+
+
+def _operation_json(record: OperationRecord, redactor: Redactor | None) -> dict[str, Any]:
+    """One journal row, with its free text optionally redacted."""
+
+    def clean(value: str | None) -> str | None:
+        if value is None or redactor is None:
+            return value
+        return redactor.redact(value).text
+
+    return {
+        "id": record.id,
+        "uuid": record.uuid,
+        "state": record.state,
+        "mode": record.mode,
+        "source_path": clean(str(record.source_path)),
+        "planned_path": clean(str(record.planned_path)),
+        "applied_path": None if record.applied_path is None else clean(str(record.applied_path)),
+        "category": record.category,
+        "decided_by": record.decided_by,
+        "decision_detail": clean(record.decision_detail),
+        "confidence": record.confidence,
+        "reasoning": clean(record.reasoning),
+        "content_hash": record.content_hash,
+        "hash_algorithm": record.hash_algorithm,
+        "size_bytes": record.size_bytes,
+        "error": clean(record.error),
+        "created_at": record.created_at,
+        "applied_at": record.applied_at,
+        "undone_at": record.undone_at,
+    }
+
+
+def _classifications_json(journal: Journal, redactor: Redactor | None) -> list[dict[str, Any]]:
+    """The remembered answers, read without disturbing their hit counts.
+
+    Deliberately not through `ClassificationCache.get`, which bumps `hits` and
+    stamps `used_at`: an export is a read, and a read that writes would make
+    exporting change the thing being exported.
+    """
+    with journal.transaction() as cursor:
+        cursor.execute(
+            """
+            SELECT content_hash, prompt_version, category, title_slug, doc_date,
+                   confidence, reasoning, decided_by, model, created_at, hits
+              FROM classifications ORDER BY created_at
+            """
+        )
+        rows = cursor.fetchall()
+
+    return [
+        {
+            key: (
+                redactor.redact(row[key]).text
+                if redactor is not None and key == "reasoning" and row[key]
+                else row[key]
+            )
+            for key in row.keys()  # noqa: SIM118 — sqlite3.Row has no __iter__ over keys
+        }
+        for row in rows
+    ]
