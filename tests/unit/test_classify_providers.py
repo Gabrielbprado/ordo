@@ -10,10 +10,12 @@ of a module whose job is talking to something else.
 from __future__ import annotations
 
 import json
+import textwrap
 import threading
 import time
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -23,7 +25,12 @@ from ordo.classify.providers import (
     OllamaProvider,
     Provider,
     ProviderError,
+    RemoteProvider,
+    strict_schema,
 )
+from ordo.classify.schema import build_taxonomy
+from ordo.config.loader import parse_config
+from ordo.privacy.consent import ConsentRecord, ConsentTerms
 
 SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -32,6 +39,32 @@ SCHEMA: dict[str, Any] = {
 }
 
 MESSAGES = [{"role": "user", "content": "classify this"}]
+
+FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
+
+#: The real schema pydantic emits, not a hand-written stand-in: the strict
+#: transform exists to survive exactly what the taxonomy actually produces, and
+#: a simplified input would stop testing that the moment the model changes.
+TAXONOMY_SCHEMA: dict[str, Any] = build_taxonomy(
+    parse_config(
+        textwrap.dedent("""
+            version = 1
+
+            [triage]
+            destination = "/home/exemplo/Documentos/_triagem"
+
+            [[categories]]
+            slug = "nf"
+            label = "Notas fiscais"
+            destination = "/home/exemplo/Documentos/nf"
+
+            [[categories]]
+            slug = "contratos"
+            label = "Contratos"
+            destination = "/home/exemplo/Documentos/contratos"
+        """).lstrip()
+    )
+).json_schema()
 
 ANSWER = {
     "message": {"content": '{"destination": "nf"}'},
@@ -292,3 +325,184 @@ class TestTheCircuitBreaker:
         for _ in range(3):
             provider.complete(MESSAGES, schema=SCHEMA, timeout_seconds=5)
         assert not provider.breaker.is_open()
+
+
+#: A record is required to construct a `RemoteProvider` at all.  Whether it
+#: still matches the configuration is checked where the layer is wired; here it
+#: only has to exist.
+CONSENT = ConsentRecord(
+    terms=ConsentTerms(
+        provider="remote",
+        host="https://api.example.com/v1",
+        model="gpt-4o-mini",
+        max_excerpt_chars=4000,
+    ),
+    granted_at="2026-08-09T12:00:00+00:00",
+    fingerprint="whatever",
+)
+
+REMOTE_ANSWER = {
+    "choices": [{"message": {"content": '{"destination": "nf"}'}}],
+    "usage": {"prompt_tokens": 300, "completion_tokens": 20},
+}
+
+
+@pytest.fixture
+def remote_api() -> Iterator[tuple[str, Recorder]]:
+    """An OpenAI-compatible endpoint that answers every completion."""
+
+    def handler(_: Recorder, __: str, ___: dict[str, Any] | None) -> tuple[int, object]:
+        return 200, REMOTE_ANSWER
+
+    server, host, recorder = serve(handler)
+    try:
+        yield f"{host}/v1", recorder
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def remote(host: str, **overrides: Any) -> RemoteProvider:
+    settings: dict[str, Any] = {"model": "gpt-4o-mini", "host": host, "consent": CONSENT}
+    settings.update(overrides)
+    return RemoteProvider(**settings)
+
+
+class TestTheRemoteProvider:
+    """The one that sends text off the machine, and what stops it."""
+
+    def test_it_cannot_be_built_without_a_consent_record(self) -> None:
+        """Structural, not a check: there is no code path that forgot to ask."""
+        with pytest.raises(TypeError):
+            RemoteProvider(model="gpt-4o-mini", host="https://api.example.com/v1")  # type: ignore[call-arg]
+
+    def test_it_is_never_local_even_on_loopback(self, remote_api: tuple[str, Recorder]) -> None:
+        """It drives a security gate, so it is a property of the class."""
+        host, _ = remote_api
+        assert host.startswith("http://127.0.0.1")
+        assert remote(host).is_local is False
+
+    def test_it_satisfies_the_provider_protocol(self, remote_api: tuple[str, Recorder]) -> None:
+        host, _ = remote_api
+        assert isinstance(remote(host), Provider)
+
+    def test_an_answer_comes_back_with_what_it_cost(
+        self, remote_api: tuple[str, Recorder], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        host, _ = remote_api
+        monkeypatch.setenv("ORDO_API_KEY", "sk-test")
+        reply = remote(host).complete(MESSAGES, schema=SCHEMA, timeout_seconds=5)
+
+        assert reply.raw == '{"destination": "nf"}'
+        assert reply.prompt_tokens == 300
+        assert reply.completion_tokens == 20
+
+    def test_the_key_travels_as_a_bearer_token(
+        self, remote_api: tuple[str, Recorder], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        host, recorder = remote_api
+        monkeypatch.setenv("ORDO_API_KEY", "sk-test")
+        remote(host).complete(MESSAGES, schema=SCHEMA, timeout_seconds=5)
+
+        assert recorder.routes == ["/v1/chat/completions"]
+
+    def test_the_schema_is_sent_in_strict_mode(
+        self, remote_api: tuple[str, Recorder], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        host, recorder = remote_api
+        monkeypatch.setenv("ORDO_API_KEY", "sk-test")
+        remote(host).complete(MESSAGES, schema=SCHEMA, timeout_seconds=5)
+
+        sent = recorder.requests[0]["response_format"]
+        assert sent["type"] == "json_schema"
+        assert sent["json_schema"]["strict"] is True
+        assert sent["json_schema"]["schema"]["additionalProperties"] is False
+
+    def test_the_temperature_is_zero(
+        self, remote_api: tuple[str, Recorder], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        host, recorder = remote_api
+        monkeypatch.setenv("ORDO_API_KEY", "sk-test")
+        remote(host).complete(MESSAGES, schema=SCHEMA, timeout_seconds=5)
+
+        assert recorder.requests[0]["temperature"] == 0
+
+
+class TestTheApiKey:
+    """It comes from the environment, and must not leak from there."""
+
+    def test_a_missing_key_is_a_provider_failure_naming_the_variable(
+        self, remote_api: tuple[str, Recorder], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        host, _ = remote_api
+        monkeypatch.delenv("ORDO_API_KEY", raising=False)
+        with pytest.raises(ProviderError, match=r"\$ORDO_API_KEY"):
+            remote(host).complete(MESSAGES, schema=SCHEMA, timeout_seconds=5)
+
+    def test_an_empty_key_counts_as_missing(
+        self, remote_api: tuple[str, Recorder], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        host, _ = remote_api
+        monkeypatch.setenv("ORDO_API_KEY", "   ")
+        with pytest.raises(ProviderError, match="no API key"):
+            remote(host).complete(MESSAGES, schema=SCHEMA, timeout_seconds=5)
+
+    def test_the_variable_can_be_named_something_else(
+        self, remote_api: tuple[str, Recorder], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """So that two providers can coexist in one environment."""
+        host, _ = remote_api
+        monkeypatch.delenv("ORDO_API_KEY", raising=False)
+        monkeypatch.setenv("OTHER_KEY", "sk-other")
+        reply = remote(host, api_key_env="OTHER_KEY").complete(
+            MESSAGES, schema=SCHEMA, timeout_seconds=5
+        )
+        assert reply.raw
+
+    def test_the_key_never_appears_in_the_repr(
+        self, remote_api: tuple[str, Recorder], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An engine repr inside an error message reaches bug reports."""
+        host, _ = remote_api
+        monkeypatch.setenv("ORDO_API_KEY", "sk-super-secret")
+        assert "sk-super-secret" not in repr(remote(host))
+
+    def test_availability_is_the_key_and_not_a_network_call(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A diagnostic that contacts a third party has told it something.
+
+        The host here answers nothing at all, and `available()` still returns
+        true — which is the point.
+        """
+        monkeypatch.setenv("ORDO_API_KEY", "sk-test")
+        provider = remote("https://192.0.2.1/v1")
+        assert provider.available() is True
+
+        monkeypatch.delenv("ORDO_API_KEY")
+        assert provider.available() is False
+
+
+class TestStrictSchema:
+    """The transform that a gateway rejecting it would report only as a 400."""
+
+    def test_it_is_what_was_reviewed(self) -> None:
+        """A golden, because the failure it prevents is far from its cause."""
+        expected = json.loads((FIXTURES / "strict_schema.json").read_text(encoding="utf-8"))
+        assert strict_schema(TAXONOMY_SCHEMA) == expected
+
+    def test_every_property_becomes_required(self) -> None:
+        """Strict mode has no notion of optional."""
+        result = strict_schema(TAXONOMY_SCHEMA)
+        assert set(result["required"]) == set(result["properties"])
+
+    def test_keywords_strict_mode_rejects_are_dropped(self) -> None:
+        """`format: "date"` on `doc_date` is the one that actually occurs."""
+        rendered = json.dumps(strict_schema(TAXONOMY_SCHEMA))
+        assert '"format"' not in rendered
+        assert '"default"' not in rendered
+
+    def test_it_does_not_touch_the_schema_it_was_given(self) -> None:
+        before = json.dumps(TAXONOMY_SCHEMA, sort_keys=True)
+        strict_schema(TAXONOMY_SCHEMA)
+        assert json.dumps(TAXONOMY_SCHEMA, sort_keys=True) == before

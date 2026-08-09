@@ -7,11 +7,16 @@ Ollama chat API is one JSON POST; reaching it through `urllib` costs about a
 hundred lines and no transitive closure at all, where the usual client pulls in
 an HTTP stack, a tokenizer and a vendor SDK to make the same request.
 
-The `Provider` protocol is deliberately wider than the one implementation.  A
-remote provider belongs to a later phase — the engine must refuse to send an
-excerpt off the machine until consent and redaction exist — but the shape it
-will need is settled now so that adding one is writing a class rather than
-rearranging this module.
+There are two providers now, and they share their transport and nothing else.
+`OllamaProvider` and `RemoteProvider` differ in route, authentication, the
+field that carries the schema, the shape of the reply and the names of the
+token counts — that is, in everything except one JSON POST — so the POST is a
+free function and each class builds its own request.
+
+They are not related by inheritance, and that is a security decision rather
+than a stylistic one.  `is_local` is what the consent gate reads, and a
+subclass that inherits the wrong one is a silent egress.  Keeping it a constant
+on each class makes that mistake impossible to make.
 
 Two behaviours are worth reading before the code.
 
@@ -31,14 +36,16 @@ with nowhere to go.
 from __future__ import annotations
 
 import json
+import os
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
 from ordo.errors import ClassificationError
+from ordo.privacy.consent import ConsentRecord
 
 __all__ = [
     "CircuitBreaker",
@@ -46,6 +53,8 @@ __all__ = [
     "Provider",
     "ProviderError",
     "ProviderReply",
+    "RemoteProvider",
+    "strict_schema",
 ]
 
 #: Long enough for a cold model load, which is the first call after a boot and
@@ -76,6 +85,14 @@ _SERVER_ERROR = 500
 #: A model asked to fill a small JSON object needs very few tokens, and a cap
 #: is what stops a confused model from generating until the timeout.
 DEFAULT_MAX_TOKENS = 512
+
+#: The environment variable a remote provider reads its key from, unless the
+#: configuration names another.  The key is never in the configuration itself.
+DEFAULT_API_KEY_ENV = "ORDO_API_KEY"
+
+#: Schema keywords OpenAI's strict mode rejects but pydantic emits anyway.
+#: `format: "date"` on `doc_date` is the one that actually occurs.
+_STRICT_DROPS = frozenset({"format", "default"})
 
 
 class ProviderError(ClassificationError):
@@ -214,7 +231,13 @@ class OllamaProvider:
         minutes to be told "no" helps nobody.
         """
         try:
-            body = self._request("/api/tags", payload=None, timeout_seconds=2.0)
+            body = _request_json(
+                name=self.name,
+                host=self.host,
+                route="/api/tags",
+                payload=None,
+                timeout_seconds=2.0,
+            )
         except ProviderError:
             return False
         names = {entry.get("name", "") for entry in body.get("models", [])}
@@ -258,7 +281,13 @@ class OllamaProvider:
 
         started = time.monotonic()
         try:
-            body = self._attempt("/api/chat", payload, timeout_seconds)
+            body = _attempt_json(
+                name=self.name,
+                host=self.host,
+                route="/api/chat",
+                payload=payload,
+                timeout_seconds=timeout_seconds,
+            )
         except ProviderError:
             self.breaker.record_failure()
             raise
@@ -277,75 +306,258 @@ class OllamaProvider:
             completion_tokens=int(body.get("eval_count", 0) or 0),
         )
 
-    def _attempt(
-        self,
-        route: str,
-        payload: dict[str, Any],
-        timeout_seconds: float,
-    ) -> dict[str, Any]:
-        """Send the request, retrying only what a retry could fix.
 
-        A refused connection means nothing is listening, and nothing will be
-        listening 400ms later; retrying it just multiplies the wait.  A read
-        timeout or a 5xx is different — a busy daemon loading a model does
-        recover — so those get one more try.
+@dataclass(slots=True)
+class RemoteProvider:
+    """A model somewhere else, reached over an OpenAI-compatible API.
+
+    **It cannot be constructed without a consent record.**  `consent` has no
+    default, so there is no way to reach this code path having forgotten to ask
+    — the same technique the closed destination enum uses, where an invented
+    folder is a validation error rather than a misplaced file.  Whether the
+    record still *matches* the current configuration is checked where the layer
+    is wired; that this object exists at all means somebody once agreed.
+
+    It holds the *name* of the environment variable, never the key.  A field
+    containing the secret would appear in `repr()`, and an engine repr inside an
+    error message is a realistic way for a credential to reach a bug report.
+    One `os.environ` lookup per call removes the possibility rather than
+    managing it.
+    """
+
+    model: str
+    host: str
+    consent: ConsentRecord
+    api_key_env: str = DEFAULT_API_KEY_ENV
+    breaker: CircuitBreaker = field(default_factory=CircuitBreaker)
+
+    @property
+    def name(self) -> str:
+        return "remote"
+
+    @property
+    def is_local(self) -> bool:
+        """Always false, even on a loopback host.
+
+        This drives a security gate, so it is a property of the class rather
+        than of the configuration.  Somebody serving an OpenAI-compatible API
+        from localhost gets consent and forced redaction they did not strictly
+        need; the alternative is a code path where the gate depends on parsing
+        a URL correctly.
         """
-        last: _TransientProviderError | None = None
-        for attempt in range(_TRANSIENT_ATTEMPTS):
-            try:
-                return self._request(route, payload, timeout_seconds)
-            except _TransientProviderError as exc:
-                last = exc
-                if attempt + 1 < _TRANSIENT_ATTEMPTS:
-                    time.sleep(_BACKOFF_SECONDS)
-        assert last is not None
-        raise last
+        return False
 
-    def _request(
+    def available(self) -> bool:
+        """Whether a key is present.  Deliberately not a network call.
+
+        The caller is `ordo doctor`, and a diagnostic that contacts a third
+        party to tell you it is working has told the third party something.
+        Reachability is left to the first real classification, which fails to
+        triage with the reason recorded like any other provider failure.
+        """
+        return bool(os.environ.get(self.api_key_env, "").strip())
+
+    def complete(
         self,
-        route: str,
-        payload: dict[str, Any] | None,
-        timeout_seconds: float,
-    ) -> dict[str, Any]:
-        """One HTTP round trip, with every failure turned into `ProviderError`."""
-        url = f"{self.host.rstrip('/')}{route}"
-        data = None if payload is None else json.dumps(payload).encode()
-        request = urllib.request.Request(  # noqa: S310 — the scheme is checked below
-            url,
-            data=data,
-            headers={"Content-Type": "application/json"},
-            method="GET" if payload is None else "POST",
+        messages: Sequence[dict[str, str]],
+        *,
+        schema: dict[str, Any],
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    ) -> ProviderReply:
+        """Ask for one answer shaped like `schema`, in strict JSON-schema mode."""
+        key = os.environ.get(self.api_key_env, "").strip()
+        if not key:
+            msg = (
+                f"no API key: ${self.api_key_env} is unset or empty. "
+                "ordo reads the key from the environment and never from the config file."
+            )
+            raise ProviderError(msg)
+
+        if self.breaker.is_open():
+            msg = (
+                f"{self.name} is not responding; not trying again for "
+                f"{self.breaker.seconds_remaining:.0f}s"
+            )
+            raise ProviderError(msg)
+
+        payload = {
+            "model": self.model,
+            "messages": list(messages),
+            # Same reasoning as the local provider: this is a classification,
+            # not a composition, and the cache would make variation look like a
+            # bug rather than like creativity.
+            "temperature": 0,
+            "max_tokens": DEFAULT_MAX_TOKENS,
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "ordo_classification",
+                    "strict": True,
+                    "schema": strict_schema(schema),
+                },
+            },
+        }
+
+        started = time.monotonic()
+        try:
+            body = _attempt_json(
+                name=self.name,
+                host=self.host,
+                route="/chat/completions",
+                payload=payload,
+                timeout_seconds=timeout_seconds,
+                headers={"Authorization": f"Bearer {key}"},
+            )
+        except ProviderError:
+            self.breaker.record_failure()
+            raise
+        self.breaker.record_success()
+
+        return ProviderReply(
+            raw=_content_of(body, self.model),
+            model=self.model,
+            duration_ms=int((time.monotonic() - started) * 1000),
+            prompt_tokens=int(body.get("usage", {}).get("prompt_tokens", 0) or 0),
+            completion_tokens=int(body.get("usage", {}).get("completion_tokens", 0) or 0),
         )
-        if request.type not in ("http", "https"):
-            msg = f"{self.host} is not an http(s) address"
-            raise ProviderError(msg)
 
+
+def strict_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """A JSON schema in the subset OpenAI's strict mode accepts.
+
+    Three narrow changes, each because strict mode rejects what pydantic
+    happily emits.  Every property becomes required, since strict has no notion
+    of optional — harmless here because `doc_date` is already `[date, null]`,
+    so "required" still permits "absent" in the only place it matters.
+    `format` and `default` are dropped recursively, being outside the accepted
+    keyword set.  And `additionalProperties: false` is asserted at every object,
+    which `extra="forbid"` already implies but strict requires to be written.
+
+    Pinned by a golden fixture, because a gateway that dislikes the result
+    answers 400 and the file goes to triage with a message about HTTP — which
+    is a long way from the schema that caused it.
+    """
+    transformed: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key in _STRICT_DROPS:
+            continue
+        if isinstance(value, dict):
+            transformed[key] = strict_schema(value)
+        elif isinstance(value, list):
+            transformed[key] = [
+                strict_schema(item) if isinstance(item, dict) else item for item in value
+            ]
+        else:
+            transformed[key] = value
+
+    if transformed.get("type") == "object" and "properties" in transformed:
+        transformed["required"] = list(transformed["properties"])
+        transformed["additionalProperties"] = False
+    return transformed
+
+
+def _content_of(body: dict[str, Any], model: str) -> str:
+    """The one message an OpenAI-compatible reply carries, or a failure."""
+    choices = body.get("choices")
+    if not isinstance(choices, list) or not choices:
+        msg = f"{model} returned no choices"
+        raise ProviderError(msg)
+    content = choices[0].get("message", {}).get("content")
+    if not isinstance(content, str) or not content.strip():
+        msg = f"{model} returned an empty answer"
+        raise ProviderError(msg)
+    return content
+
+
+def _attempt_json(
+    *,
+    name: str,
+    host: str,
+    route: str,
+    payload: dict[str, Any] | None,
+    timeout_seconds: float,
+    headers: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Send the request, retrying only what a retry could fix.
+
+    A refused connection means nothing is listening, and nothing will be
+    listening 400ms later; retrying it just multiplies the wait.  A read
+    timeout or a 5xx is different — a busy daemon loading a model does
+    recover — so those get one more try.
+    """
+    last: _TransientProviderError | None = None
+    for attempt in range(_TRANSIENT_ATTEMPTS):
         try:
-            with urllib.request.urlopen(request, timeout=timeout_seconds) as response:  # noqa: S310
-                body = response.read()
-        except urllib.error.HTTPError as exc:
-            msg = f"{self.name} answered {exc.code} for {route}"
-            # A 5xx is a daemon that is up but busy — often loading a model —
-            # which is exactly the case a second attempt fixes.
-            if exc.code >= _SERVER_ERROR:
-                raise _TransientProviderError(msg) from exc
-            raise ProviderError(msg) from exc
-        except TimeoutError as exc:
-            msg = f"{self.name} did not answer within {timeout_seconds:.0f}s"
+            return _request_json(
+                name=name,
+                host=host,
+                route=route,
+                payload=payload,
+                timeout_seconds=timeout_seconds,
+                headers=headers,
+            )
+        except _TransientProviderError as exc:
+            last = exc
+            if attempt + 1 < _TRANSIENT_ATTEMPTS:
+                time.sleep(_BACKOFF_SECONDS)
+    assert last is not None
+    raise last
+
+
+def _request_json(
+    *,
+    name: str,
+    host: str,
+    route: str,
+    payload: dict[str, Any] | None,
+    timeout_seconds: float,
+    headers: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """One HTTP round trip, with every failure turned into `ProviderError`.
+
+    Shared by both providers because it is the only thing they have in common.
+    Note what is *not* in the error messages: the headers, which is where the
+    API key is.
+    """
+    url = f"{host.rstrip('/')}{route}"
+    data = None if payload is None else json.dumps(payload).encode()
+    sent = {"Content-Type": "application/json", **(headers or {})}
+    request = urllib.request.Request(  # noqa: S310 — the scheme is checked below
+        url,
+        data=data,
+        headers=sent,
+        method="GET" if payload is None else "POST",
+    )
+    if request.type not in ("http", "https"):
+        msg = f"{host} is not an http(s) address"
+        raise ProviderError(msg)
+
+    try:
+        with urllib.request.urlopen(request, timeout=timeout_seconds) as response:  # noqa: S310
+            body = response.read()
+    except urllib.error.HTTPError as exc:
+        msg = f"{name} answered {exc.code} for {route}"
+        # A 5xx is a service that is up but busy — often loading a model —
+        # which is exactly the case a second attempt fixes.
+        if exc.code >= _SERVER_ERROR:
             raise _TransientProviderError(msg) from exc
-        except urllib.error.URLError as exc:
-            msg = f"{self.name} at {self.host} could not be reached: {exc.reason}"
-            raise ProviderError(msg) from exc
-        except OSError as exc:  # pragma: no cover — socket errors below URLError
-            msg = f"{self.name} at {self.host} could not be reached: {exc}"
-            raise ProviderError(msg) from exc
+        raise ProviderError(msg) from exc
+    except TimeoutError as exc:
+        msg = f"{name} did not answer within {timeout_seconds:.0f}s"
+        raise _TransientProviderError(msg) from exc
+    except urllib.error.URLError as exc:
+        msg = f"{name} at {host} could not be reached: {exc.reason}"
+        raise ProviderError(msg) from exc
+    except OSError as exc:  # pragma: no cover — socket errors below URLError
+        msg = f"{name} at {host} could not be reached: {exc}"
+        raise ProviderError(msg) from exc
 
-        try:
-            parsed = json.loads(body)
-        except ValueError as exc:
-            msg = f"{self.name} answered with something that is not JSON"
-            raise ProviderError(msg) from exc
-        if not isinstance(parsed, dict):
-            msg = f"{self.name} answered with {type(parsed).__name__} rather than an object"
-            raise ProviderError(msg)
-        return parsed
+    try:
+        parsed = json.loads(body)
+    except ValueError as exc:
+        msg = f"{name} answered with something that is not JSON"
+        raise ProviderError(msg) from exc
+    if not isinstance(parsed, dict):
+        msg = f"{name} answered with {type(parsed).__name__} rather than an object"
+        raise ProviderError(msg)
+    return parsed

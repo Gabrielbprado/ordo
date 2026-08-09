@@ -1,0 +1,52 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "confidence": {
+      "maximum": 1,
+      "minimum": 0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "destination": {
+      "enum": [
+        "nf",
+        "contratos",
+        "_triagem"
+      ],
+      "title": "Destination",
+      "type": "string"
+    },
+    "doc_date": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Doc Date"
+    },
+    "reasoning": {
+      "maxLength": 300,
+      "title": "Reasoning",
+      "type": "string"
+    },
+    "title_slug": {
+      "maxLength": 60,
+      "minLength": 3,
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "title": "Title Slug",
+      "type": "string"
+    }
+  },
+  "required": [
+    "destination",
+    "title_slug",
+    "doc_date",
+    "confidence",
+    "reasoning"
+  ],
+  "title": "TaxonomyClassification",
+  "type": "object"
+}
