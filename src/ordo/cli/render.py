@@ -28,6 +28,7 @@ __all__ = [
     "extraction_panel",
     "operations_table",
     "shorten",
+    "source_label",
     "warn",
 ]
 
@@ -69,8 +70,18 @@ def shorten(path: Path, *, home: Path | None = None) -> str:
         return str(path)
 
 
+def source_label(source: str) -> str:
+    """The user-facing name of a cascade layer.
+
+    One table, so `run`, `explain` and `stats` cannot drift into calling the
+    same layer by different names.  An unknown source prints as itself rather
+    than as a blank: a journal written by a future version should still read.
+    """
+    return _SOURCE_LABELS.get(source, source)
+
+
 def decision_label(decision: Decision) -> str:
-    return _SOURCE_LABELS.get(decision.decided_by, decision.decided_by)
+    return source_label(decision.decided_by)
 
 
 def decision_panel(source: Path, decision: Decision, destination: Path | None) -> Table:

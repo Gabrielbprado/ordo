@@ -11,6 +11,7 @@ import typer
 from ordo import __version__
 from ordo.cli.commands.inspect import extract_command
 from ordo.cli.commands.organize import run_command, scan_command
+from ordo.cli.commands.report import stats_command
 from ordo.cli.commands.review import explain_command, history_command, undo_command
 from ordo.cli.commands.setup import doctor_command, init_command
 from ordo.cli.context import AppContext, resolve_state_dir
@@ -169,6 +170,12 @@ def extract(
 ) -> None:
     """Show exactly what ordo would read out of a file, and nothing more."""
     extract_command(ctx.obj, path, as_json=as_json, raw=raw, max_chars=max_chars)
+
+
+@app.command("stats")
+def stats(ctx: typer.Context) -> None:
+    """Show which layer of the cascade has been doing the work."""
+    stats_command(ctx.obj)
 
 
 @app.command("version")

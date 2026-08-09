@@ -12,6 +12,7 @@ from rich.prompt import Confirm, Prompt
 from rich.table import Table
 from rich.text import Text
 
+from ordo.classify.providers import OllamaProvider
 from ordo.cli.context import AppContext
 from ordo.cli.render import console, error, shorten
 from ordo.cli.template import render_config
@@ -221,6 +222,7 @@ def _run_checks(context: AppContext) -> list[Check]:
     checks.extend(_check_destinations(config.allowed_roots))
     checks.append(_check_procfs())
     checks.extend(_check_extraction(config))
+    checks.extend(_check_classification(config))
     checks.append(_check_trash())
     checks.extend(_check_journal(context))
     return checks
@@ -305,6 +307,54 @@ def _check_extraction(config: Config) -> list[Check]:
             )
         )
     return checks
+
+
+def _check_classification(config: Config) -> list[Check]:
+    """Report whether a model is configured, and whether it can be reached.
+
+    Never fatal.  With classification off, ordo works exactly as it did before
+    it existed; with it on and the daemon down, every file goes to triage with
+    a reason recorded.  Neither is a broken installation, and `doctor` should
+    not say a thing is wrong when the answer is "then rules do the work".
+    """
+    section = config.classify
+    if not section.enabled:
+        return [
+            Check(
+                "classification",
+                ok=True,
+                detail=(
+                    "off; files are routed by rule, then triage. "
+                    "Set enabled = true under [classify] to have a local model read them."
+                ),
+                fatal=False,
+            )
+        ]
+
+    provider = OllamaProvider(model=section.model, host=section.host)
+    reachable = provider.available()
+    return [
+        Check(
+            "classification",
+            ok=True,
+            detail=f"{section.provider} — {section.model} at {section.host}",
+            fatal=False,
+        ),
+        Check(
+            "model",
+            ok=reachable,
+            detail=(
+                "reachable, and the model is pulled"
+                if reachable
+                else (
+                    f"{section.host} did not answer, or does not have {section.model}. "
+                    f"Start Ollama and run: ollama pull {section.model}. "
+                    "Until then every file goes to triage."
+                )
+            ),
+            fatal=False,
+        ),
+    ]
 
 
 def _check_plugins(config: Config, registry: Registry) -> list[Check]:

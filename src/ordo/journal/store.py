@@ -394,6 +394,40 @@ class Journal:
             ).fetchall()
         return {row["state"]: row["total"] for row in rows}
 
+    def count_by_source(self) -> dict[str, int]:
+        """How many decisions each layer of the cascade produced.
+
+        The number `ordo stats` exists for: if the expensive layer is doing all
+        the work, the rules need writing, and if it is doing none, the model is
+        not earning its second per file.
+        """
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT decided_by, COUNT(*) AS total FROM operations GROUP BY decided_by"
+            ).fetchall()
+        return {row["decided_by"]: row["total"] for row in rows}
+
+    def count_by_category(self) -> dict[str, int]:
+        """Where files went, most-used destination first."""
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT category, COUNT(*) AS total FROM operations "
+                "GROUP BY category ORDER BY total DESC"
+            ).fetchall()
+        return {row["category"]: row["total"] for row in rows}
+
+    def confidence_summary(self) -> tuple[int, float | None]:
+        """Return `(decisions carrying a confidence, their mean)`.
+
+        Rules record 1.0 and fallbacks 0.0, so this is only meaningful read
+        beside `count_by_source` — which is how `ordo stats` prints it.
+        """
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT COUNT(confidence) AS n, AVG(confidence) AS mean FROM operations"
+            ).fetchone()
+        return int(row["n"]), None if row["mean"] is None else float(row["mean"])
+
     # -- maintenance -----------------------------------------------------
 
     def purge_older_than(self, days: int, *, now: datetime | None = None) -> int:
