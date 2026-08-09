@@ -16,9 +16,12 @@ disk is made by deterministic, auditable, reversible code.
 
 ## Status
 
-Early development. **Phase 1 is done**: the deterministic core, with no AI in
-it at all. ordo already organizes files by rules you write, records every
-decision, and reverses any of them. Content classification arrives in phase 3.
+Early development. **Phases 1 and 2 are done**: the deterministic core, with
+no AI in it at all, plus content extraction. ordo already organizes files by
+rules you write, records every decision, and reverses any of them — and it can
+now read a bounded, sanitized excerpt out of a PDF, a document, an archive or a
+photo's metadata. `ordo extract` shows you exactly that excerpt. Nothing is
+sent anywhere; classification arrives in phase 3.
 
 ## Design guarantees
 
@@ -33,6 +36,9 @@ decision, and reverses any of them. Content classification arrives in phase 3.
   file's hash before reverting.
 - **Shadow mode by default.** On first run ordo only records what it *would*
   do. It has to earn autonomy.
+- **Only text ever leaves a file.** Extraction is capped at 4000 characters,
+  external parsers run with memory, CPU and wall-clock limits in their own
+  session, and a binary is never forwarded to anything.
 - **Local-first.** Nothing leaves your machine unless you explicitly configure
   a remote provider and consent to it.
 
@@ -43,6 +49,7 @@ uv tool install ordo
 ordo init                 # wizard: detects your folders, writes a commented config
 ordo doctor               # checks dependencies, permissions and configuration
 ordo scan ~/Downloads     # shows the whole plan; moves nothing without --apply
+ordo extract ~/Downloads/nota.pdf   # exactly what a classifier would ever see
 ```
 
 Then, once you trust it:

@@ -31,4 +31,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   approval) and `auto`, with `shadow` as the default.
 - **CLI**: `init`, `doctor`, `run`, `scan`, `history`, `explain`, `undo`,
   `version`. Refuses to run as root.
+- **Content extraction.** A bounded, sandboxed reader that turns a file into at
+  most 4000 characters of clean text. Content sniffing decides what a file
+  actually is and reports when its extension disagrees; built-in extractors
+  cover plain text, PDF, Word and OpenDocument, archives (names only) and image
+  metadata; and the runner enforces the input size, wall clock, memory and
+  character ceilings itself rather than trusting each extractor to.
+- **External tools run confined.** No shell, a fixed tool path that ignores the
+  user's own, a stripped environment, `RLIMIT_AS`/`RLIMIT_CPU`/`RLIMIT_NPROC`,
+  their own session so a timeout kills the whole process group, and the input
+  handed over as an already-open descriptor rather than a name — so what the
+  tool parses is provably what ordo opened and checked.
+- **Office documents are read without an XML parser at all**, which makes XXE,
+  billion-laughs and entity-expansion attacks inapplicable rather than
+  mitigated. Archive members are listed, never decompressed.
+- **Image metadata without an image decoder.** EXIF is read by a bounded
+  hand-written parser, so none of the C image-decoding surface is added to a
+  process that is deliberately fed hostile files. GPS coordinates stay out of
+  the excerpt unless asked for, and are rounded when they are.
+- **Third-party extractors** are discovered through the `ordo.extractors` entry
+  point, listed by `ordo doctor`, and never loaded unless `allow_plugins` says
+  so — loading one runs its code outside every sandbox here.
+- **CLI**: `ordo extract`, which shows exactly the text ordo would ever hand a
+  classifier, and writes nothing. `ordo doctor` now reports the extractors,
+  `pdftotext` and any installed plugins.
 - `CONFIG.md`, and bilingual `README.md` / `README.pt-BR.md`.
+
+### Changed
+
+- `open_regular_file`, `fd_path`, `hash_fd` and `hash_bytes` are public in
+  `ordo.safety.fsops`: extraction opens the user's file with the same
+  guarantees moving it does, rather than a second copy of them.
+- `ordo doctor` no longer loses bracketed text in a check's detail. Rich reads
+  `[word]` as a style tag, so a message mentioning a configuration section
+  printed without it.

@@ -16,10 +16,13 @@ fato caem no disco é tomada por código determinístico, auditável e reversív
 
 ## Status
 
-Em desenvolvimento inicial. **A fase 1 está pronta**: o núcleo determinístico,
-sem nenhuma IA. O ordo já organiza arquivos pelas regras que você escrever,
-registra cada decisão e reverte qualquer uma delas. A classificação por conteúdo
-chega na fase 3.
+Em desenvolvimento inicial. **As fases 1 e 2 estão prontas**: o núcleo
+determinístico, sem nenhuma IA, mais a extração de conteúdo. O ordo já organiza
+arquivos pelas regras que você escrever, registra cada decisão e reverte
+qualquer uma delas — e agora consegue ler um trecho limitado e higienizado de um
+PDF, de um documento, de um arquivo comprimido ou dos metadados de uma foto. O
+`ordo extract` mostra exatamente esse trecho. Nada é enviado a lugar nenhum; a
+classificação chega na fase 3.
 
 ## Garantias de projeto
 
@@ -34,6 +37,9 @@ chega na fase 3.
   arquivo antes de reverter.
 - **Modo shadow por padrão.** Na primeira execução o ordo só registra o que
   *faria*. Ele precisa merecer autonomia.
+- **Só texto sai de um arquivo.** A extração tem teto de 4000 caracteres, os
+  parsers externos rodam com limites de memória, CPU e relógio numa sessão
+  própria, e um binário nunca é encaminhado a lugar nenhum.
 - **Local-first.** Nada sai da sua máquina a menos que você configure
   explicitamente um provedor remoto e consinta com isso.
 
@@ -44,6 +50,7 @@ uv tool install ordo
 ordo init                 # assistente: detecta suas pastas, gera uma config comentada
 ordo doctor               # verifica dependências, permissões e configuração
 ordo scan ~/Downloads     # mostra o plano inteiro; sem --apply, nada é movido
+ordo extract ~/Downloads/nota.pdf   # exatamente o que um classificador veria
 ```
 
 Depois, quando você confiar:

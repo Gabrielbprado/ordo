@@ -148,6 +148,65 @@ Each field is sanitized on its own before substitution, and the composed name is
 sanitized again. A classifier that answers `../../etc/passwd` produces an
 ordinary filename, not a path.
 
+## `[extract]`
+
+What ordo may read out of a file in order to classify it, and the ceilings it
+reads under.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `enabled` | bool | `true` | Whether any content is read at all. With `false`, files are routed by name and size only. |
+| `max_input_size_mb` | int | `64` | Files larger than this are never opened for extraction. |
+| `timeout_seconds` | float | `10` | Wall-clock budget for reading one file, shared across every attempt. |
+| `max_chars` | int | `4000` | The excerpt ceiling. |
+| `max_output_size_mb` | int | `8` | How much an external tool may write before it is stopped. |
+| `max_memory_mb` | int | `512` | Address space an external tool may map. |
+| `max_cpu_seconds` | int | `10` | CPU time an external tool may burn. |
+| `max_archive_entries` | int | `200` | How many members of an archive are listed, and how many parts a document may declare. |
+| `max_member_size_mb` | int | `4` | How much of one archive member is read. |
+| `pdf_max_pages` | int | `2` | How many pages of a PDF are read. |
+| `image_include_gps` | bool | `false` | Whether GPS coordinates from a photo appear in the excerpt. |
+| `allow_plugins` | bool | `false` | Whether third-party extractors are loaded. |
+| `disabled_extractors` | list of str | `[]` | Extractors to leave out by name. |
+
+These are not performance knobs. Each one bounds what a malformed or hostile
+file is able to cost.
+
+**`max_chars` is the one that matters.** ordo never sends a file anywhere, only
+up to this many characters of text pulled out of one. Raising it raises how
+much of your document a classifier would be able to see. Run `ordo extract` on
+a file to read the exact excerpt it would produce.
+
+**GPS is left out by default.** Coordinates are the most identifying thing a
+photograph carries, and the excerpt is exactly what would go to a remote
+provider if you ever configure one. With `image_include_gps = true` they are
+still rounded to about a kilometre.
+
+**PDFs need `pdftotext`**, from `poppler-utils` on Debian and Ubuntu or
+`poppler` on Fedora and Arch. It is an ordinary system package, not a Python
+dependency, and without it PDFs are simply routed by name — nothing breaks.
+`ordo doctor` says whether it is present.
+
+### Extending ordo
+
+An extractor from another package is discovered through the `ordo.extractors`
+entry point:
+
+```toml
+[project.entry-points."ordo.extractors"]
+ocr = "ordo_ocr:OcrExtractor"
+```
+
+The object it names must satisfy `ordo.extract.base.Extractor` — or be a class
+or factory that produces one. `ordo doctor` lists what is installed.
+
+**Loading one is off by default, and that is deliberate.** Importing a plugin
+runs its code inside the ordo process, with your permissions, outside every
+sandbox ordo builds for the parsers it runs itself. ordo's whole posture is
+that it must earn authority — shadow mode is the default for the same reason —
+and running third-party code is a larger grant than moving one file. Set
+`allow_plugins = true` once you have decided you trust what is installed.
+
 ## `[safety]`
 
 | Key | Type | Default | Meaning |
