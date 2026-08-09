@@ -89,6 +89,13 @@ ignore = [
 # fsops works at the syscall level on purpose: pathlib cannot express O_NOFOLLOW,
 # dir_fd-relative operations, or linking through /proc/self/fd.
 "src/ordo/safety/fsops.py" = ["PTH"]
+# The sandbox exists to run external parsers on hostile input, so subprocess is
+# the subject rather than an incidental use. argv is always a list, `shell` is
+# never used, the executable is resolved to an absolute path inside a fixed
+# PATH that ignores the user's own, and the child gets rlimits, a stripped
+# environment and its own session. S404/S603 have nothing left to warn about,
+# and PLW1509 is answered at length in the module docstring.
+"src/ordo/extract/sandbox.py" = ["S404", "S603", "PLW1509"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "parents"
