@@ -1,0 +1,66 @@
+"""Exception hierarchy for ordo.
+
+The split that matters is between `SafetyError` and everything else.  A
+`SafetyError` means an invariant that protects the user's filesystem was about
+to be violated: it is never retried, never downgraded to a warning, and never
+swallowed by a fallback path.  Every other error is a degradation the pipeline
+is allowed to recover from, usually by routing the file to triage.
+"""
+
+from __future__ import annotations
+
+
+class OrdoError(Exception):
+    """Base class for every error raised by ordo."""
+
+
+class SafetyError(OrdoError):
+    """A filesystem safety invariant was violated.
+
+    Raised before any write happens.  Callers must abort the operation; they
+    must not fall back to a "best effort" destination.
+    """
+
+
+class UnsafeNameError(SafetyError):
+    """A path component could not be turned into a safe filename."""
+
+
+class PathEscapeError(SafetyError):
+    """A resolved path landed outside the configured allow-list."""
+
+
+class ForbiddenZoneError(SafetyError):
+    """A resolved path landed inside a hard-coded forbidden zone."""
+
+
+class SymlinkError(SafetyError):
+    """A symlink was found where a real file or directory was required."""
+
+
+class PrivilegeError(SafetyError):
+    """ordo was started with privileges it must never hold."""
+
+
+class ConfigError(OrdoError):
+    """The configuration file is missing, malformed or semantically invalid."""
+
+
+class JournalError(OrdoError):
+    """The operation journal could not be read or written."""
+
+
+class FileSystemError(OrdoError):
+    """A filesystem operation failed for an ordinary reason (EIO, ENOSPC...)."""
+
+
+class TrashError(OrdoError):
+    """A file could not be moved to the XDG trash."""
+
+
+class ExtractionError(OrdoError):
+    """An extractor failed, timed out, or exceeded its resource limits."""
+
+
+class ClassificationError(OrdoError):
+    """The classifier could not produce a valid decision."""

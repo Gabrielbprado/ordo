@@ -1,0 +1,119 @@
+[project]
+name = "ordo"
+version = "0.1.0.dev0"
+description = "Safe, auditable, reversible automatic organization of downloaded files on Linux"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "ordo contributors" }]
+keywords = ["file-organization", "linux", "daemon", "privacy", "llm"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: No Input/Output (Daemon)",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Desktop Environment :: File Managers",
+    "Topic :: Utilities",
+    "Typing :: Typed",
+]
+dependencies = [
+    "pydantic>=2.7",
+    "typer>=0.12",
+    "rich>=13.7",
+    "tomlkit>=0.13",
+    "platformdirs>=4.2",
+]
+
+[project.optional-dependencies]
+# blake3 is a compiled extension; ordo falls back to hashlib.sha256 without it.
+fast-hash = ["blake3>=1.0"]
+
+[project.urls]
+Homepage = "https://github.com/ordo-org/ordo"
+Source = "https://github.com/ordo-org/ordo"
+Issues = "https://github.com/ordo-org/ordo/issues"
+
+[project.scripts]
+ordo = "ordo.cli.main:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.2",
+    "pytest-cov>=5.0",
+    "hypothesis>=6.100",
+    "ruff>=0.6",
+    "mypy>=1.10",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ordo"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",    # pycodestyle
+    "F",         # pyflakes
+    "I",         # isort
+    "N",         # pep8-naming
+    "UP",        # pyupgrade
+    "B",         # bugbear
+    "A",         # builtins shadowing
+    "C4",        # comprehensions
+    "PTH",       # prefer pathlib
+    "RET",       # return simplification
+    "SIM",       # simplify
+    "TID",       # tidy imports
+    "ARG",       # unused arguments
+    "PL",        # pylint subset
+    "RUF",       # ruff-specific
+    "S",         # bandit-style security checks
+]
+ignore = [
+    "PLR0913",  # argument count: safety functions legitimately take many explicit options
+    "S101",     # assert: used deliberately as internal invariants
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests deliberately exercise unsafe paths, subprocesses and hardcoded fixtures.
+"tests/**" = ["S", "PLR2004", "ARG"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "parents"
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src", "tests"]
+warn_unreachable = true
+enable_error_code = ["redundant-expr", "possibly-undefined", "truthy-bool"]
+
+[[tool.mypy.overrides]]
+module = ["blake3.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers --strict-config"
+markers = [
+    "live_llm: hits a real LLM provider; deselected by default",
+    "slow: takes more than a second",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["ordo"]
+
+[tool.coverage.report]
+exclude_also = ["if TYPE_CHECKING:", "raise NotImplementedError", "@overload"]
