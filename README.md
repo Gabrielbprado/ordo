@@ -16,13 +16,13 @@ disk is made by deterministic, auditable, reversible code.
 
 ## Status
 
-Early development. **Phases 1 to 3 are done.** ordo organizes files by rules
+Early development. **Phases 1 to 4 are done.** ordo organizes files by rules
 you write, records every decision, and reverses any of them; it reads a
 bounded, sanitized excerpt out of a PDF, a document, an archive or a photo's
-metadata; and it can ask a local model where a file belongs when no rule
-matched. Everything runs on your machine. Redaction of personal data and
-consent for remote providers arrive in phase 4, which is why there is no remote
-provider yet.
+metadata; it can ask a model where a file belongs when no rule matched; and it
+strips personal data out of anything that leaves the machine, which it will not
+do at all without your recorded consent. A daemon, `ordo review` and the
+assisted mode arrive in phase 5.
 
 ## Design guarantees
 
@@ -44,8 +44,15 @@ provider yet.
   declared, or triage. It cannot name a path, cannot compose a filename, and
   cannot cause a write — a folder that does not exist is a validation error,
   not a misplaced file.
-- **Local-first.** Nothing leaves your machine unless you explicitly configure
-  a remote provider and consent to it.
+- **Personal data is stripped before anything leaves.** CPF, CNPJ, cards,
+  phones, e-mail, PIX keys and API tokens become typed placeholders — and only
+  when a checksum agrees, so an invoice number stays an invoice number. It
+  cannot be switched off for a remote provider.
+- **Local-first, and a remote provider has to ask.** Nothing leaves your
+  machine unless you configure one and type your agreement into a panel that
+  names the host, the model and every field. Withdraw it with one command.
+- **You can take it all, or erase it all.** `ordo export` writes everything on
+  record; `ordo purge` erases it, and says what it deliberately did not touch.
 
 ## Quickstart
 
@@ -67,14 +74,23 @@ ordo undo --last          # verifies the hash before reversing anything
 ordo stats                # which layer is doing the work
 ```
 
+And if you decide to use a model that is not on your machine:
+
+```bash
+ordo extract --redact ~/Documents/sensitive.pdf   # what would leave, exactly
+ordo consent                                      # the panel, and a typed agreement
+ordo purge                                        # what is on record, and how to erase it
+```
+
 ## Documentation
 
 | Document | Contents |
 |---|---|
 | [`CONFIG.md`](CONFIG.md) | Every configuration key |
+| [`PRIVACY.md`](PRIVACY.md) · [`PRIVACIDADE.md`](PRIVACIDADE.md) | What is stored, what is sent, and how to erase it |
 
-`ARCHITECTURE.md`, `PRIVACY.md`/`PRIVACIDADE.md`, `SECURITY.md` and
-`CONTRIBUTING.md` land in later phases, alongside the features they describe.
+`ARCHITECTURE.md`, `SECURITY.md` and `CONTRIBUTING.md` land in later phases,
+alongside the features they describe.
 
 ## Language
 

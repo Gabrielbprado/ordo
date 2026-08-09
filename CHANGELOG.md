@@ -80,6 +80,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   work. `ordo doctor` reports whether a model is configured and reachable.
 - `CONFIG.md`, and bilingual `README.md` / `README.pt-BR.md`.
 
+- **Personal data is removed before anything leaves the machine.** CPF and CNPJ
+  by mod 11, cards by Luhn, IBAN by mod 97, Brazilian phones against the area
+  codes that actually exist, plus e-mail, CEP, PIX keys and API tokens. A
+  pattern only proposes a span and a checksum accepts it, so an eleven-digit
+  invoice number stays an invoice number — the false positive that would
+  otherwise take the meaning out of a receipt.
+- **Overlapping detections merge rather than compete.** Dropping a losing span
+  could leave the tail of an overlapping one in clear; merging cannot. A
+  property test states it as coverage: every character any detector claimed is
+  covered by the result.
+- **Redaction happens where the excerpt becomes a prompt**, and covers all three
+  channels — the excerpt, the filename and the document metadata. It is
+  mandatory for a provider that is not on this machine, and structurally so: an
+  `Engine` with a non-local provider and no redactor cannot be constructed.
+- **What redaction does not do is names**, and that is stated in the code, in
+  `PRIVACY.md` and in the consent panel rather than left to be discovered.
+  Catching them needs a lexicon, and a lexicon with a gap fails silently.
+- **A remote provider, gated on recorded consent.** OpenAI-compatible, over the
+  standard library, with the API key read from the environment and never from
+  the config file. `RemoteProvider` has a `consent` field with no default, so
+  the path cannot be reached having forgotten to ask.
+- **`ordo consent`** shows a panel naming the host, the model, every field sent
+  and the character cap, then requires the word `agree` to be typed. There is no
+  `--yes`: consent a script can grant is not consent. The record is a `0600`
+  file you can read with `cat` and revoke with `rm`.
+- **The record stops counting when it stops being accurate.** A changed
+  provider, host, model, field list or policy version invalidates it, and ordo
+  names which. Raising the excerpt ceiling invalidates it too; lowering it does
+  not, because that is less than was agreed.
+- **`ordo purge`**, which erases operations and remembered classifications in
+  one transaction, refuses while an operation is in flight, and always prints
+  what it deliberately left alone — starting with the `.trashinfo` files, whose
+  removal would break your file manager's restore.
+- **`ordo export`**, one JSON document with everything on record and your
+  consent record, written `0600`, with `--redact` for bug reports.
+- **`ordo extract --redact`**, which shows an excerpt exactly as it would leave
+  the machine, with a count by kind and never a value.
+- **Retention finally has a caller.** `retention_days` is applied by `run`,
+  `scan` and `doctor` — the commands that already open the journal to write —
+  and never by one that only reads.
+- **`[privacy]`**, with `redact_local` and `keep_reasoning`. Deliberately no
+  per-detector switch and no way to disable redaction for a remote provider.
+- `PRIVACY.md` / `PRIVACIDADE.md`.
+- `ordo doctor` reports consent, the API key and the retention backlog, and
+  says outright that it does not test whether a remote provider is reachable —
+  a diagnostic that contacts a third party has told it something.
+
 ### Changed
 
 - `open_regular_file`, `fd_path`, `hash_fd` and `hash_bytes` are public in
@@ -93,3 +140,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file a second time.
 - `Journal.transaction` is public, so the classification cache can share one
   connection with the journal instead of opening a second.
+- `classify.provider` accepts `"remote"`, and the validator `models.py` promised
+  now exists. The two names are held to different standards on purpose: `local`
+  is a promise and a non-loopback host is refused, while `remote` is a warning
+  and a loopback host is permitted — labelling a local vLLM as remote costs it
+  consent and forced redaction, which is stricter than the truth rather than
+  looser.
+- `Journal.purge_all` becomes `purge_everything` and takes the classification
+  table with it. Emptying `operations` while leaving the model's prose about
+  those same documents behind was a purge that lied about what it did.
+- The system prompt gains a paragraph when — and only when — the excerpt was
+  redacted, so a model does not reason about `[CPF]` as literal text or copy a
+  placeholder into `title_slug`. `PROMPT_VERSION` stays `v1` and the unredacted
+  prompt is byte-identical, so nobody's cache was discarded for a feature they
+  do not use; the redacted variant is keyed separately instead.

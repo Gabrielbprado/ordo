@@ -214,9 +214,10 @@ Asking a local model where a file belongs, when no rule matched.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `enabled` | bool | `false` | Whether anything reads your documents at all. |
-| `provider` | `"local"` | `"local"` | The only value there is. See below. |
-| `model` | str | `"qwen2.5:7b"` | The Ollama model to ask. |
-| `host` | str | `"http://127.0.0.1:11434"` | Where Ollama is listening. Must be this machine. |
+| `provider` | `"local"` \| `"remote"` | `"local"` | Ollama on this machine, or an OpenAI-compatible API. See below. |
+| `model` | str | `"qwen2.5:7b"` | The model to ask. |
+| `host` | str | `"http://127.0.0.1:11434"` | Where it is listening. |
+| `api_key_env` | str | `"ORDO_API_KEY"` | The **name** of the variable holding the API key. Never the key. |
 | `timeout_seconds` | float | `120` | Budget for one classification. |
 | `confidence_threshold` | float | `0.6` | Below this, the answer is treated as "I do not know". |
 | `cache` | bool | `true` | Remember answers, so the same content is never paid for twice. |
@@ -247,14 +248,44 @@ the extracted text, ordo falls back to the file's modification time.
 daemon that is not running, a model that answers with prose, a file nothing
 could be read from — `ordo explain <id>` will say which it was.
 
-### Only `local`, for now
+### `local` and `remote`
 
-A remote provider needs your consent on record and personal data redacted
-before an excerpt may leave this machine, and neither exists yet. Shipping the
-option ahead of them would be an invitation to use it without them. For the
-same reason a `local` provider pointed at another machine is a configuration
-error rather than a clever trick: excerpts would cross the network under a name
-that says they do not.
+`local` reaches Ollama over a socket on this machine, and nothing goes
+anywhere. `remote` reaches an OpenAI-compatible API, and comes with two things
+you cannot switch off: a consent record that matches these settings, and
+redaction of the excerpt. Without either, a run stops rather than sending
+anything — see [`PRIVACY.md`](PRIVACY.md).
+
+The two names are held to different standards, on purpose.
+
+**`local` is a promise, so it is enforced strictly.** A `local` provider
+pointed at another machine is a configuration error rather than a clever trick:
+excerpts would cross the network under a name that says they do not, and no
+consent would ever be asked for.
+
+**`remote` is a warning, so it is allowed to be over-cautious.** A loopback
+host is permitted, because running vLLM or llama.cpp behind an
+OpenAI-compatible API is a real deployment and a privacy-positive one. Calling
+it remote costs it a consent record and forced redaction — stricter than the
+truth, never looser. What `remote` refuses is plaintext `http://` to anywhere
+that is not this machine, since the API key travels with the excerpt.
+
+### The API key
+
+`api_key_env` holds the **name** of an environment variable, and ordo reads the
+key from there at the moment of the call. The key is never in this file, for
+three reasons: `ordo init` writes it with your ordinary umask, it is the file
+people paste whole into bug reports, and ordo refuses `~/.ssh` as a destination
+— putting a credential in its own configuration would contradict all three.
+
+An external parser never sees it. Every tool ordo runs gets a fixed five-key
+environment, so `pdftotext` cannot read `$ORDO_API_KEY` even in principle.
+
+```bash
+export ORDO_API_KEY="sk-..."       # or a systemd LoadCredential=, or `pass`
+ordo consent                       # shows exactly what would be sent
+ordo doctor                        # says whether the key and the record are there
+```
 
 ### Turning it on
 
@@ -271,6 +302,39 @@ are well under a second, and repeats of content already seen are instant.
 `ordo stats` shows which layer has been deciding. If the model is doing all the
 work, some rules are missing — each one you write turns a second of inference
 into a regular expression.
+
+## `[privacy]`
+
+What is stripped before a model sees anything, and what ordo keeps.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `redact_local` | bool | `false` | Whether the local model's excerpt is redacted too. |
+| `keep_reasoning` | bool | `true` | Whether the model's sentence about the document is stored. |
+
+**A remote provider always redacts, and no key here changes that.** CPF, CNPJ,
+card numbers, Brazilian phones, e-mail addresses, CEPs, PIX keys and API tokens
+become typed placeholders — `[CPF]`, `[EMAIL]` — in the excerpt, in the
+filename and in the document metadata. There is deliberately no way to disable
+a single detector: it would empty the only promise this section makes.
+
+**The local model is not redacted by default.** It runs on your machine and
+sends nothing anywhere, and placeholders cost the classifier real signal —
+`[CPF]` says less than the number did. Set `redact_local = true` if you would
+rather the rule be the same in both directions.
+
+**An identifier is only removed if its checksum agrees.** A pattern proposes and
+arithmetic decides, so an eleven-digit invoice number stays an invoice number
+and a sixteen-digit reference that fails Luhn stays a reference. Run `ordo
+extract --redact <file>` against your most sensitive document to see it.
+
+**Names are not removed.** Catching them needs a lexicon, and a lexicon with a
+gap in it fails silently — the worst property a privacy control can have. The
+boundary is stated rather than implied; see [`PRIVACY.md`](PRIVACY.md).
+
+**`keep_reasoning = false` drops the model's prose.** It is the most revealing
+free text ordo stores, and the only thing that reads it is `ordo explain`. The
+decision, the category and the confidence are all kept either way.
 
 ## `[safety]`
 
@@ -293,10 +357,21 @@ de-duplicated source: there is nothing left to restore.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `retention_days` | int | `180` | How long finished operations are kept. |
+| `enforce_retention` | bool | `true` | Whether that happens on its own. |
 
 Only finished operations are purged. One still in flight describes a file whose
 fate is unresolved, and dropping it would strand that file with nothing to
 reconcile against.
+
+**Remembered classifications expire on the same clock.** A cached `reasoning` is
+a sentence the model wrote about one of your documents, which is the same
+category of data as the operation row that references it.
+
+**There is no daemon yet, so the sweep rides along.** With `enforce_retention =
+true`, `ordo run`, `ordo scan` and `ordo doctor` apply it once per invocation —
+never `history`, `explain`, `stats` or `export`, because a command that reads
+should not delete. On a machine where ordo never runs again, nothing expires;
+`ordo purge` is the answer when that matters.
 
 ## Forbidden zones
 
@@ -321,4 +396,5 @@ image-based systems put it at `/var/home/you` — is still your own space, and t
 |---|---|
 | `XDG_CONFIG_HOME` | Where `ordo/config.toml` is looked for. |
 | `XDG_DATA_HOME` | Where the trash and, by default, the journal live. |
-| `ORDO_STATE_DIR` | Overrides where the journal lives. Also settable with `--state-dir`. |
+| `ORDO_STATE_DIR` | Overrides where the journal and the consent record live. Also settable with `--state-dir`. |
+| `ORDO_API_KEY` | The API key for a remote provider. The name is configurable with `classify.api_key_env`. |

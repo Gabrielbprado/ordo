@@ -16,14 +16,14 @@ fato caem no disco é tomada por código determinístico, auditável e reversív
 
 ## Status
 
-Em desenvolvimento inicial. **As fases 1 a 3 estão prontas.** O ordo organiza
+Em desenvolvimento inicial. **As fases 1 a 4 estão prontas.** O ordo organiza
 arquivos pelas regras que você escrever, registra cada decisão e reverte
 qualquer uma delas; lê um trecho limitado e higienizado de um PDF, de um
-documento, de um arquivo comprimido ou dos metadados de uma foto; e consegue
-perguntar a um modelo local onde um arquivo pertence quando nenhuma regra
-casou. Tudo roda na sua máquina. Redação de dados pessoais e consentimento para
-provedores remotos chegam na fase 4 — que é por que ainda não existe provedor
-remoto.
+documento, de um arquivo comprimido ou dos metadados de uma foto; consegue
+perguntar a um modelo onde um arquivo pertence quando nenhuma regra casou; e
+retira dados pessoais de tudo que sai da máquina — coisa que ele não faz sem o
+seu consentimento gravado. Daemon, `ordo review` e o modo assistido chegam na
+fase 5.
 
 ## Garantias de projeto
 
@@ -45,8 +45,15 @@ remoto.
   você declarou, ou triagem. Não pode nomear um caminho, não pode compor um
   nome de arquivo e não pode causar uma escrita — uma pasta que não existe é
   erro de validação, não arquivo no lugar errado.
-- **Local-first.** Nada sai da sua máquina a menos que você configure
-  explicitamente um provedor remoto e consinta com isso.
+- **Dado pessoal é retirado antes de qualquer coisa sair.** CPF, CNPJ, cartão,
+  telefone, e-mail, chave PIX e token de API viram placeholders tipados — e só
+  quando o dígito verificador fecha, então número de nota fiscal continua sendo
+  número de nota fiscal. Não dá para desligar isso num provedor remoto.
+- **Local-first, e um provedor remoto tem que pedir.** Nada sai da sua máquina
+  a menos que você configure um e digite a sua concordância num painel que
+  nomeia o host, o modelo e cada campo. Retire com um comando.
+- **Você pode levar tudo, ou apagar tudo.** O `ordo export` grava tudo que está
+  registrado; o `ordo purge` apaga, e diz o que deliberadamente não tocou.
 
 ## Começando
 
@@ -68,15 +75,23 @@ ordo undo --last          # confere o hash antes de reverter
 ordo stats                # qual camada está fazendo o trabalho
 ```
 
+E se você decidir usar um modelo que não está na sua máquina:
+
+```bash
+ordo extract --redact ~/Documentos/sensivel.pdf   # o que sairia, exatamente
+ordo consent                                      # o painel, e uma concordância digitada
+ordo purge                                        # o que está registrado, e como apagar
+```
+
 ## Documentação
 
 | Documento | Conteúdo |
 |---|---|
 | [`CONFIG.md`](CONFIG.md) | Cada chave de configuração |
+| [`PRIVACIDADE.md`](PRIVACIDADE.md) · [`PRIVACY.md`](PRIVACY.md) | O que é guardado, o que é enviado, e como apagar |
 
-`ARCHITECTURE.md`, `PRIVACY.md`/`PRIVACIDADE.md`, `SECURITY.md` e
-`CONTRIBUTING.md` chegam nas fases seguintes, junto das funcionalidades que
-descrevem.
+`ARCHITECTURE.md`, `SECURITY.md` e `CONTRIBUTING.md` chegam nas fases
+seguintes, junto das funcionalidades que descrevem.
 
 ## Idioma
 
