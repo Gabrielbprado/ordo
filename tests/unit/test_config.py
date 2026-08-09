@@ -1,0 +1,280 @@
+"""Unit tests for configuration loading and validation."""
+
+from __future__ import annotations
+
+import re
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from ordo.config.loader import load_config, parse_config
+from ordo.config.models import CATEGORY_SLUG_PATTERN, TRIAGE_SLUG, Config
+from ordo.errors import ConfigError
+
+
+def minimal(home: Path, **overrides: str) -> str:
+    body = textwrap.dedent(f"""
+        version = 1
+        mode = "shadow"
+
+        [triage]
+        destination = "{home}/Documentos/_triagem"
+
+        [[watch]]
+        path = "{home}/Downloads"
+
+        [[categories]]
+        slug = "nf"
+        label = "Notas fiscais"
+        destination = "{home}/Documentos/financeiro/notas"
+    """).lstrip()
+    return body + overrides.get("extra", "")
+
+
+class TestValidConfig:
+    def test_parses_a_minimal_configuration(self, tmp_path: Path) -> None:
+        config = parse_config(minimal(tmp_path))
+
+        assert config.mode == "shadow"
+        assert len(config.categories) == 1
+        assert config.categories[0].slug == "nf"
+        assert config.watch[0].path == tmp_path / "Downloads"
+
+    def test_applies_documented_defaults(self, tmp_path: Path) -> None:
+        config = parse_config(minimal(tmp_path))
+
+        assert config.naming.rename is True
+        assert config.naming.template == "{date}__{category}__{slug}{ext}"
+        assert config.safety.duplicate_disposal == "trash"
+        assert config.safety.cross_fs_source_disposal == "unlink"
+        assert config.journal.retention_days == 180
+        assert "*.part" in config.watch[0].ignore_globs
+        assert "*.crdownload" in config.watch[0].ignore_globs
+
+    def test_expands_tilde_in_paths(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("HOME", str(tmp_path))
+        config = parse_config(
+            textwrap.dedent("""
+                [triage]
+                destination = "~/Documentos/_triagem"
+
+                [[watch]]
+                path = "~/Downloads"
+            """)
+        )
+        assert config.triage.destination == tmp_path / "Documentos" / "_triagem"
+        assert config.watch[0].path == tmp_path / "Downloads"
+
+    def test_allowed_roots_are_exactly_the_declared_destinations(self, tmp_path: Path) -> None:
+        config = parse_config(minimal(tmp_path))
+
+        assert set(config.allowed_roots) == {
+            tmp_path / "Documentos" / "financeiro" / "notas",
+            tmp_path / "Documentos" / "_triagem",
+        }
+
+    def test_destination_lookup_covers_triage(self, tmp_path: Path) -> None:
+        config = parse_config(minimal(tmp_path))
+
+        assert config.destination_for("nf") == tmp_path / "Documentos" / "financeiro" / "notas"
+        assert config.destination_for(TRIAGE_SLUG) == tmp_path / "Documentos" / "_triagem"
+        with pytest.raises(ValueError, match="unknown category"):
+            config.destination_for("inexistente")
+
+    def test_rule_extensions_are_normalized(self, tmp_path: Path) -> None:
+        config = parse_config(
+            minimal(
+                tmp_path,
+                extra=textwrap.dedent("""
+                    [[rules]]
+                    name = "notas"
+                    category = "nf"
+                    extensions = [".PDF", "Xml"]
+                """),
+            )
+        )
+        assert config.rules[0].extensions == ("pdf", "xml")
+
+    def test_configuration_is_immutable(self, tmp_path: Path) -> None:
+        config = parse_config(minimal(tmp_path))
+        with pytest.raises(ValueError, match="frozen"):
+            config.mode = "auto"
+
+
+class TestRejectedConfig:
+    def test_unknown_key_is_rejected_with_a_line_number(self, tmp_path: Path) -> None:
+        source = minimal(tmp_path, extra="\n[naming]\nrenmae = true\n")
+
+        with pytest.raises(ConfigError) as caught:
+            parse_config(source)
+
+        message = str(caught.value)
+        assert "renmae" in message
+        assert "line" in message
+        assert "typo" in message
+
+    def test_syntax_error_reports_the_toml_message(self, tmp_path: Path) -> None:
+        with pytest.raises(ConfigError, match="not valid TOML"):
+            parse_config("this is not toml = = =")
+
+    def test_missing_triage_is_rejected(self) -> None:
+        with pytest.raises(ConfigError, match="triage"):
+            parse_config('version = 1\nmode = "shadow"\n')
+
+    def test_invalid_mode_lists_the_alternatives(self, tmp_path: Path) -> None:
+        source = minimal(tmp_path).replace('mode = "shadow"', 'mode = "automatico"')
+
+        with pytest.raises(ConfigError) as caught:
+            parse_config(source)
+
+        assert "shadow" in str(caught.value)
+
+    def test_destination_in_a_forbidden_zone_is_rejected(self, tmp_path: Path) -> None:
+        source = minimal(tmp_path).replace(
+            f'destination = "{tmp_path}/Documentos/financeiro/notas"',
+            'destination = "/etc/ordo"',
+        )
+
+        with pytest.raises(ConfigError) as caught:
+            parse_config(source)
+
+        assert "system directory" in str(caught.value)
+
+    def test_relative_destination_is_rejected(self, tmp_path: Path) -> None:
+        source = minimal(tmp_path).replace(
+            f'destination = "{tmp_path}/Documentos/financeiro/notas"',
+            'destination = "documentos/notas"',
+        )
+        with pytest.raises(ConfigError, match="absolute"):
+            parse_config(source)
+
+    def test_duplicate_category_slug_is_rejected(self, tmp_path: Path) -> None:
+        source = minimal(
+            tmp_path,
+            extra=textwrap.dedent(f"""
+                [[categories]]
+                slug = "nf"
+                label = "Outra"
+                destination = "{tmp_path}/Documentos/outra"
+            """),
+        )
+        with pytest.raises(ConfigError, match="more than once"):
+            parse_config(source)
+
+    def test_triage_slug_cannot_be_claimed_by_a_category(self, tmp_path: Path) -> None:
+        # The triage slug is protected by the slug pattern itself rather than
+        # by a separate check, so this test is what keeps the two in sync: if
+        # TRIAGE_SLUG ever becomes pattern-valid, this fails loudly.
+        assert re.match(CATEGORY_SLUG_PATTERN, TRIAGE_SLUG) is None
+
+        source = minimal(tmp_path).replace('slug = "nf"', f'slug = "{TRIAGE_SLUG}"')
+        with pytest.raises(ConfigError, match="should match pattern"):
+            parse_config(source)
+
+    def test_rule_pointing_at_an_unknown_category_is_rejected(self, tmp_path: Path) -> None:
+        source = minimal(
+            tmp_path,
+            extra=textwrap.dedent("""
+                [[rules]]
+                name = "orfa"
+                category = "inexistente"
+                extensions = ["pdf"]
+            """),
+        )
+        with pytest.raises(ConfigError) as caught:
+            parse_config(source)
+
+        message = str(caught.value)
+        assert "inexistente" in message
+        assert "available" in message
+
+    def test_rule_that_matches_nothing_is_rejected(self, tmp_path: Path) -> None:
+        source = minimal(
+            tmp_path,
+            extra=textwrap.dedent("""
+                [[rules]]
+                name = "vazia"
+                category = "nf"
+            """),
+        )
+        with pytest.raises(ConfigError, match="matches nothing"):
+            parse_config(source)
+
+    def test_invalid_regex_is_rejected(self, tmp_path: Path) -> None:
+        source = minimal(
+            tmp_path,
+            extra=textwrap.dedent("""
+                [[rules]]
+                name = "quebrada"
+                category = "nf"
+                name_pattern = "([unclosed"
+            """),
+        )
+        with pytest.raises(ConfigError, match="valid regular expression"):
+            parse_config(source)
+
+    def test_destination_inside_a_watched_folder_is_rejected(self, tmp_path: Path) -> None:
+        # Otherwise ordo would keep re-processing its own output forever.
+        source = minimal(tmp_path).replace(
+            f'destination = "{tmp_path}/Documentos/financeiro/notas"',
+            f'destination = "{tmp_path}/Downloads/organizados"',
+        )
+        with pytest.raises(ConfigError, match="re-processing its own output"):
+            parse_config(source)
+
+    def test_template_without_extension_is_rejected(self, tmp_path: Path) -> None:
+        source = minimal(
+            tmp_path,
+            extra='\n[naming]\ntemplate = "{date}__{slug}"\n',
+        )
+        with pytest.raises(ConfigError, match=r"must include \{ext\}"):
+            parse_config(source)
+
+    def test_template_with_an_unknown_field_lists_the_valid_ones(self, tmp_path: Path) -> None:
+        source = minimal(
+            tmp_path,
+            extra='\n[naming]\ntemplate = "{data}__{slug}{ext}"\n',
+        )
+        with pytest.raises(ConfigError) as caught:
+            parse_config(source)
+
+        message = str(caught.value)
+        assert "data" in message
+        assert "category" in message, "the error must list the fields that do exist"
+
+    def test_bad_slug_explains_the_format(self, tmp_path: Path) -> None:
+        source = minimal(tmp_path).replace('slug = "nf"', 'slug = "Notas Fiscais"')
+        with pytest.raises(ConfigError) as caught:
+            parse_config(source)
+        assert "lowercase" in str(caught.value)
+
+    def test_several_problems_are_all_reported(self, tmp_path: Path) -> None:
+        source = minimal(tmp_path).replace('mode = "shadow"', 'mode = "invalido"')
+        source = source.replace('label = "Notas fiscais"', 'rotulo = "Notas fiscais"')
+
+        with pytest.raises(ConfigError) as caught:
+            parse_config(source)
+
+        message = str(caught.value)
+        assert message.startswith("3 problem(s)"), message
+
+
+class TestLoadFromDisk:
+    def test_loads_an_existing_file(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.toml"
+        path.write_text(minimal(tmp_path), encoding="utf-8")
+        assert isinstance(load_config(path), Config)
+
+    def test_missing_file_points_at_init(self, tmp_path: Path) -> None:
+        with pytest.raises(ConfigError, match="ordo init"):
+            load_config(tmp_path / "ausente.toml")
+
+    def test_error_message_names_the_file(self, tmp_path: Path) -> None:
+        path = tmp_path / "config.toml"
+        path.write_text(minimal(tmp_path).replace('mode = "shadow"', 'mode = "x"'), "utf-8")
+
+        with pytest.raises(ConfigError) as caught:
+            load_config(path)
+
+        assert str(path) in str(caught.value)

@@ -1,0 +1,328 @@
+"""The configuration schema.
+
+Two properties of this schema do real safety work:
+
+* `extra="forbid"` everywhere, so a typo in a key name is an error rather
+  than a setting that silently does nothing.  A misspelled `ignore_globs`
+  that quietly stops ignoring `.part` files would be the kind of bug that
+  eats a half-downloaded file.
+
+* `allowed_roots` is derived, never written by hand.  It is exactly the set
+  of declared destinations, which is what `resolve_safe_destination` is
+  checked against.  There is no way to widen the allow-list except by
+  declaring a category that uses it.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from ordo.safety.forbidden import forbidden_reason
+
+__all__ = [
+    "CATEGORY_SLUG_PATTERN",
+    "TRIAGE_SLUG",
+    "Category",
+    "Config",
+    "JournalConfig",
+    "NamingConfig",
+    "OperationMode",
+    "Rule",
+    "SafetyConfig",
+    "WatchFolder",
+]
+
+#: The destination every uncertain decision falls back to.  A user category
+#: can never collide with it: the leading underscore is outside the slug
+#: pattern below, which `test_triage_slug_cannot_be_claimed_by_a_category`
+#: pins so the two definitions cannot drift apart.
+TRIAGE_SLUG = "_triagem"
+
+#: shadow  — record what would happen, touch nothing.
+#: assisted — queue the move and wait for the user to approve it.
+#: auto     — apply it, sending anything below the confidence threshold to triage.
+OperationMode = Literal["shadow", "assisted", "auto"]
+
+CATEGORY_SLUG_PATTERN = r"^[a-z0-9][a-z0-9-]{1,31}$"
+CategorySlug = Annotated[str, Field(pattern=CATEGORY_SLUG_PATTERN)]
+
+#: Fields a filename template may reference.  Anything else is a typo.
+TEMPLATE_FIELDS = frozenset({"date", "category", "slug", "ext", "original"})
+
+_PLACEHOLDER = re.compile(r"\{([a-z_]+)\}")
+
+#: Suffixes that mean "this download is still in flight".  Acting on one of
+#: these is how a file organizer corrupts a download.
+DEFAULT_IGNORE_GLOBS: tuple[str, ...] = (
+    "*.part",
+    "*.crdownload",
+    "*.download",
+    "*.opdownload",
+    "*.tmp",
+    "*.temp",
+    "*.partial",
+    "*.aria2",
+    "*.!ut",
+    "*.!qb",
+    ".*",
+    "~$*",
+)
+
+
+def _expand(value: str | Path) -> Path:
+    """Expand `~` and environment variables, then make the path absolute."""
+    text = os.path.expandvars(str(value))
+    return Path(text).expanduser()
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class Category(_Strict):
+    """One destination the classifier is allowed to choose."""
+
+    slug: CategorySlug
+    label: str = Field(min_length=1, max_length=80)
+    destination: Path
+    description: str = Field(default="", max_length=300)
+
+    @field_validator("destination", mode="before")
+    @classmethod
+    def _expand_destination(cls, value: str | Path) -> Path:
+        return _expand(value)
+
+    @field_validator("destination")
+    @classmethod
+    def _destination_must_be_safe(cls, value: Path) -> Path:
+        if not value.is_absolute():
+            msg = f"destination {value} must be an absolute path (use ~/... or /...)"
+            raise ValueError(msg)
+        reason = forbidden_reason(value.resolve())
+        if reason is not None:
+            msg = f"destination {value} cannot be used: {reason}"
+            raise ValueError(msg)
+        return value
+
+
+class Triage(_Strict):
+    """Where anything ordo is not sure about goes."""
+
+    destination: Path
+    label: str = "Triagem"
+
+    @field_validator("destination", mode="before")
+    @classmethod
+    def _expand_destination(cls, value: str | Path) -> Path:
+        return _expand(value)
+
+    @field_validator("destination")
+    @classmethod
+    def _destination_must_be_safe(cls, value: Path) -> Path:
+        return Category._destination_must_be_safe(value)
+
+
+class Rule(_Strict):
+    """A deterministic routing rule: the cheapest layer of the cascade."""
+
+    name: str = Field(min_length=1, max_length=60)
+    category: str
+    extensions: tuple[str, ...] = ()
+    name_pattern: str | None = None
+    min_size_bytes: int | None = Field(default=None, ge=0)
+    max_size_bytes: int | None = Field(default=None, ge=0)
+
+    @field_validator("extensions")
+    @classmethod
+    def _normalize_extensions(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(ext.lower().lstrip(".") for ext in value)
+
+    @field_validator("name_pattern")
+    @classmethod
+    def _pattern_must_compile(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        try:
+            re.compile(value)
+        except re.error as exc:
+            msg = f"name_pattern is not a valid regular expression: {exc}"
+            raise ValueError(msg) from exc
+        return value
+
+    @model_validator(mode="after")
+    def _must_match_something(self) -> Rule:
+        if not self.extensions and self.name_pattern is None:
+            msg = f"rule {self.name!r} matches nothing: set extensions, name_pattern, or both"
+            raise ValueError(msg)
+        if (
+            self.min_size_bytes is not None
+            and self.max_size_bytes is not None
+            and self.min_size_bytes > self.max_size_bytes
+        ):
+            msg = f"rule {self.name!r} has min_size_bytes greater than max_size_bytes"
+            raise ValueError(msg)
+        return self
+
+
+class WatchFolder(_Strict):
+    """A directory ordo watches for new files."""
+
+    path: Path
+    enabled: bool = True
+    recursive: bool = False
+    stable_seconds: float = Field(default=5.0, gt=0, le=600)
+    max_file_size_mb: int = Field(default=2048, gt=0)
+    ignore_globs: tuple[str, ...] = DEFAULT_IGNORE_GLOBS
+
+    @field_validator("path", mode="before")
+    @classmethod
+    def _expand_path(cls, value: str | Path) -> Path:
+        return _expand(value)
+
+    @field_validator("path")
+    @classmethod
+    def _path_must_be_absolute(cls, value: Path) -> Path:
+        if not value.is_absolute():
+            msg = f"watch path {value} must be absolute (use ~/... or /...)"
+            raise ValueError(msg)
+        return value
+
+    @property
+    def max_file_size_bytes(self) -> int:
+        return self.max_file_size_mb * 1024 * 1024
+
+
+class NamingConfig(_Strict):
+    """How the final filename is composed.
+
+    The classifier never writes a filename; it fills fields, and this template
+    assembles them.  That is what keeps the name deterministic and reviewable.
+    """
+
+    rename: bool = True
+    template: str = "{date}__{category}__{slug}{ext}"
+    date_format: str = "%Y-%m-%d"
+
+    @field_validator("template")
+    @classmethod
+    def _only_known_fields(cls, value: str) -> str:
+        used = set(_PLACEHOLDER.findall(value))
+        unknown = used - TEMPLATE_FIELDS
+        if unknown:
+            known = ", ".join(sorted(TEMPLATE_FIELDS))
+            msg = f"template uses unknown field(s) {sorted(unknown)}; available fields: {known}"
+            raise ValueError(msg)
+        if not used:
+            msg = "template has no placeholders, so every file would get the same name"
+            raise ValueError(msg)
+        if "ext" not in used:
+            msg = "template must include {ext}, or files would lose their extension"
+            raise ValueError(msg)
+        return value
+
+
+class SafetyConfig(_Strict):
+    """Knobs that change how removals are handled.
+
+    Both default to the more conservative choice for their situation: a
+    duplicate goes to the trash because nothing verified its content is
+    needed elsewhere, while the source of a verified cross-device copy is
+    unlinked because its bytes are provably preserved at the destination.
+    """
+
+    duplicate_disposal: Literal["trash", "unlink"] = "trash"
+    cross_fs_source_disposal: Literal["trash", "unlink"] = "unlink"
+
+
+class JournalConfig(_Strict):
+    """Retention for the operation journal."""
+
+    retention_days: int = Field(default=180, ge=1, le=36500)
+
+
+class Config(_Strict):
+    """The whole configuration."""
+
+    version: Literal[1] = 1
+    mode: OperationMode = "shadow"
+    watch: tuple[WatchFolder, ...] = ()
+    categories: tuple[Category, ...] = ()
+    triage: Triage
+    rules: tuple[Rule, ...] = ()
+    naming: NamingConfig = NamingConfig()
+    safety: SafetyConfig = SafetyConfig()
+    journal: JournalConfig = JournalConfig()
+
+    @model_validator(mode="after")
+    def _cross_field_checks(self) -> Config:
+        self._check_unique_category_slugs()
+        self._check_rules_reference_real_categories()
+        self._check_destinations_are_not_inside_watched_folders()
+        return self
+
+    def _check_unique_category_slugs(self) -> None:
+        seen: set[str] = set()
+        for category in self.categories:
+            if category.slug in seen:
+                msg = f"category slug {category.slug!r} is declared more than once"
+                raise ValueError(msg)
+            seen.add(category.slug)
+
+    def _check_rules_reference_real_categories(self) -> None:
+        known = {c.slug for c in self.categories} | {TRIAGE_SLUG}
+        for rule in self.rules:
+            if rule.category not in known:
+                available = ", ".join(sorted(known))
+                msg = (
+                    f"rule {rule.name!r} points at category {rule.category!r}, "
+                    f"which is not declared; available: {available}"
+                )
+                raise ValueError(msg)
+
+    def _check_destinations_are_not_inside_watched_folders(self) -> None:
+        """A destination inside a watched folder would re-trigger forever."""
+        for folder in self.watch:
+            watched = folder.path.resolve()
+            for destination, what in self._all_destinations():
+                if destination.resolve().is_relative_to(watched):
+                    msg = (
+                        f"{what} destination {destination} is inside the watched folder "
+                        f"{folder.path}; ordo would keep re-processing its own output"
+                    )
+                    raise ValueError(msg)
+
+    def _all_destinations(self) -> list[tuple[Path, str]]:
+        destinations = [(c.destination, f"category {c.slug!r}") for c in self.categories]
+        destinations.append((self.triage.destination, "triage"))
+        return destinations
+
+    @property
+    def allowed_roots(self) -> tuple[Path, ...]:
+        """Every path ordo is permitted to write into.
+
+        Derived from the declared destinations and nothing else, so widening
+        it requires declaring a category — there is no free-form allow-list
+        key a user could over-broaden by accident.
+        """
+        return tuple(dict.fromkeys(path for path, _ in self._all_destinations()))
+
+    def category_by_slug(self, slug: str) -> Category | None:
+        for category in self.categories:
+            if category.slug == slug:
+                return category
+        return None
+
+    def destination_for(self, slug: str) -> Path:
+        """Return the destination directory for a category slug or triage."""
+        if slug == TRIAGE_SLUG:
+            return self.triage.destination
+        category = self.category_by_slug(slug)
+        if category is None:
+            msg = f"unknown category {slug!r}"
+            raise ValueError(msg)
+        return category.destination
