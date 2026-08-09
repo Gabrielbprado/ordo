@@ -90,15 +90,18 @@ class Registry:
     def for_probe(self, probe: FileProbe) -> tuple[Extractor, ...]:
         """Return the extractors worth trying, best first.
 
-        Ordering is by how strongly the extractor matched, then by registration
-        order — which puts a plugin ahead of a built-in at equal strength,
-        since plugins are appended after the built-ins.
+        Ordering is by how strongly the extractor matched, and ties are broken
+        by position in `extractors` — earlier is preferred.  Position is
+        therefore the *only* statement of preference in this class, which is
+        why `build_registry` puts plugins ahead of the built-ins rather than
+        appending them and compensating with a second rule here.  Two competing
+        orderings would eventually contradict each other.
         """
         scored: list[tuple[int, int, Extractor]] = []
         for index, extractor in enumerate(self.extractors):
             score = _specificity(extractor, probe)
             if score > 0 or extractor.can_handle(probe):
-                scored.append((-score, -index, extractor))
+                scored.append((-score, index, extractor))
         scored.sort(key=lambda entry: (entry[0], entry[1]))
         return tuple(extractor for _, _, extractor in scored)
 
@@ -237,9 +240,12 @@ def build_registry(
     """
     loaded, failures, seen = discover_plugins(load=allow_plugins)
     excluded = set(disabled)
+    # Plugins first, because position in this tuple is what `for_probe` reads
+    # as preference.  Installing a plugin is a deliberate act, so at equal
+    # specificity it should win — which is the whole reason to install one.
     extractors = tuple(
         extractor
-        for extractor in (*builtin_extractors(), *loaded)
+        for extractor in (*loaded, *builtin_extractors())
         if extractor.name not in excluded
     )
     return Registry(extractors=extractors, failures=failures, available=seen)
