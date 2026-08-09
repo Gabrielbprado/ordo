@@ -240,3 +240,77 @@ class TestExtractionInDoctor:
         assert "extraction is disabled" in invoke_failing(
             "extract", str(downloads(home, "a.txt", b"oi"))
         )
+
+
+class TestRedact:
+    """`--redact` is what makes the command an honest answer to "what leaves?".
+
+    It runs the same `Redactor` the engine runs, on the same text, so a person
+    can point it at their most sensitive document and read the result before
+    deciding whether to consent to anything.
+    """
+
+    @pytest.fixture
+    def sensitive(self, home: Path) -> Path:
+        path = home / "Downloads" / "nota.txt"
+        path.write_text(
+            "NOTA FISCAL\nCliente: Ana, CPF 529.982.247-25\nContato: ana@example.com\n"
+            "Numero da nota: 12345678901\n",
+            encoding="utf-8",
+        )
+        return path
+
+    def test_identifiers_become_placeholders(self, home: Path, sensitive: Path) -> None:
+        initialized(home)
+        output = invoke("extract", "--redact", str(sensitive))
+
+        assert "529.982.247-25" not in output
+        assert "[CPF]" in output
+        assert "[EMAIL]" in output
+
+    def test_a_number_that_is_not_an_identifier_survives(self, home: Path, sensitive: Path) -> None:
+        """Redaction that ate the invoice number would defeat the classifier."""
+        initialized(home)
+        assert "12345678901" in invoke("extract", "--redact", str(sensitive))
+
+    def test_it_reports_what_it_found_without_showing_it(self, home: Path, sensitive: Path) -> None:
+        initialized(home)
+        output = invoke("extract", "--redact", str(sensitive))
+
+        assert "1 CPF" in output
+        assert "1 EMAIL" in output
+
+    def test_without_the_flag_the_excerpt_is_as_read(self, home: Path, sensitive: Path) -> None:
+        """The default is still "exactly what ordo read", which is the point."""
+        initialized(home)
+        assert "529.982.247-25" in invoke("extract", str(sensitive))
+
+    def test_json_carries_the_redacted_text_and_the_counts(
+        self, home: Path, sensitive: Path
+    ) -> None:
+        initialized(home)
+        payload = json.loads(invoke("extract", "--json", "--redact", str(sensitive)))
+
+        assert "[CPF]" in payload["text"]
+        assert payload["redacted"]["by_kind"]["CPF"] == 1
+
+    def test_the_excerpt_hash_is_of_the_text_as_read(self, home: Path, sensitive: Path) -> None:
+        """It identifies this file's excerpt; a flag must not give it two."""
+        initialized(home)
+        plain = json.loads(invoke("extract", "--json", str(sensitive)))
+        redacted = json.loads(invoke("extract", "--json", "--redact", str(sensitive)))
+
+        assert plain["excerpt_hash"] == redacted["excerpt_hash"]
+
+    def test_raw_pipes_the_redacted_text(self, home: Path, sensitive: Path) -> None:
+        initialized(home)
+        output = invoke("extract", "--raw", "--redact", str(sensitive))
+        assert "[CPF]" in output
+        assert "529.982.247-25" not in output
+
+    def test_a_file_with_nothing_to_redact_says_so(self, home: Path) -> None:
+        initialized(home)
+        path = home / "Downloads" / "contrato.txt"
+        path.write_text("Contrato de prestacao de servicos.\n", encoding="utf-8")
+
+        assert "nothing was recognised" in invoke("extract", "--redact", str(path))

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import typer
@@ -12,6 +13,7 @@ from rich.prompt import Confirm, Prompt
 from rich.table import Table
 from rich.text import Text
 
+from ordo.classify.layer import consent_terms
 from ordo.classify.providers import OllamaProvider
 from ordo.cli.context import AppContext
 from ordo.cli.render import console, error, shorten
@@ -19,12 +21,13 @@ from ordo.cli.template import render_config
 from ordo.config.defaults import SUGGESTED_CATEGORIES, SUGGESTED_RULES
 from ordo.config.loader import load_config
 from ordo.config.models import Config
-from ordo.errors import ConfigError, OrdoError
+from ordo.errors import ConfigError, ConsentError, JournalError, OrdoError
 from ordo.extract.builtins.pdf import PDF_TOOL, POPPLER_HINT
 from ordo.extract.registry import Registry, build_registry
 from ordo.extract.sandbox import tool_available
 from ordo.journal.reconcile import reconcile
 from ordo.journal.store import Journal
+from ordo.privacy.consent import describe_mismatch, load_consent
 from ordo.safety.forbidden import forbidden_reason
 from ordo.safety.fsops import ensure_directory
 from ordo.trash import trash_root_for
@@ -223,6 +226,7 @@ def _run_checks(context: AppContext) -> list[Check]:
     checks.append(_check_procfs())
     checks.extend(_check_extraction(config))
     checks.extend(_check_classification(config))
+    checks.extend(_check_privacy(context, config))
     checks.append(_check_trash())
     checks.extend(_check_journal(context))
     return checks
@@ -331,6 +335,21 @@ def _check_classification(config: Config) -> list[Check]:
             )
         ]
 
+    if section.provider == "remote":
+        return [
+            Check(
+                "classification",
+                ok=True,
+                detail=(
+                    f"remote — {section.model} at {section.host}. "
+                    "Excerpts leave this machine, redacted, once you have consented. "
+                    "Reachability is not tested here: a diagnostic that contacts a "
+                    "third party has told the third party something."
+                ),
+                fatal=False,
+            )
+        ]
+
     provider = OllamaProvider(model=section.model, host=section.host)
     reachable = provider.available()
     return [
@@ -355,6 +374,124 @@ def _check_classification(config: Config) -> list[Check]:
             fatal=False,
         ),
     ]
+
+
+def _check_privacy(context: AppContext, config: Config) -> list[Check]:
+    """Consent, the API key, and how much history is due to be removed.
+
+    Consent and the key are **fatal** when a remote provider is configured, and
+    that is the difference between them and a model that is not running: a down
+    Ollama sends files to triage, while this is a configuration asking for
+    something ordo will refuse to do at all.  `doctor` should say so before the
+    user finds out from a scan that stops.
+    """
+    checks: list[Check] = []
+
+    if config.classify.enabled and config.classify.provider == "remote":
+        checks.extend(_check_consent(context, config))
+        checks.append(_check_api_key(config))
+
+    redacting = "the local model too" if config.privacy.redact_local else "anything that leaves"
+    checks.append(
+        Check(
+            "redaction",
+            ok=True,
+            detail=(
+                f"personal data is removed from {redacting}. "
+                "Run `ordo extract --redact <file>` to see it for yourself."
+            ),
+            fatal=False,
+        )
+    )
+    checks.append(_check_retention(context, config))
+    return checks
+
+
+def _check_consent(context: AppContext, config: Config) -> list[Check]:
+    """Whether a record exists and still describes what would happen."""
+    try:
+        record = load_consent(context.state_dir)
+    except ConsentError as exc:
+        return [Check("consent", ok=False, detail=str(exc))]
+
+    mismatch = describe_mismatch(record, consent_terms(config))
+    if mismatch is None:
+        assert record is not None
+        return [
+            Check(
+                "consent",
+                ok=True,
+                detail=f"agreed at {record.granted_at}, and it still matches this configuration",
+                fatal=False,
+            )
+        ]
+    return [
+        Check(
+            "consent",
+            ok=False,
+            detail=f"{mismatch}. Run `ordo consent`; until then a scan will refuse to run.",
+        )
+    ]
+
+
+def _check_api_key(config: Config) -> Check:
+    """The key comes from the environment, so its absence is checkable here."""
+    variable = config.classify.api_key_env
+    present = bool(os.environ.get(variable, "").strip())
+    return Check(
+        "api key",
+        ok=present,
+        detail=(
+            f"${variable} is set"
+            if present
+            else (
+                f"${variable} is unset. ordo reads the key from the environment and "
+                "never from the config file, so set it in your shell or systemd unit."
+            )
+        ),
+    )
+
+
+def _check_retention(context: AppContext, config: Config) -> Check:
+    """How much is on record, and how much the next run will remove."""
+    section = config.journal
+    if not section.enforce_retention:
+        return Check(
+            "retention",
+            ok=True,
+            detail=(
+                f"kept for {section.retention_days} days, but enforce_retention is false: "
+                "nothing is removed until you run `ordo purge`."
+            ),
+            fatal=False,
+        )
+
+    try:
+        due = _rows_past_retention(context, section.retention_days)
+    except JournalError as exc:  # pragma: no cover — reported by the journal check
+        return Check("retention", ok=True, detail=str(exc), fatal=False)
+
+    return Check(
+        "retention",
+        ok=True,
+        detail=(
+            f"kept for {section.retention_days} days"
+            + (f"; {due} finished operation(s) will be removed on the next run" if due else "")
+        ),
+        fatal=False,
+    )
+
+
+def _rows_past_retention(context: AppContext, days: int) -> int:
+    """Count what is due, without removing it.  `doctor` reports, `run` acts."""
+    cutoff = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+    with context.journal.transaction() as cursor:
+        cursor.execute(
+            "SELECT COUNT(*) AS due FROM operations "
+            "WHERE created_at < ? AND state IN ('applied', 'failed', 'undone', 'rejected')",
+            (cutoff,),
+        )
+        return int(cursor.fetchone()["due"])
 
 
 def _check_plugins(config: Config, registry: Registry) -> list[Check]:

@@ -158,11 +158,16 @@ def undo(
 def extract(
     ctx: typer.Context,
     path: Annotated[Path, typer.Argument(help="File to read text out of.")],
+    *,
     as_json: Annotated[
         bool, typer.Option("--json", help="Emit one JSON object instead of a table.")
     ] = False,
     raw: Annotated[
         bool, typer.Option("--raw", help="Print only the extracted text, unstyled.")
+    ] = False,
+    redact: Annotated[
+        bool,
+        typer.Option("--redact", help="Show it as it would leave the machine, with counts."),
     ] = False,
     max_chars: Annotated[
         int | None,
@@ -170,7 +175,7 @@ def extract(
     ] = None,
 ) -> None:
     """Show exactly what ordo would read out of a file, and nothing more."""
-    extract_command(ctx.obj, path, as_json=as_json, raw=raw, max_chars=max_chars)
+    extract_command(ctx.obj, path, as_json=as_json, raw=raw, redact=redact, max_chars=max_chars)
 
 
 @app.command("stats")

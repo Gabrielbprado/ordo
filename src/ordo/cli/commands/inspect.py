@@ -25,6 +25,7 @@ from ordo.errors import OrdoError
 from ordo.extract.base import ExtractLimits
 from ordo.extract.registry import build_registry
 from ordo.extract.runner import ExtractionOutcome, extract_text, limits_from_config
+from ordo.privacy.redaction import Redaction, Redactor
 
 __all__ = ["extract_command"]
 
@@ -40,6 +41,7 @@ def extract_command(
     *,
     as_json: bool = False,
     raw: bool = False,
+    redact: bool = False,
     max_chars: int | None = None,
 ) -> None:
     """Show the excerpt ordo would produce for one file."""
@@ -70,11 +72,13 @@ def extract_command(
         error(str(exc))
         raise typer.Exit(code=1) from exc
 
+    redaction = _redaction_of(outcome, redact=redact)
+
     if as_json:
         # Plain `print` rather than the rich console, for the same reason as
         # `--raw` below: this output is for another program, so it must be the
         # bytes and nothing else — no styling, no reflowing to the terminal.
-        print(json.dumps(_as_json(outcome), ensure_ascii=False))
+        print(json.dumps(_as_json(outcome, redaction), ensure_ascii=False))
         if not outcome.succeeded:
             raise typer.Exit(code=1)
         return
@@ -85,7 +89,7 @@ def extract_command(
             raise typer.Exit(code=1)
         # `--raw` exists so that piping the excerpt somewhere gives exactly the
         # excerpt: no wrapping, no styling, no truncation to the terminal.
-        print(outcome.text.text)
+        print(outcome.text.text if redaction is None else redaction.text)
         return
 
     console.print(extraction_panel(outcome))
@@ -95,7 +99,11 @@ def extract_command(
     console.print()
     # As `Text`, never as a string: the excerpt is attacker-controlled and rich
     # would read `[bold red]` in a document as markup.
-    console.print(Text(outcome.text.text))
+    console.print(Text(outcome.text.text if redaction is None else redaction.text))
+    if redaction is not None:
+        console.print()
+        summary = redaction.summary() or "nothing was recognised as personal data"
+        console.print(f"[dim]redacted: {summary}[/dim]")
 
 
 def _with_ceiling(limits: ExtractLimits, requested: int) -> ExtractLimits:
@@ -108,7 +116,19 @@ def _with_ceiling(limits: ExtractLimits, requested: int) -> ExtractLimits:
     return replace(limits, max_chars=min(max(requested, _MIN_CHARS), _MAX_CHARS))
 
 
-def _as_json(outcome: ExtractionOutcome) -> dict[str, object]:
+def _redaction_of(outcome: ExtractionOutcome, *, redact: bool) -> Redaction | None:
+    """The excerpt as it would leave the machine, or `None` if not asked for.
+
+    This is what makes `--redact` an honest answer to "what exactly do you send
+    a remote provider?": it runs the same `Redactor` the engine runs, on the
+    same text, so the two cannot drift.
+    """
+    if not redact or outcome.text is None:
+        return None
+    return Redactor().redact(outcome.text.text)
+
+
+def _as_json(outcome: ExtractionOutcome, redaction: Redaction | None) -> dict[str, object]:
     """One flat object, with the same keys whether or not it worked."""
     probe = outcome.probe
     payload: dict[str, object] = {
@@ -131,9 +151,16 @@ def _as_json(outcome: ExtractionOutcome) -> dict[str, object]:
             "extractor_version": outcome.text.extractor_version,
             "truncated": outcome.text.truncated,
             "chars": len(outcome.text.text),
+            # Of the text as read, not as redacted: it identifies this file's
+            # excerpt, and making it depend on a flag would give one file two.
             "excerpt_hash": outcome.excerpt_hash,
             "metadata": dict(outcome.text.metadata),
-            "text": outcome.text.text,
+            "text": outcome.text.text if redaction is None else redaction.text,
         }
     )
+    if redaction is not None:
+        payload["redacted"] = {
+            "spans": redaction.total,
+            "by_kind": dict(redaction.counts),
+        }
     return payload

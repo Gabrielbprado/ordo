@@ -26,7 +26,9 @@ runner = CliRunner()
 
 
 @pytest.fixture
-def home(tmp_path: Path) -> Iterator[Path]:
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    # Wide, so `doctor` does not wrap a detail out of reach of an assertion.
+    monkeypatch.setenv("COLUMNS", "400")
     (tmp_path / "Downloads").mkdir()
     (tmp_path / "Documentos" / "_triagem").mkdir(parents=True)
     (tmp_path / "Documentos" / "nf").mkdir(parents=True)
@@ -315,3 +317,63 @@ class TestExport:
         document = json.loads(invoke(home, "export").stdout)
 
         assert "52998224725" in json.dumps(document)
+
+
+class TestDoctor:
+    """What `doctor` says about privacy, and which of it is fatal.
+
+    Consent and the API key are fatal where a down Ollama is not, and the
+    difference is real: a model that is not running sends files to triage with
+    a reason, while these are a configuration asking for something ordo will
+    refuse to do at all.
+    """
+
+    def test_a_remote_provider_without_consent_is_a_problem(self, home: Path) -> None:
+        result = invoke(home, "doctor", extra=REMOTE)
+
+        assert result.exit_code == 1
+        assert "no consent record" in result.stdout
+        assert "ordo consent" in result.stdout
+
+    def test_consent_that_matches_is_reported_as_agreed(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("ORDO_API_KEY", "sk-test")
+        invoke(home, "consent", extra=REMOTE, stdin="agree\n")
+
+        result = invoke(home, "doctor", extra=REMOTE)
+
+        assert "still matches this configuration" in result.stdout
+
+    def test_a_missing_api_key_names_the_variable(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("ORDO_API_KEY", raising=False)
+        invoke(home, "consent", extra=REMOTE, stdin="agree\n")
+
+        result = invoke(home, "doctor", extra=REMOTE)
+
+        assert result.exit_code == 1
+        assert "ORDO_API_KEY" in result.stdout
+        assert "never from the config file" in result.stdout
+
+    def test_it_does_not_contact_the_provider(self, home: Path) -> None:
+        """A diagnostic that phones a third party has told it something."""
+        result = invoke(home, "doctor", extra=REMOTE)
+
+        assert "Reachability is not tested" in result.stdout
+
+    def test_redaction_is_always_reported(self, home: Path) -> None:
+        result = invoke(home, "doctor")
+        assert "ordo extract --redact" in result.stdout
+
+    def test_retention_says_how_long_things_are_kept(self, home: Path) -> None:
+        result = invoke(home, "doctor")
+        assert "kept for 180 days" in result.stdout
+
+    def test_a_local_provider_asks_for_no_consent(self, home: Path) -> None:
+        """Nothing leaves, so there is nothing to have agreed to."""
+        local = "\n[classify]\nenabled = true\n"
+        result = invoke(home, "doctor", extra=local)
+
+        assert "consent" not in result.stdout
