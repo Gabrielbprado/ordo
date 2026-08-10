@@ -1,0 +1,284 @@
+"""End-to-end tests for assisted mode and `ordo review`.
+
+A real config file, a real journal, real files being moved — and, for the
+interactive walk, real keystrokes fed through the runner's stdin. The wiring is
+the point: a queue nothing drains, or a rejection nothing remembers, would pass
+every unit test in the tree and still be a feature that does not work.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from ordo.cli.main import app
+
+runner = CliRunner()
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """A self-contained home directory, isolated from the real one."""
+    root = tmp_path / "home"
+    (root / "Downloads").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(root))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(root / ".config"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(root / ".local" / "share"))
+    monkeypatch.setenv("ORDO_STATE_DIR", str(root / ".local" / "share" / "ordo"))
+    monkeypatch.setenv("COLUMNS", "200")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: root))
+    yield root
+
+
+def invoke(*args: str, keys: str | None = None) -> str:
+    result = runner.invoke(app, list(args), input=keys)
+    assert result.exit_code == 0, f"`ordo {' '.join(args)}` failed:\n{result.output}"
+    return result.output
+
+
+def invoke_failing(*args: str, keys: str | None = None) -> str:
+    result = runner.invoke(app, list(args), input=keys)
+    assert result.exit_code != 0, f"`ordo {' '.join(args)}` should have failed:\n{result.output}"
+    return result.output
+
+
+def assisted(home: Path) -> None:
+    """Initialize a home and put it in assisted mode."""
+    invoke("init", "--yes")
+    config = home / ".config" / "ordo" / "config.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8").replace('mode = "shadow"', 'mode = "assisted"'),
+        encoding="utf-8",
+    )
+
+
+def download(home: Path, name: str = "foto.png", content: str = "imagem") -> Path:
+    path = home / "Downloads" / name
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def queue_one(home: Path, name: str = "foto.png") -> Path:
+    """Scan a single download in assisted mode, leaving it queued."""
+    target = download(home, name)
+    invoke("scan", str(home / "Downloads"), "--apply")
+    return target
+
+
+class TestQueueing:
+    def test_an_assisted_scan_queues_instead_of_moving(self, home: Path) -> None:
+        assisted(home)
+        target = download(home)
+
+        output = invoke("scan", str(home / "Downloads"), "--apply")
+
+        assert "awaiting_approval" in output, "the state column must say what the journal holds"
+        assert target.exists(), "assisted mode moves nothing on its own"
+
+
+class TestListing:
+    def test_the_list_shows_the_queue_and_moves_nothing(self, home: Path) -> None:
+        assisted(home)
+        target = queue_one(home)
+
+        output = invoke("review", "--list")
+
+        assert "foto.png" in output
+        assert "ready" in output
+        assert "1 waiting" in output
+        assert target.exists()
+
+    def test_the_list_says_what_it_did_not_check(self, home: Path) -> None:
+        """It skips the content hash, and must not imply otherwise."""
+        assisted(home)
+        queue_one(home)
+
+        assert "only checks that they are still there" in invoke("review", "--list")
+
+    def test_the_list_marks_a_file_that_is_gone(self, home: Path) -> None:
+        assisted(home)
+        target = queue_one(home)
+        target.unlink()
+
+        output = invoke("review", "--list")
+
+        assert "no longer there" in output
+        assert "1 cannot be approved" in output
+
+    def test_an_empty_queue_in_shadow_mode_explains_why_it_is_empty(self, home: Path) -> None:
+        """Otherwise you read about `ordo review`, run it, and learn nothing."""
+        invoke("init", "--yes")
+
+        output = invoke("review")
+
+        assert "nothing is waiting" in output
+        assert "shadow" in output
+        assert 'mode = "assisted"' in output
+
+    def test_an_empty_queue_in_assisted_mode_says_only_that(self, home: Path) -> None:
+        assisted(home)
+
+        output = invoke("review")
+
+        assert "nothing is waiting" in output
+        assert "shadow" not in output
+
+
+class TestSettlingOneById:
+    def test_approving_by_id_moves_the_file_and_undo_can_reverse_it(self, home: Path) -> None:
+        assisted(home)
+        target = queue_one(home)
+
+        output = invoke("review", "--approve", "1")
+
+        assert "moved" in output
+        assert not target.exists()
+
+        invoke("undo", "--last")
+        assert target.exists(), "an approved move is an ordinary move, and reversible"
+
+    def test_approving_the_same_id_twice_moves_the_file_once(self, home: Path) -> None:
+        assisted(home)
+        queue_one(home)
+        invoke("review", "--approve", "1")
+
+        output = invoke_failing("review", "--approve", "1")
+
+        assert "not settled" in output
+        assert len(list((home / "Documents" / "imagens").iterdir())) == 1
+
+    def test_approving_a_file_that_changed_is_refused(self, home: Path) -> None:
+        assisted(home)
+        target = queue_one(home)
+        target.write_text("um documento completamente diferente", encoding="utf-8")
+
+        output = invoke_failing("review", "--approve", "1")
+
+        assert "has changed" in output
+        assert target.exists(), "a refusal moves nothing"
+
+    def test_rejecting_by_id_leaves_the_file_alone(self, home: Path) -> None:
+        assisted(home)
+        target = queue_one(home)
+
+        output = invoke("review", "--reject", "1")
+
+        assert "will not propose this again" in output
+        assert target.exists()
+
+    def test_an_unknown_id_fails_clearly(self, home: Path) -> None:
+        assisted(home)
+        assert "no operation #99" in invoke_failing("review", "--approve", "99")
+
+    def test_two_instructions_at_once_are_refused(self, home: Path) -> None:
+        assisted(home)
+        queue_one(home)
+
+        output = invoke_failing("review", "--approve", "1", "--reject", "1")
+
+        assert "one thing at a time" in output
+
+
+class TestRejectionSticks:
+    def test_a_rejected_file_is_not_queued_again_by_the_next_scan(self, home: Path) -> None:
+        """Without this, assisted mode re-asks every question you answered."""
+        assisted(home)
+        queue_one(home)
+        invoke("review", "--reject", "1")
+
+        invoke("scan", str(home / "Downloads"), "--apply")
+
+        assert "nothing is waiting" in invoke("review")
+
+    def test_editing_the_file_makes_ordo_ask_again(self, home: Path) -> None:
+        assisted(home)
+        target = queue_one(home)
+        invoke("review", "--reject", "1")
+        target.write_text("outro documento inteiramente", encoding="utf-8")
+
+        invoke("scan", str(home / "Downloads"), "--apply")
+
+        assert "1 waiting" in invoke("review", "--list")
+
+    def test_requeue_puts_a_rejected_operation_back(self, home: Path) -> None:
+        assisted(home)
+        queue_one(home)
+        invoke("review", "--reject", "1")
+
+        output = invoke("review", "--requeue", "1")
+
+        assert "back in the queue" in output
+        assert "1 waiting" in invoke("review", "--list")
+
+    def test_requeueing_something_that_was_never_rejected_fails(self, home: Path) -> None:
+        assisted(home)
+        queue_one(home)
+
+        assert "not settled" in invoke_failing("review", "--requeue", "1")
+
+
+class TestWalkingTheQueue:
+    def test_approving_on_a_and_rejecting_on_r(self, home: Path) -> None:
+        assisted(home)
+        first = download(home, "a-foto.png")
+        second = download(home, "b-foto.png", content="outra imagem")
+        invoke("scan", str(home / "Downloads"), "--apply")
+
+        output = invoke("review", keys="a\nr\n")
+
+        assert not first.exists(), "the first was approved"
+        assert second.exists(), "the second was rejected"
+        assert "1 approved, 1 rejected, 0 left in the queue" in output
+
+    def test_pressing_enter_leaves_an_operation_queued(self, home: Path) -> None:
+        """Skip is the default: the safe answer about moving a file is to not."""
+        assisted(home)
+        target = queue_one(home)
+
+        output = invoke("review", keys="\n")
+
+        assert target.exists()
+        assert "0 approved, 0 rejected, 1 left in the queue" in output
+        assert "pick up where you left off" in output
+
+    def test_quitting_leaves_the_rest_of_the_queue_alone(self, home: Path) -> None:
+        assisted(home)
+        download(home, "a-foto.png")
+        second = download(home, "b-foto.png", content="outra imagem")
+        invoke("scan", str(home / "Downloads"), "--apply")
+
+        output = invoke("review", keys="a\nq\n")
+
+        assert second.exists()
+        assert "1 approved, 0 rejected, 1 left in the queue" in output
+
+    def test_a_queued_file_that_changed_can_only_be_rejected(self, home: Path) -> None:
+        """Approve is not merely unwise here; it is unavailable."""
+        assisted(home)
+        target = queue_one(home)
+        target.write_text("um documento completamente diferente", encoding="utf-8")
+
+        output = invoke("review", keys="s\n")
+
+        assert "no longer current" in output
+        assert "[a]pprove" not in output
+        assert "[r]eject" in output
+
+    def test_with_no_terminal_it_says_so_instead_of_hanging(self, home: Path) -> None:
+        """cron, a pipe, a CI job — every alternative is non-interactive."""
+        assisted(home)
+        queue_one(home)
+
+        output = invoke_failing("review")
+
+        assert "nothing was read from the terminal" in output
+        assert "--list" in output
+
+    def test_the_walk_says_that_what_it_approved_is_reversible(self, home: Path) -> None:
+        assisted(home)
+        queue_one(home)
+
+        assert "ordo undo" in invoke("review", keys="a\n")

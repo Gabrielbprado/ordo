@@ -1,4 +1,10 @@
-"""`ordo history`, `ordo explain` and `ordo undo`."""
+"""`ordo history`, `ordo explain`, `ordo undo` and `ordo review`.
+
+The first three look backwards at what ordo did; `review` looks forward at what
+it is waiting to be allowed to do.  They share this module because they share
+`_explanation` — the same table, so that the panel you approve from and the
+panel you audit from cannot come to say different things about one operation.
+"""
 
 from __future__ import annotations
 
@@ -6,17 +12,30 @@ import re
 from datetime import UTC, datetime, timedelta
 
 import typer
+from rich.prompt import Prompt
 from rich.table import Table
 from rich.text import Text
 
 from ordo.cli.context import AppContext
-from ordo.cli.render import console, error, operations_table, shorten
+from ordo.cli.render import console, error, operations_table, queue_table, shorten
 from ordo.errors import OrdoError
 from ordo.journal.store import OperationRecord, OperationState
-from ordo.pipeline.approval import stale_reason
+from ordo.pipeline.approval import (
+    ApprovalResult,
+    approve_operation,
+    reject_operation,
+    requeue_operation,
+    stale_reason,
+)
 from ordo.pipeline.undo import undo_operation
 
-__all__ = ["explain_command", "history_command", "parse_duration", "undo_command"]
+__all__ = [
+    "explain_command",
+    "history_command",
+    "parse_duration",
+    "review_command",
+    "undo_command",
+]
 
 _DURATION = re.compile(r"^\s*(\d+)\s*([smhd])\s*$", re.IGNORECASE)
 _UNITS = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}
@@ -208,3 +227,203 @@ def _targets(
 
     error("say what to undo: an id, --last, or --since 1h")
     raise typer.Exit(code=1)
+
+
+def review_command(
+    context: AppContext,
+    *,
+    list_only: bool = False,
+    approve: int | None = None,
+    reject: int | None = None,
+    requeue: int | None = None,
+) -> None:
+    """Work through the moves assisted mode queued."""
+    chosen = [
+        name
+        for name, given in (
+            ("--list", list_only),
+            ("--approve", approve is not None),
+            ("--reject", reject is not None),
+            ("--requeue", requeue is not None),
+        )
+        if given
+    ]
+    if len(chosen) > 1:
+        error(f"say one thing at a time; you asked for {' and '.join(chosen)}")
+        raise typer.Exit(code=1)
+
+    if approve is not None:
+        _settle_one(context, approve, action="approve")
+        return
+    if reject is not None:
+        _settle_one(context, reject, action="reject")
+        return
+    if requeue is not None:
+        _settle_one(context, requeue, action="requeue")
+        return
+
+    queue = context.journal.awaiting_approval()
+    if not queue:
+        _explain_an_empty_queue(context)
+        return
+
+    if list_only:
+        _list_queue(context, queue)
+        return
+
+    _walk_queue(context, queue)
+
+
+def _explain_an_empty_queue(context: AppContext) -> None:
+    """Say why it is empty, because the likeliest reason is not obvious.
+
+    Somebody reads about `ordo review`, runs it, and is told nothing is
+    waiting. If the configuration is still in shadow mode then nothing ever
+    will be, and the command that reports the emptiness is the right place to
+    say so.
+    """
+    console.print("[dim]nothing is waiting for approval.[/dim]")
+    try:
+        mode = context.config.mode
+    except OrdoError:  # pragma: no cover — `doctor` is where a broken config is reported
+        return
+    if mode == "assisted":
+        return
+    console.print(
+        f"\nYour configuration is in [bold]{mode}[/bold] mode, which queues nothing. "
+        f'Set mode = "assisted" in {shorten(context.config_path)} to have ordo '
+        "ask before it moves anything."
+    )
+
+
+def _list_queue(context: AppContext, queue: list[OperationRecord]) -> None:
+    """Show the queue and change nothing at all.
+
+    The staleness check here skips the content hash. Re-reading every queued
+    file in full would turn looking at a backlog into minutes of disk, and the
+    footer says outright that this is what was and was not checked — rather
+    than implying a guarantee `--list` did not pay for.
+    """
+    entries = [
+        (record, stale_reason(record, config=context.config, verify_content=False))
+        for record in queue
+    ]
+    console.print(queue_table(entries))
+
+    blocked = sum(1 for _, reason in entries if reason is not None)
+    console.print(f"\n{len(entries)} waiting. Run [bold]ordo review[/bold] to work through them.")
+    if blocked:
+        console.print(f"[yellow]{blocked} cannot be approved as they stand.[/yellow]")
+    console.print(
+        Text(
+            "`ordo review` re-reads each file's contents before it moves it; "
+            "this list only checks that they are still there.",
+            style="dim",
+        )
+    )
+
+
+def _walk_queue(context: AppContext, queue: list[OperationRecord]) -> None:
+    """Ask about each queued operation in turn, oldest first."""
+    approved = rejected = 0
+
+    for record in queue:
+        # Computed here rather than up front: working a long queue takes
+        # minutes, and the world moves while you are reading.
+        stale = stale_reason(record, config=context.config)
+        console.print()
+        console.print(_explanation(record, stale=stale))
+
+        answer = _ask(stale=stale)
+        if answer == "q":
+            break
+        if answer == "s":
+            continue
+
+        if answer == "a":
+            result = approve_operation(record, journal=context.journal, config=context.config)
+            approved += _report(result)
+        else:
+            result = reject_operation(record, journal=context.journal)
+            rejected += _report(result)
+
+    _summarize(len(queue), approved=approved, rejected=rejected)
+
+
+def _ask(*, stale: str | None) -> str:
+    """One keystroke, defaulting to doing nothing.
+
+    Skip is the default because the safe answer to a prompt about moving
+    somebody's file is to leave it alone — the same argument shadow mode makes,
+    applied to a keystroke.  A stale operation is not offered `approve`, since
+    it is not available rather than merely unwise.
+    """
+    choices = ["r", "s", "q"] if stale is not None else ["a", "r", "s", "q"]
+    offered = "  ".join(
+        label
+        for key, label in (("a", "[a]pprove"), ("r", "[r]eject"), ("s", "[s]kip"), ("q", "[q]uit"))
+        if key in choices
+    )
+    console.print(Text(f"  {offered}", style="dim"))
+    try:
+        return Prompt.ask("what now", choices=choices, default="s", console=console)
+    except EOFError:
+        # No terminal: cron, a pipe, a CI job.  Every alternative is
+        # non-interactive, so name them rather than looping on a closed stdin.
+        error("nothing was read from the terminal, and `ordo review` asks about each file.")
+        console.print(
+            Text(
+                "Use --list to see the queue, or --approve/--reject with an id.",
+                style="dim",
+            )
+        )
+        raise typer.Exit(code=1) from None
+
+
+def _settle_one(context: AppContext, operation_id: int, *, action: str) -> None:
+    """Approve, reject or requeue exactly one operation, without asking."""
+    record = context.journal.get(operation_id)
+    if record is None:
+        error(f"there is no operation #{operation_id}")
+        raise typer.Exit(code=1)
+
+    if action == "approve":
+        result = approve_operation(record, journal=context.journal, config=context.config)
+    elif action == "reject":
+        result = reject_operation(record, journal=context.journal)
+    else:
+        result = requeue_operation(record, journal=context.journal)
+
+    _report(result)
+    if not result.settled:
+        raise typer.Exit(code=1)
+
+
+def _report(result: ApprovalResult) -> int:
+    """Print one outcome, and return whether it settled, for counting."""
+    if result.outcome == "applied":
+        verb = "de-duplicated" if result.deduplicated else "moved"
+        console.print(
+            f"[green]✓[/green] #{result.operation_id} {verb} → {shorten(result.final_path)}"  # type: ignore[arg-type]
+        )
+    elif result.outcome == "rejected":
+        console.print(
+            f"[dim]•[/dim] #{result.operation_id} rejected; ordo will not propose this again."
+        )
+    elif result.outcome == "requeued":
+        console.print(
+            f"[green]✓[/green] #{result.operation_id} is back in the queue; "
+            "run `ordo review` to decide on it."
+        )
+    else:
+        console.print(f"[yellow]•[/yellow] #{result.operation_id} not settled: {result.refusal}")
+    return int(result.settled)
+
+
+def _summarize(total: int, *, approved: int, rejected: int) -> None:
+    remaining = total - approved - rejected
+    console.print(f"\n{approved} approved, {rejected} rejected, {remaining} left in the queue.")
+    if approved:
+        console.print(Text("Everything approved is reversible with `ordo undo`.", style="dim"))
+    if remaining:
+        console.print(Text("Run `ordo review` again to pick up where you left off.", style="dim"))

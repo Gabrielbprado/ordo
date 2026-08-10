@@ -203,7 +203,11 @@ def queue_table(entries: Sequence[tuple[OperationRecord, str | None]]) -> Table:
     table.add_column("status", overflow="fold")
 
     for record, stale in entries:
-        status = Text("ready", style="green") if stale is None else Text(stale, style="yellow")
+        status = (
+            Text("ready", style="green")
+            if stale is None
+            else Text(_without_the_source_path(stale, record), style="yellow")
+        )
         table.add_row(
             str(record.id),
             Text(record.source_name),
@@ -213,3 +217,15 @@ def queue_table(entries: Sequence[tuple[OperationRecord, str | None]]) -> Table:
             status,
         )
     return table
+
+
+def _without_the_source_path(reason: str, record: OperationRecord) -> str:
+    """Drop the leading path from a staleness reason, for a table cell.
+
+    The reasons name the file because they are also printed on their own, where
+    nothing else says which file is meant.  In a row that already has a `from`
+    column, repeating an absolute path costs three wrapped lines and adds
+    nothing.
+    """
+    prefix = f"{record.source_path} "
+    return reason[len(prefix) :] if reason.startswith(prefix) else reason

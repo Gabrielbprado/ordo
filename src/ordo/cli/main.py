@@ -13,7 +13,12 @@ from ordo.cli.commands.inspect import extract_command
 from ordo.cli.commands.organize import run_command, scan_command
 from ordo.cli.commands.privacy import consent_command, export_command, purge_command
 from ordo.cli.commands.report import stats_command
-from ordo.cli.commands.review import explain_command, history_command, undo_command
+from ordo.cli.commands.review import (
+    explain_command,
+    history_command,
+    review_command,
+    undo_command,
+)
 from ordo.cli.commands.setup import doctor_command, init_command
 from ordo.cli.context import AppContext, resolve_state_dir
 from ordo.cli.render import console, error
@@ -180,6 +185,34 @@ def extract(
 ) -> None:
     """Show exactly what ordo would read out of a file, and nothing more."""
     extract_command(ctx.obj, path, as_json=as_json, raw=raw, redact=redact, max_chars=max_chars)
+
+
+@app.command("review")
+def review(
+    ctx: typer.Context,
+    list_only: Annotated[
+        bool, typer.Option("--list", help="Show the queue and change nothing.")
+    ] = False,
+    approve: Annotated[
+        int | None,
+        typer.Option("--approve", metavar="ID", help="Approve one operation.", show_default=False),
+    ] = None,
+    reject: Annotated[
+        int | None,
+        typer.Option("--reject", metavar="ID", help="Reject one operation.", show_default=False),
+    ] = None,
+    requeue: Annotated[
+        int | None,
+        typer.Option(
+            "--requeue",
+            metavar="ID",
+            help="Put a rejected operation back in the queue.",
+            show_default=False,
+        ),
+    ] = None,
+) -> None:
+    """Work through the moves assisted mode queued for your approval."""
+    review_command(ctx.obj, list_only=list_only, approve=approve, reject=reject, requeue=requeue)
 
 
 @app.command("stats")
