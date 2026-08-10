@@ -592,7 +592,7 @@ class Journal:
             return cursor.rowcount
 
     def purge_everything(self) -> tuple[int, int]:
-        """Erase every operation *and* every remembered classification.
+        """Erase every operation, every remembered classification and every vector.
 
         The two deletions are one transaction because they are one act.  A
         purge that emptied `operations` and left `classifications` behind would
@@ -608,6 +608,13 @@ class Journal:
         Both tables are declared in `journal.schema`, so this module is their
         owner; the cache is a view over one of them.
 
+        `embeddings` goes with them for the same reason and not by analogy: a
+        vector is a lossy picture of one of your documents, and one left behind
+        after a purge is a picture of a document ordo has just claimed to have
+        forgotten.  It is counted with the classifications rather than reported
+        separately, because to the person running `ordo purge` they are one
+        thing — what ordo knew about the contents of a file.
+
         Replaces the earlier `purge_all`, which touched only `operations`.
         """
         with self.transaction() as cursor:
@@ -615,6 +622,8 @@ class Journal:
             operations = cursor.rowcount
             cursor.execute("DELETE FROM classifications")
             classifications = cursor.rowcount
+            cursor.execute("DELETE FROM embeddings")
+            classifications += cursor.rowcount
         with self._lock:
             self._connection.execute("VACUUM")
         return operations, classifications

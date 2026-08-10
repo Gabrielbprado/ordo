@@ -348,6 +348,29 @@ class ClassifyConfig(_Strict):
     failure_threshold: int = Field(default=3, ge=1, le=100)
     cooldown_seconds: float = Field(default=60.0, gt=0, le=3600)
 
+    #: Answer by resemblance to what you already filed, before asking the
+    #: model.  Off by default like everything that reads documents, and worth
+    #: nothing at all until there are filed documents to resemble — which is
+    #: why it belongs after a few rounds of `ordo review` rather than on a
+    #: fresh install.
+    neighbours: bool = False
+    #: Always local: an embedding is a lossy picture of a document, so sending
+    #: one would need the consent machinery a classification needs, and there
+    #: is deliberately no remote embedder to point this at.
+    embedding_model: str = Field(default="bge-m3", min_length=1, max_length=120)
+    #: How many filed documents vote.  Small on purpose: a downloads folder
+    #: holds a handful of examples per kind, and a wide window reaches past
+    #: them into documents that merely share a vocabulary.
+    neighbour_count: int = Field(default=5, ge=1, le=50)
+    #: How close the nearest has to be before any of it means anything.  Below
+    #: this the layer abstains and the model is asked, which costs a second and
+    #: is always available — so the safe direction here is up.
+    neighbour_threshold: float = Field(default=0.75, ge=0, le=1)
+    #: What share of the similarity-weighted vote the winner needs.  Two
+    #: categories at similar distance is precisely the case where guessing is
+    #: worst, so a split neighbourhood declines rather than picking.
+    neighbour_agreement: float = Field(default=0.6, ge=0, le=1)
+
     @field_validator("host")
     @classmethod
     def _host_must_be_http(cls, value: str) -> str:

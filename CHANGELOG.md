@@ -186,6 +186,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before reaching a heading. A presentation is read slide by slide, in slide
   order, under one shared budget. `.doc` and `.xls` stay out: they are OLE2
   binaries, and nothing in that module applies to them.
+- **A layer that answers by resemblance to what you already filed.** With
+  `classify.neighbours = true`, the excerpt is embedded locally and compared
+  against documents already filed; if the nearest agree and are close enough,
+  that is the answer, and the classifier is never asked. It sits after the
+  cache and before the model, because it costs one small embedding where the
+  model costs a full generation.
+- **What teaches it is what you let stand.** The examples come from a join to
+  operations in state `applied`, so a move you undo — or reject in `ordo
+  review` — stops being an example the moment you correct it, with nothing
+  needing to be told. That is also why it is worth nothing on a fresh install
+  and gets better every time the queue is worked.
+- **It abstains rather than guesses.** The nearest neighbour has to clear a
+  similarity floor, the winner has to take a majority of the weighted vote, and
+  the winning slug has to still be declared — the same closed-set rule the
+  model's answer is held to. Any of those failing costs milliseconds and falls
+  through to the classifier.
+- **No remote embedder, on purpose.** A vector is a lossy picture of a
+  document, so sending one would need the consent machinery a classification
+  needs; building a second copy of that to save a second of inference is not a
+  trade worth making. Vectors expire with `retention_days` and `ordo purge`
+  erases them, for the same reason the cached `reasoning` does.
+- Journal schema 5: an `embeddings` table, keyed on content *and* model, since
+  vectors from two models cannot be compared and must never meet in the same
+  neighbourhood.
+- `ordo stats` reports how many filed documents resemblance can answer from,
+  and `ordo doctor` says when that number is zero and why.
 - **Scanned PDFs are read by OCR.** `pdf.py` has said since phase two that a
   PDF with no text layer "is probably a scan", and called that the hook a
   future OCR extractor would plug into. This is that extractor: `pdftoppm`

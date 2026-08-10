@@ -108,8 +108,33 @@ _V4 = """
 ALTER TABLE operations ADD COLUMN rejected_at TEXT;
 """
 
+_V5 = """
+-- One vector per piece of content, for the layer that answers by resemblance.
+--
+-- Deliberately no category column.  The label comes from joining to
+-- `operations` on the content hash and taking the ones that ended `applied`,
+-- so what teaches this layer is exactly what the user let stand: undo a move
+-- or reject it in `ordo review` and it stops being an example, without
+-- anything here having to be told.
+--
+-- Keyed on content and model together, because a vector from one embedding
+-- model cannot be compared with a vector from another and the two must never
+-- meet in the same neighbourhood.
+CREATE TABLE embeddings (
+    content_hash TEXT NOT NULL,
+    model        TEXT NOT NULL,
+    dimensions   INTEGER NOT NULL,
+    vector       BLOB NOT NULL,
+    redacted     INTEGER NOT NULL DEFAULT 0,
+    created_at   TEXT NOT NULL,
+    PRIMARY KEY (content_hash, model)
+);
+
+CREATE INDEX embeddings_created_at_idx ON embeddings (created_at);
+"""
+
 #: Ordered list of migration scripts.  Index + 1 is the schema version each
 #: one produces.
-MIGRATIONS: tuple[str, ...] = (_V1, _V2, _V3, _V4)
+MIGRATIONS: tuple[str, ...] = (_V1, _V2, _V3, _V4, _V5)
 
 SCHEMA_VERSION = len(MIGRATIONS)

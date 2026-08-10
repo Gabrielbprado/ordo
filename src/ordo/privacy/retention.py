@@ -33,6 +33,7 @@ from datetime import datetime
 from ordo.config.models import Config
 from ordo.errors import OrdoError
 from ordo.journal.cache import ClassificationCache
+from ordo.journal.embeddings import EmbeddingStore
 from ordo.journal.store import Journal
 
 __all__ = [
@@ -115,6 +116,10 @@ def purge_older_than(
     _refuse_if_pending(journal)
     operations = journal.purge_older_than(days, now=now)
     classifications = ClassificationCache(journal).purge_older_than(days, now=now)
+    # On the same clock, and for the same reason: a vector is derived from the
+    # same text the cached answer is about, so outliving it would make
+    # `retention_days` mean less than it says.
+    classifications += EmbeddingStore(journal).purge_older_than(days, now=now)
     return PurgeReport(
         operations=operations,
         classifications=classifications,

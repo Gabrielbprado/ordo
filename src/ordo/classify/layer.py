@@ -22,7 +22,9 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from ordo.classify.embed import Embedder
 from ordo.classify.engine import Engine
+from ordo.classify.neighbours import NeighbourLayer
 from ordo.classify.prompt import effective_prompt_version
 from ordo.classify.providers import (
     CircuitBreaker,
@@ -36,6 +38,7 @@ from ordo.errors import ConsentError
 from ordo.extract.registry import build_registry
 from ordo.extract.runner import limits_from_config
 from ordo.journal.cache import ClassificationCache
+from ordo.journal.embeddings import EmbeddingStore
 from ordo.journal.store import Journal
 from ordo.pipeline.decision import Decision, FileCandidate
 from ordo.pipeline.router import RouteOutcome
@@ -59,6 +62,9 @@ class ContentClassifier:
     #: `None` disables remembering entirely.  Correct either way — the cache is
     #: an optimization, never a source of truth.
     cache: ClassificationCache | None = None
+    #: Where the resemblance layer's vectors are kept.  `None` when that layer
+    #: is off, and then nothing is embedded and nothing is stored.
+    embeddings: EmbeddingStore | None = None
     #: Whether the model's prose about the document may be stored.  A cache
     #: entry is still worth keeping without it: the destination, the slug and
     #: the confidence are what save the next inference.
@@ -89,7 +95,20 @@ class ContentClassifier:
         if remembered is not None:
             return RouteOutcome(decision=remembered, content_hash=digest)
 
-        outcome = self.engine.classify(candidate.path)
+        outcome = self.engine.classify(candidate.path, content_hash=digest)
+
+        # Stored whatever the answer was, and stored even when resemblance had
+        # none: a document nothing could place today is exactly the example
+        # that places the next one.  It only becomes an example once its move
+        # is `applied`, which the join in `EmbeddingStore.nearest` enforces.
+        if self.embeddings is not None and outcome.vector is not None:
+            self.embeddings.put(
+                content_hash=digest,
+                model=self.engine.neighbours.embedder.model,  # type: ignore[union-attr]
+                vector=outcome.vector,
+                redacted=self.engine.redactor is not None,
+            )
+
         if self.cache is not None:
             self.cache.put(
                 content_hash=digest,
@@ -177,6 +196,7 @@ def build_content_layer(
             breaker=breaker,
         )
 
+    neighbours = _neighbour_layer(config, journal)
     engine = Engine(
         provider=provider,
         taxonomy=build_taxonomy(config),
@@ -189,12 +209,35 @@ def build_content_layer(
         confidence_threshold=config.classify.confidence_threshold,
         timeout_seconds=config.classify.timeout_seconds,
         redactor=_redactor_for(provider, config),
+        neighbours=neighbours,
     )
     cache = ClassificationCache(journal) if config.classify.cache else None
     return ContentClassifier(
         engine=engine,
         cache=cache,
+        embeddings=EmbeddingStore(journal) if neighbours is not None else None,
         keep_reasoning=config.privacy.keep_reasoning,
+    )
+
+
+def _neighbour_layer(config: Config, journal: Journal) -> NeighbourLayer | None:
+    """Assemble the resemblance layer, or `None` when it is off.
+
+    Always pointed at `classify.host`, which is Ollama on this machine, and
+    never at `classify.provider`: there is no remote embedder to point it at,
+    on purpose.  An embedding is a lossy picture of a document, so sending one
+    would need the consent machinery a classification needs, and building a
+    second copy of that to save a second of inference is not a trade worth
+    making.
+    """
+    if not config.classify.neighbours:
+        return None
+    return NeighbourLayer(
+        embedder=Embedder(model=config.classify.embedding_model, host=config.classify.host),
+        store=EmbeddingStore(journal),
+        count=config.classify.neighbour_count,
+        threshold=config.classify.neighbour_threshold,
+        agreement=config.classify.neighbour_agreement,
     )
 
 

@@ -17,12 +17,13 @@ from rich.table import Table
 from ordo.cli.context import AppContext
 from ordo.cli.render import console, source_label
 from ordo.journal.cache import ClassificationCache
+from ordo.journal.embeddings import EmbeddingStore
 
 __all__ = ["stats_command"]
 
 #: The order layers are printed in: the cascade's own order, cheapest first, so
 #: the shape of the table matches the shape of the pipeline.
-_SOURCE_ORDER = ("rule", "cache", "llm_local", "llm_remote", "fallback")
+_SOURCE_ORDER = ("rule", "cache", "neighbours", "llm_local", "llm_remote", "fallback")
 
 
 def stats_command(context: AppContext) -> None:
@@ -44,6 +45,11 @@ def stats_command(context: AppContext) -> None:
     if entries or reuses:
         console.print()
         console.print(_cache_line(entries, reuses))
+
+    model = context.config.classify.embedding_model
+    stored, usable = EmbeddingStore(journal).totals(model=model)
+    if stored:
+        console.print(_neighbour_line(stored, usable))
 
 
 def _layers_table(by_source: dict[str, int], total: int) -> Table:
@@ -70,6 +76,22 @@ def _categories_table(by_category: dict[str, int], total: int) -> Table:
     for category, count in by_category.items():
         table.add_row(category, str(count), f"{count / total:.0%}")
     return table
+
+
+def _neighbour_line(stored: int, usable: int) -> str:
+    """What the resemblance layer can actually answer from.
+
+    The two numbers differ for an ordinary reason worth naming: a document
+    becomes an example only once its move has been applied.  In shadow mode the
+    first grows and the second stays at zero, and reporting only the first
+    would suggest the layer had something to work with when it had nothing.
+    """
+    if usable == 0:
+        return (
+            f"[dim]{stored} document(s) embedded, none filed yet — resemblance "
+            "starts answering once moves are applied.[/dim]"
+        )
+    return f"[dim]{usable} filed document(s) available to answer by resemblance.[/dim]"
 
 
 def _cache_line(entries: int, reuses: int) -> str:

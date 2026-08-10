@@ -25,6 +25,7 @@ from ordo.errors import ConfigError, ConsentError, JournalError, OrdoError
 from ordo.extract.builtins.pdf import PDF_TOOL, POPPLER_HINT
 from ordo.extract.registry import Registry, build_registry
 from ordo.extract.sandbox import tool_available
+from ordo.journal.embeddings import EmbeddingStore
 from ordo.journal.reconcile import reconcile
 from ordo.journal.store import TERMINAL_STATES, Journal
 from ordo.pipeline.approval import stale_reason
@@ -232,6 +233,7 @@ def _run_checks(context: AppContext) -> list[Check]:
     checks.extend(_check_classification(config))
     checks.extend(_check_privacy(context, config))
     checks.append(_check_trash())
+    checks.extend(_check_neighbours(context, config))
     checks.extend(_check_journal(context, config))
     _sweep_expired(context, config)
     return checks
@@ -596,6 +598,22 @@ def _check_trash() -> Check:
     except OrdoError as exc:  # pragma: no cover — only on a broken home
         return Check("trash", ok=False, detail=str(exc))
     return Check("trash", ok=True, detail=f"{shorten(root)} — nothing is ever really deleted")
+
+
+def _check_neighbours(context: AppContext, config: Config) -> list[Check]:
+    """Whether the resemblance layer is on, and whether it has anything yet."""
+    if not config.classify.neighbours:
+        return []
+    model = config.classify.embedding_model
+    try:
+        _, usable = EmbeddingStore(context.journal).totals(model=model)
+    except OrdoError as exc:  # pragma: no cover — the journal check reports it
+        return [Check("resemblance", ok=False, detail=str(exc))]
+
+    detail = f"{model} on this machine — {usable} filed document(s) to compare against"
+    if usable == 0:
+        detail += ". It answers nothing until moves are applied; the model is still asked."
+    return [Check("resemblance", ok=True, detail=detail, fatal=False)]
 
 
 def _check_journal(context: AppContext, config: Config) -> list[Check]:

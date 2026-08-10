@@ -32,10 +32,11 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 
+from ordo.classify.neighbours import NeighbourLayer
 from ordo.classify.prompt import (
     PROMPT_VERSION,
     build_messages,
@@ -81,6 +82,12 @@ class ClassificationOutcome:
     completion_tokens: int = 0
     attempts: int = 0
     extraction: ExtractionOutcome | None = None
+    #: The excerpt's embedding, when the resemblance layer computed one.
+    #: Carried out rather than stored here because the caller owns the journal
+    #: — and it is carried out even when resemblance had no answer, since a
+    #: document nobody could place today is exactly the example that places the
+    #: next one, and embedding it twice would be paying twice.
+    vector: list[float] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +137,11 @@ class Engine:
     #: `__post_init__`.  Last, with a default, so that every existing positional
     #: construction keeps working.
     redactor: Redactor | None = None
+    #: The resemblance layer, or `None` when it is off.  Asked before the
+    #: provider, because it costs one small embedding where the provider costs
+    #: a full generation.  Last, with a default, for the same reason `redactor`
+    #: is: every existing construction keeps working.
+    neighbours: NeighbourLayer | None = None
 
     def __post_init__(self) -> None:
         """Refuse, at construction, an engine that would send text in clear.
@@ -148,7 +160,7 @@ class Engine:
             )
             raise ConsentError(msg)
 
-    def classify(self, path: Path) -> ClassificationOutcome:
+    def classify(self, path: Path, *, content_hash: str | None = None) -> ClassificationOutcome:
         """Decide where `path` belongs, or say why it goes to triage.
 
         Never raises for an ordinary failure.  `SafetyError` from below is the
@@ -162,18 +174,38 @@ class Engine:
             reason = extraction.failure or "nothing could be read from the file"
             return self._triage(reason, extraction=extraction, started=started)
 
-        return self._ask(path, extraction, started=started)
+        outbound = self._outbound(path, extraction)
+
+        # Resemblance first, and the excerpt is built before either is tried so
+        # that both see exactly the same text — including the redaction, if it
+        # is on.  A layer allowed to read more than the model reads would be a
+        # second, quieter answer to the question the consent panel enumerates.
+        if self.neighbours is not None:
+            verdict, vector = self.neighbours.decide(
+                outbound.excerpt,
+                allowed=self.taxonomy.slugs,
+                skip=content_hash,
+            )
+            if verdict is not None:
+                return ClassificationOutcome(
+                    decision=verdict.as_decision(model=self.neighbours.embedder.model),
+                    extraction=extraction,
+                    duration_ms=_elapsed(started),
+                    vector=vector,
+                )
+            return replace(self._ask(extraction, outbound=outbound, started=started), vector=vector)
+
+        return self._ask(extraction, outbound=outbound, started=started)
 
     def _ask(
         self,
-        path: Path,
         extraction: ExtractionOutcome,
         *,
+        outbound: Outbound,
         started: float,
     ) -> ClassificationOutcome:
         """Put the question, once, then once more with the complaint."""
         assert extraction.text is not None
-        outbound = self._outbound(path, extraction)
         system = render_system_prompt(self.taxonomy, self.config, redacted=outbound.redacted)
         user = render_user_prompt(
             name=outbound.name,

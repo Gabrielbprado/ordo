@@ -19,7 +19,7 @@ __all__ = ["Decision", "DecisionSource", "FileCandidate"]
 #: Which layer of the cascade produced a decision.  Recorded in the journal so
 #: `ordo explain` can say why a file went where it did, and `ordo stats` can
 #: show how often the expensive layers are needed at all.
-DecisionSource = Literal["rule", "cache", "llm_local", "llm_remote", "fallback"]
+DecisionSource = Literal["rule", "cache", "neighbours", "llm_local", "llm_remote", "fallback"]
 
 
 @dataclass(frozen=True, slots=True)

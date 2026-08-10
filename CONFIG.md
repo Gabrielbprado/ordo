@@ -266,6 +266,11 @@ Asking a local model where a file belongs, when no rule matched.
 | `cache` | bool | `true` | Remember answers, so the same content is never paid for twice. |
 | `failure_threshold` | int | `3` | Consecutive failures before ordo stops asking for a while. |
 | `cooldown_seconds` | float | `60` | How long it stops for. |
+| `neighbours` | bool | `false` | Answer by resemblance to what you already filed, before asking the model. |
+| `embedding_model` | str | `"bge-m3"` | The local embedding model. Always local; there is no remote embedder. |
+| `neighbour_count` | int | `5` | How many filed documents vote. |
+| `neighbour_threshold` | float | `0.75` | How close the nearest has to be before any of it counts. |
+| `neighbour_agreement` | float | `0.6` | What share of the weighted vote the winner needs. |
 
 **Off by default, on purpose.** A feature that reads your documents should be
 switched on deliberately rather than inherited from an installer — the same
@@ -290,6 +295,32 @@ the extracted text, ordo falls back to the file's modification time.
 **Everything that goes wrong goes to triage, with the reason recorded.** A
 daemon that is not running, a model that answers with prose, a file nothing
 could be read from — `ordo explain <id>` will say which it was.
+
+### Answering by resemblance
+
+With `neighbours = true`, ordo embeds the excerpt with a local embedding model
+and looks at the documents most like it before asking the classifier. If those
+agree and are close enough, it answers from them; otherwise it stays quiet and
+the model is asked exactly as before. The eleventh duty roster of the year is
+not a new question, and this is what stops it being priced like one.
+
+**It learns from what you let stand.** The examples are moves that reached
+`applied` — so a move you undo, or reject in `ordo review`, stops teaching
+anything the moment you correct it. That is why this belongs after a few
+rounds of assisted mode rather than on a fresh install: with nothing filed it
+answers nothing, and `ordo doctor` says so rather than implying otherwise.
+
+**It abstains readily.** The nearest neighbour must clear
+`neighbour_threshold`, the winner must take `neighbour_agreement` of the
+similarity-weighted vote, and the winning category must still be declared in
+this file — the same closed-set rule the model's answer is held to. Failing any
+of those costs a few milliseconds and falls through to the classifier.
+
+**Always local.** An embedding is a lossy picture of your document, not a
+summary of it, so sending one would need the same consent a classification
+needs. Rather than build a second copy of that machinery, there is deliberately
+no remote embedder. The vectors are stored in the journal, expire with
+`retention_days` like everything else, and `ordo purge` erases them.
 
 ### `local` and `remote`
 

@@ -50,6 +50,7 @@ _STATE_STYLES = {
 _SOURCE_LABELS = {
     "rule": "rule",
     "cache": "cache",
+    "neighbours": "resemblance",
     "llm_local": "local model",
     "llm_remote": "remote model",
     "fallback": "nothing was confident",
