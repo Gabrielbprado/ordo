@@ -98,9 +98,13 @@ def run(
         bool,
         typer.Option("--dry-run", help="Only show the decision; move nothing."),
     ] = False,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Organize it even if the guards would skip it."),
+    ] = False,
 ) -> None:
     """Show the decision for one file, and the reasoning behind it."""
-    run_command(ctx.obj, path, dry_run=dry_run)
+    run_command(ctx.obj, path, dry_run=dry_run, force=force)
 
 
 @app.command("scan")

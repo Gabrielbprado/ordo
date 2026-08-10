@@ -12,7 +12,7 @@ from ordo.classify.layer import build_content_layer
 from ordo.cli.context import AppContext
 from ordo.cli.render import console, decision_panel, error, shorten, warn
 from ordo.config.models import Config, WatchFolder
-from ordo.errors import OrdoError, SafetyError
+from ordo.errors import OrdoError
 from ordo.pipeline.decision import FileCandidate
 from ordo.pipeline.executor import execute
 from ordo.pipeline.planner import plan_operation
@@ -27,14 +27,34 @@ def _shadowed(config: Config) -> Config:
     return config.model_copy(update={"mode": "shadow"})
 
 
-def run_command(context: AppContext, path: Path, *, dry_run: bool) -> None:
+def run_command(context: AppContext, path: Path, *, dry_run: bool, force: bool = False) -> None:
     """Show — and in a non-shadow mode, carry out — the decision for one file."""
-    path = path.expanduser().resolve()
+    # The directory is resolved, the final component is not.  A plain
+    # `resolve()` follows a symlink to its target, which both defeats the
+    # symlink guard below and leaves the user's link dangling after the target
+    # is moved — `scan` refuses symlinks outright, and naming one explicitly is
+    # not consent to have something else moved instead.
+    path = path.expanduser()
+    path = path.parent.resolve() / path.name
     if not path.is_file():
         error(f"{path} is not a file.")
         raise typer.Exit(code=1)
 
     config = _shadowed(context.config) if dry_run else context.config
+
+    # The same guards `scan` applies, for the same reasons.  Without them a
+    # half-written download named `filme.mkv.part` gets hashed and moved — and
+    # `run` is the more dangerous of the two commands to skip them in, because
+    # its default is to act while `scan`'s default is to plan.
+    if not force:
+        skip = should_consider(path, _folder_for(config, path.parent))
+        if skip is not None:
+            warn(f"skipped {shorten(path)}: {skip.detail}")
+            console.print(
+                Text("Pass --force to organize it anyway.", style="dim"),
+            )
+            return
+
     _apply_retention(context, config)
     candidate = FileCandidate.from_path(path)
     content = build_content_layer(config, context.journal, state_dir=context.state_dir)
@@ -43,7 +63,10 @@ def run_command(context: AppContext, path: Path, *, dry_run: bool) -> None:
 
     try:
         operation = plan_operation(candidate, decision, config, content_hash=outcome.content_hash)
-    except SafetyError as exc:
+    except OrdoError as exc:
+        # `OrdoError` rather than `SafetyError`: planning hashes the file, so an
+        # unreadable source raises `FileSystemError`, which is not a
+        # `SafetyError` and used to escape to `main()` instead of exiting here.
         error(str(exc))
         raise typer.Exit(code=1) from exc
 
@@ -100,14 +123,20 @@ def scan_command(
             skipped[skip.code] = skipped.get(skip.code, 0) + 1
             continue
 
-        candidate = FileCandidate.from_path(path)
-        outcome = route(candidate, config, content=content)
-        decision = outcome.decision
+        # `from_path` stats the file again, so it belongs inside the guard: a
+        # file that vanishes between `should_consider` and here is one file to
+        # skip, not a reason to abandon the rest of the directory.
         try:
+            candidate = FileCandidate.from_path(path)
+            outcome = route(candidate, config, content=content)
+            decision = outcome.decision
             operation = plan_operation(
                 candidate, decision, config, content_hash=outcome.content_hash
             )
-        except (SafetyError, OrdoError) as exc:
+        except FileNotFoundError:
+            skipped["vanished"] = skipped.get("vanished", 0) + 1
+            continue
+        except (OrdoError, OSError) as exc:
             failures += 1
             rows.append((path.name, "—", "[red]error[/red]", str(exc)))
             continue
@@ -135,10 +164,31 @@ def scan_command(
 
     _print_scan(rows, directory=directory, applied=applied, failures=failures, skipped=skipped)
 
-    if not apply and rows:
+    if not rows:
+        return
+
+    if not apply:
         console.print(
             "\nNothing was moved. Review the plan above and, if it is right, run "
             f"[bold]ordo scan {shorten(directory)} --apply[/bold]."
+        )
+    elif config.mode == "shadow":
+        # `--apply` means "use the configured mode", not "move regardless" — a
+        # flag that could override shadow would defeat the point of shadow.
+        # But the message above sends people here, so arriving and finding
+        # nothing moved and nothing said is a dead end, and it is the first
+        # thing a new user does.
+        console.print(
+            "\n[yellow]Nothing was moved:[/yellow] your configuration is still in "
+            "[bold]shadow[/bold] mode, which records decisions and carries none of "
+            "them out. --apply follows that setting rather than overriding it."
+        )
+        console.print(
+            Text(
+                f'To let ordo act, set mode = "auto" in {shorten(context.config_path)}. '
+                "Everything above is reversible with `ordo undo`.",
+                style="dim",
+            )
         )
 
 

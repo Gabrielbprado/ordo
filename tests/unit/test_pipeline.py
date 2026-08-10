@@ -307,6 +307,70 @@ class TestExecutor:
         assert result.record.state == "awaiting_approval"
         assert file_candidate.path.exists()
 
+    def test_recording_the_same_plan_twice_keeps_one_row(
+        self, home: Path, journal: Journal
+    ) -> None:
+        """Scanning the same folder twice is normal use, not new news.
+
+        Shadow mode exists to be run repeatedly, and the daemon will re-scan on
+        every wake-up.  A fresh row per pass turned four files scanned three
+        times into twelve rows and four facts, burying the history `ordo
+        history` is for.
+        """
+        config = build_config(home, mode="shadow")
+        file_candidate = candidate(home, "foto.png")
+        decision = route(file_candidate, config).decision
+        operation = plan_operation(file_candidate, decision, config)
+
+        first = execute(operation, journal=journal, config=config)
+        second = execute(operation, journal=journal, config=config)
+
+        assert first.record.id == second.record.id
+        assert len(journal.recent()) == 1
+
+    def test_a_changed_file_gets_its_own_row(self, home: Path, journal: Journal) -> None:
+        """Reuse is only ever for a plan that still says the same thing."""
+        config = build_config(home, mode="shadow")
+        file_candidate = candidate(home, "foto.png")
+        decision = route(file_candidate, config).decision
+        first = execute(
+            plan_operation(file_candidate, decision, config), journal=journal, config=config
+        )
+
+        changed = candidate(home, "foto.png", content="editado depois do scan")
+        second = execute(
+            plan_operation(changed, route(changed, config).decision, config),
+            journal=journal,
+            config=config,
+        )
+
+        assert first.record.id != second.record.id
+        assert len(journal.recent()) == 2
+
+    def test_an_applied_row_is_never_reused(self, home: Path, journal: Journal) -> None:
+        """A file back at a path ordo emptied is a new file, not the old one.
+
+        Matching on `applied` would silently swallow the second arrival of a
+        name the user downloads every month.
+        """
+        auto = build_config(home, mode="auto")
+        file_candidate = candidate(home, "foto.png")
+        decision = route(file_candidate, auto).decision
+        applied = execute(
+            plan_operation(file_candidate, decision, auto), journal=journal, config=auto
+        )
+        assert applied.moved
+
+        # Same name, same bytes, downloaded again next month.
+        again = candidate(home, "foto.png")
+        second = execute(
+            plan_operation(again, route(again, auto).decision, auto),
+            journal=journal,
+            config=auto,
+        )
+
+        assert second.record.id != applied.record.id
+
     def test_auto_mode_moves_the_file(self, home: Path, journal: Journal) -> None:
         config = build_config(home, mode="auto")
         file_candidate = candidate(home, "foto.png")

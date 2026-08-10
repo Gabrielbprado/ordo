@@ -29,6 +29,7 @@ import os
 import stat as stat_module
 import uuid
 from collections.abc import Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
@@ -159,14 +160,24 @@ def hash_bytes(data: bytes) -> str:
 
 
 def hash_fd(fd: int) -> tuple[str, int]:
-    """Return `(hex digest, bytes read)` for an already-open descriptor."""
+    """Return `(hex digest, bytes read)` for an already-open descriptor.
+
+    A read can fail for ordinary reasons — `EIO` off failing media, `ENXIO` off
+    a device that went away mid-move — and those are exactly what
+    `FileSystemError` exists to carry.  Letting the bare `OSError` through
+    would escape every caller's `except OrdoError` and surface as a traceback.
+    """
     hasher = _new_hasher()
     size = 0
-    os.lseek(fd, 0, os.SEEK_SET)
-    while chunk := os.read(fd, _CHUNK):
-        hasher.update(chunk)
-        size += len(chunk)
-    os.lseek(fd, 0, os.SEEK_SET)
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        while chunk := os.read(fd, _CHUNK):
+            hasher.update(chunk)
+            size += len(chunk)
+        os.lseek(fd, 0, os.SEEK_SET)
+    except OSError as exc:
+        msg = f"cannot read the file being hashed: {exc.strerror}"
+        raise FileSystemError(msg) from exc
     return hasher.hexdigest(), size
 
 
@@ -242,14 +253,28 @@ def _link_from_fd(source_fd: int, name: str, dir_fd: int) -> None:
 
 
 def _copy_to_temp(source_fd: int, dir_fd: int, mode: int, mtime_ns: int) -> str:
-    """Copy the source into a temporary file in `dir_fd` and return its name."""
+    """Copy the source into a temporary file in `dir_fd` and return its name.
+
+    This is the cross-device path, and it is where a full destination shows up:
+    `ENOSPC` lands on one of the writes below, and `EDQUOT` on a quota'd home
+    does the same.  Both become `FileSystemError`, which is what `errors.py`
+    names them for — a bare `OSError` here would sail past `apply_operation`'s
+    `except (SafetyError, OrdoError)` and leave the journal row stuck in
+    `pending` behind a traceback.  The partial copy is removed first, so a
+    failed move leaves nothing behind but the untouched source.
+    """
     temp_name = f".ordo-tmp-{uuid.uuid4().hex}"
-    fd = os.open(
-        temp_name,
-        os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC,
-        mode & 0o777,
-        dir_fd=dir_fd,
-    )
+    try:
+        fd = os.open(
+            temp_name,
+            os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC,
+            mode & 0o777,
+            dir_fd=dir_fd,
+        )
+    except OSError as exc:
+        msg = f"cannot create a temporary file at the destination: {exc.strerror}"
+        raise FileSystemError(msg) from exc
+
     try:
         os.lseek(source_fd, 0, os.SEEK_SET)
         while chunk := os.read(source_fd, _CHUNK):
@@ -259,12 +284,27 @@ def _copy_to_temp(source_fd: int, dir_fd: int, mode: int, mtime_ns: int) -> str:
         os.fchmod(fd, mode & 0o777)
         os.utime(fd, ns=(mtime_ns, mtime_ns))
         os.fsync(fd)
-    except OSError:
+    except OSError as exc:
         os.close(fd)
-        os.unlink(temp_name, dir_fd=dir_fd)
-        raise
+        _discard_entry(temp_name, dir_fd)
+        msg = f"cannot copy to the destination filesystem: {exc.strerror}"
+        raise FileSystemError(msg) from exc
     os.close(fd)
     return temp_name
+
+
+def _discard_entry(name: str, dir_fd: int) -> None:
+    """Roll back an entry we created, without letting the cleanup hide the cause.
+
+    Only ever called while the source is still intact and an error is about to
+    be raised, so removing the half-finished destination loses nothing.  If the
+    unlink itself fails the filesystem is in worse shape than the error being
+    reported — but reporting *that* would replace a precise cause ("no space
+    left on device") with a confusing one, and `reconcile` sweeps leftovers
+    anyway.
+    """
+    with suppress(OSError):
+        os.unlink(name, dir_fd=dir_fd)
 
 
 def ensure_directory(directory: Path, *, allowed_roots: Sequence[Path]) -> Path:
@@ -359,13 +399,22 @@ def safe_move(
                 if not placed:
                     continue  # lost the race for this name; try the next one
 
-                os.fsync(dir_fd)
+                # Durability of the *name*, not the content: the entry is what
+                # a crash from here on must find.  It can still fail — EIO, or
+                # ENOSPC on a filesystem that journals the directory write.
+                try:
+                    os.fsync(dir_fd)
+                except OSError as exc:
+                    _discard_entry(candidate, dir_fd)
+                    msg = f"cannot flush the destination directory: {exc.strerror}"
+                    raise FileSystemError(msg) from exc
+
                 final = destination.parent / candidate
 
                 if not same_device:
                     verified = _hash_existing(candidate, dir_fd)
                     if verified != digest:
-                        os.unlink(candidate, dir_fd=dir_fd)
+                        _discard_entry(candidate, dir_fd)
                         msg = f"copy of {source} to {final} did not verify; source left in place"
                         raise FileSystemError(msg)
 
@@ -428,13 +477,16 @@ def _place(
     try:
         os.link(temp_name, candidate, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
     except FileExistsError:
-        os.unlink(temp_name, dir_fd=dir_fd)
+        _discard_entry(temp_name, dir_fd)
         return False
     except OSError as exc:
-        os.unlink(temp_name, dir_fd=dir_fd)
+        _discard_entry(temp_name, dir_fd)
         msg = f"cannot link temporary copy into place: {exc.strerror}"
         raise FileSystemError(msg) from exc
-    os.unlink(temp_name, dir_fd=dir_fd)
+    # The content is at `candidate` now; the temporary name is a second link to
+    # it and nothing more.  Failing to drop it would fail a move that already
+    # succeeded, so it is left to `reconcile`'s sweep instead.
+    _discard_entry(temp_name, dir_fd)
     return True
 
 

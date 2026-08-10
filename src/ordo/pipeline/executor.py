@@ -25,7 +25,7 @@ from pathlib import Path
 
 from ordo.config.models import Config
 from ordo.errors import OrdoError, SafetyError
-from ordo.journal.store import Journal, OperationRecord, PlannedOperation
+from ordo.journal.store import Journal, OperationRecord, OperationState, PlannedOperation
 from ordo.safety.fsops import ensure_directory, safe_move
 
 __all__ = ["ExecutionResult", "apply_operation", "execute"]
@@ -54,16 +54,35 @@ def execute(
 ) -> ExecutionResult:
     """Record `operation` and, in `auto` mode, carry it out."""
     if config.mode == "shadow":
-        record = journal.record(operation, state="planned")
+        record = _plan(journal, operation, "planned")
         return ExecutionResult(record=record, moved=False, final_path=None)
 
     if config.mode == "assisted":
-        record = journal.record(operation, state="awaiting_approval")
+        record = _plan(journal, operation, "awaiting_approval")
         return ExecutionResult(record=record, moved=False, final_path=None)
 
     # Phase one: the write-ahead record, committed before anything moves.
     record = journal.record(operation, state="pending")
     return apply_operation(record, journal=journal, config=config)
+
+
+def _plan(journal: Journal, operation: PlannedOperation, state: OperationState) -> OperationRecord:
+    """Record a plan, or return the identical one already waiting.
+
+    A mode that only records is a mode you run repeatedly — scanning the same
+    folder twice in shadow is the normal way to use it, and the daemon will do
+    it on every rescan.  Writing a fresh row each time says nothing new and
+    buries the history it was supposed to be: four files scanned three times
+    is twelve rows and four facts.
+
+    Only an *unchanged* plan is reused, so this cannot hide anything.  Edit the
+    file or change where it would go and the next scan records that, because
+    it is genuinely different news.
+    """
+    standing = journal.standing_plan(operation, state=state)
+    if standing is not None:
+        return standing
+    return journal.record(operation, state=state)
 
 
 def apply_operation(

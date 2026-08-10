@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 from pathlib import Path
 
@@ -349,6 +350,85 @@ class TestSafeMoveCrossFilesystem:
         outcome = safe_move(source, documents / "grande.bin", allowed_roots=[documents])
 
         assert outcome.destination.read_bytes() == payload
+
+
+class TestOrdinaryIOFailures:
+    """An I/O error is a failure ordo reports, not a crash it dies of.
+
+    `errors.py` names `ENOSPC` and `EIO` as exactly what `FileSystemError`
+    carries, but the cross-device copy used to re-raise the bare `OSError`.
+    That is neither a `SafetyError` nor an `OrdoError`, so it sailed past
+    `apply_operation`'s handler and `main()`'s alike and reached the user as a
+    traceback — with the journal row left stuck in `pending`.
+
+    The errno is injected rather than provoked: filling a real filesystem needs
+    a mount, and the behaviour under test is the translation, not the kernel's
+    ability to run out of blocks.  Each fake delegates to the real syscall for
+    every write that is not the one being targeted, so nothing else running
+    during the test is disturbed.
+    """
+
+    def test_a_full_destination_is_reported_not_raised_raw(
+        self, other_fs: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        documents = tmp_path / "Documentos"
+        documents.mkdir()
+        payload = "conteudo cruzado"
+        source = make_file(other_fs, "nota.pdf", payload)
+
+        real_write = os.write
+
+        def out_of_space(fd: int, data: bytes) -> int:
+            if data == payload.encode("utf-8"):
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+            return real_write(fd, data)
+
+        monkeypatch.setattr(os, "write", out_of_space)
+
+        with pytest.raises(FileSystemError, match="No space left on device"):
+            safe_move(source, documents / "nota.pdf", allowed_roots=[documents])
+
+        # The whole point of failing loudly: the source is untouched and the
+        # destination holds nothing, not even the partial copy.
+        assert source.read_text(encoding="utf-8") == payload
+        assert list(documents.iterdir()) == []
+
+    def test_an_unreadable_source_is_reported_not_raised_raw(
+        self, other_fs: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        documents = tmp_path / "Documentos"
+        documents.mkdir()
+        source = make_file(other_fs, "nota.pdf", "conteudo cruzado")
+
+        real_read = os.read
+
+        def failing_read(fd: int, length: int) -> bytes:
+            data = real_read(fd, length)
+            if data.startswith(b"conteudo cruzado"):
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+            return data
+
+        monkeypatch.setattr(os, "read", failing_read)
+
+        with pytest.raises(FileSystemError, match="Input/output error"):
+            safe_move(source, documents / "nota.pdf", allowed_roots=[documents])
+
+        assert list(documents.iterdir()) == []
+
+    def test_a_source_with_no_read_permission_is_refused_cleanly(
+        self, workspace: tuple[Path, Path]
+    ) -> None:
+        downloads, documents = workspace
+        source = make_file(downloads, "nota.pdf")
+        source.chmod(0o000)
+
+        # `should_consider` lets this through — `stat` succeeds on a mode-000
+        # file in a readable directory — so the refusal has to happen here.
+        with pytest.raises(FileSystemError, match="Permission denied"):
+            safe_move(source, documents / "nota.pdf", allowed_roots=[documents])
+
+        assert source.exists()
+        assert list(documents.iterdir()) == []
 
 
 class TestEnsureDirectory:

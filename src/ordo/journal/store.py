@@ -29,7 +29,13 @@ from typing import Literal, Self
 from ordo.errors import JournalError
 from ordo.journal.schema import MIGRATIONS, SCHEMA_VERSION
 
-__all__ = ["Journal", "OperationRecord", "OperationState", "PlannedOperation"]
+__all__ = [
+    "TERMINAL_STATES",
+    "Journal",
+    "OperationRecord",
+    "OperationState",
+    "PlannedOperation",
+]
 
 #: planned            — shadow mode: recorded, never executed.
 #: awaiting_approval  — assisted mode: queued for the user to confirm.
@@ -48,7 +54,11 @@ OperationState = Literal[
     "rejected",
 ]
 
-_TERMINAL_STATES = frozenset({"applied", "failed", "undone", "rejected"})
+#: The states nothing will move on from.  Public because retention deletes
+#: exactly these and `ordo doctor` counts exactly these: two copies of the list
+#: would let doctor's "will be removed on the next run" drift away from what is
+#: actually removed the moment a new state is added.
+TERMINAL_STATES = frozenset({"applied", "failed", "undone", "rejected"})
 
 
 def _now() -> str:
@@ -277,6 +287,49 @@ class Journal:
             raise JournalError(msg)
         return stored
 
+    def standing_plan(
+        self, operation: PlannedOperation, *, state: OperationState
+    ) -> OperationRecord | None:
+        """An identical row already waiting in `state`, if there is one.
+
+        Identical means the same source, the same content and the same
+        destination.  Any of the three differing makes it a different plan
+        about a different situation, and worth its own row: the file was
+        edited, a rule changed, a category moved.
+
+        Only the states where nothing has happened yet can match — `planned`
+        and `awaiting_approval`.  A `pending` row is a move in flight and an
+        `applied` one is history; neither is something to reuse.  Matching on
+        `applied` would be actively wrong, since a file reappearing at a path
+        ordo already emptied is a *new* file that happens to share a name.
+        """
+        if state not in ("planned", "awaiting_approval"):
+            msg = f"only a plan can stand; {state!r} is not one"
+            raise JournalError(msg)
+        # `transaction()` is `BEGIN IMMEDIATE`, so this read takes the write
+        # lock — once per candidate, which costs nothing while ordo is one
+        # process at a time.  When the daemon makes that untrue, this is the
+        # first place to look: a lookup that only reads should not be able to
+        # block one that is trying to write.
+        with self.transaction() as cursor:
+            cursor.execute(
+                """
+                SELECT * FROM operations
+                 WHERE source_path = ? AND content_hash = ? AND planned_path = ?
+                   AND state = ?
+                 ORDER BY id DESC
+                 LIMIT 1
+                """,
+                (
+                    str(operation.source_path),
+                    operation.content_hash,
+                    str(operation.planned_path),
+                    state,
+                ),
+            )
+            row = cursor.fetchone()
+        return _to_record(row) if row else None
+
     def mark_applied(
         self,
         operation_id: int,
@@ -438,11 +491,11 @@ class Journal:
         that file with nothing to reconcile against.
         """
         cutoff = ((now or datetime.now(UTC)) - timedelta(days=days)).astimezone(UTC).isoformat()
-        placeholders = ",".join("?" * len(_TERMINAL_STATES))
+        placeholders = ",".join("?" * len(TERMINAL_STATES))
         with self.transaction() as cursor:
             cursor.execute(
                 f"DELETE FROM operations WHERE created_at < ? AND state IN ({placeholders})",  # noqa: S608
-                (cutoff, *sorted(_TERMINAL_STATES)),
+                (cutoff, *sorted(TERMINAL_STATES)),
             )
             return cursor.rowcount
 

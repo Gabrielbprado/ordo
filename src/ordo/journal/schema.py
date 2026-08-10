@@ -93,8 +93,15 @@ CREATE TABLE classifications (
 CREATE INDEX classifications_created_at_idx ON classifications (created_at);
 """
 
+_V3 = """
+-- Looking a file up by where it came from is what stops a re-scan from
+-- recording a second identical row for it, so it happens once per candidate
+-- and needs to not be a table scan.
+CREATE INDEX operations_source_path_idx ON operations (source_path);
+"""
+
 #: Ordered list of migration scripts.  Index + 1 is the schema version each
 #: one produces.
-MIGRATIONS: tuple[str, ...] = (_V1, _V2)
+MIGRATIONS: tuple[str, ...] = (_V1, _V2, _V3)
 
 SCHEMA_VERSION = len(MIGRATIONS)

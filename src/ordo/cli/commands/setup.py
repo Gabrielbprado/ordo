@@ -26,7 +26,7 @@ from ordo.extract.builtins.pdf import PDF_TOOL, POPPLER_HINT
 from ordo.extract.registry import Registry, build_registry
 from ordo.extract.sandbox import tool_available
 from ordo.journal.reconcile import reconcile
-from ordo.journal.store import Journal
+from ordo.journal.store import TERMINAL_STATES, Journal
 from ordo.privacy.consent import describe_mismatch, load_consent
 from ordo.privacy.retention import enforce_retention
 from ordo.safety.forbidden import forbidden_reason
@@ -157,8 +157,10 @@ def _report_classifier_availability() -> None:
         )
     else:
         console.print(
-            "[yellow]•[/yellow] Ollama not found. The deterministic rules already work; "
-            "content classification arrives in phase 3."
+            "[yellow]•[/yellow] Ollama not found. The deterministic rules already work, "
+            "and anything they cannot place goes to triage. Install Ollama and set "
+            "[bold]enabled = true[/bold] under [bold][classify][/bold] to have a local "
+            "model read those files instead."
         )
 
 
@@ -485,13 +487,19 @@ def _check_retention(context: AppContext, config: Config) -> Check:
 
 
 def _rows_past_retention(context: AppContext, days: int) -> int:
-    """Count what is due, without removing it.  `doctor` reports, `run` acts."""
+    """Count what is due, without removing it.  `doctor` reports, `run` acts.
+
+    The state list comes from `TERMINAL_STATES` rather than being spelled out
+    again, so this count cannot drift from what `purge_older_than` actually
+    deletes.
+    """
     cutoff = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+    placeholders = ",".join("?" * len(TERMINAL_STATES))
     with context.journal.transaction() as cursor:
         cursor.execute(
-            "SELECT COUNT(*) AS due FROM operations "
-            "WHERE created_at < ? AND state IN ('applied', 'failed', 'undone', 'rejected')",
-            (cutoff,),
+            "SELECT COUNT(*) AS due FROM operations "  # noqa: S608
+            f"WHERE created_at < ? AND state IN ({placeholders})",
+            (cutoff, *sorted(TERMINAL_STATES)),
         )
         return int(cursor.fetchone()["due"])
 

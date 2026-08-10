@@ -44,11 +44,25 @@ A directory ordo watches. Declare as many as you like; each has its own limits.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `path` | path | — | Directory to watch. |
-| `enabled` | bool | `true` | Turn one entry off without deleting it. |
-| `recursive` | bool | `false` | Descend into subdirectories. |
-| `stable_seconds` | float | `5.0` | How long size and mtime must stay unchanged before a download counts as finished. |
+| `enabled` | bool | `true` | Turn one entry off without deleting it. **Not yet in effect** — see below. |
+| `recursive` | bool | `false` | Descend into subdirectories. **Not yet in effect** — see below. |
+| `stable_seconds` | float | `5.0` | How long size and mtime must stay unchanged before a download counts as finished. **Not yet in effect** — see below. |
 | `max_file_size_mb` | int | `2048` | Files larger than this are left alone. |
 | `ignore_globs` | list of strings | see below | Names that are never touched. |
+
+> **Three of these keys do nothing yet.** `enabled`, `recursive` and
+> `stable_seconds` describe a daemon that watches folders continuously, and the
+> daemon arrives in phase 5. They are accepted and validated today so that a
+> configuration written now stays valid, but nothing reads them: `ordo scan`
+> walks one directory, non-recursively, whenever you run it.
+>
+> What this costs you in the meantime is `stable_seconds`. Until the daemon
+> exists, a download in progress is recognised only by its **name** — the
+> `ignore_globs` below cover `*.part`, `*.crdownload` and the rest, which is
+> every browser and most download managers. A tool that writes straight to the
+> final name (`curl -o relatorio.pdf`, `scp`) is not covered, so do not run
+> `ordo scan --apply` over a folder while something is still downloading into
+> it under its final name.
 
 Default `ignore_globs`:
 
@@ -72,7 +86,7 @@ where ordo is allowed to write.
 | `slug` | string | — | Identifier: lowercase letters, digits and hyphens, 2–32 characters. |
 | `label` | string | — | Human-readable name. |
 | `destination` | path | — | Directory for this category. |
-| `description` | string | `""` | What belongs here. Used by the classifier from phase 3 on. |
+| `description` | string | `""` | What belongs here. This is what the classifier is shown when it has to choose, so write it for a reader who has never seen your files. |
 
 ```toml
 [[categories]]

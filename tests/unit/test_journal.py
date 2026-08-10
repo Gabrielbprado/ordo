@@ -6,12 +6,18 @@ import sqlite3
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import get_args
 
 import pytest
 
 from ordo.errors import JournalError
-from ordo.journal.schema import SCHEMA_VERSION
-from ordo.journal.store import Journal, PlannedOperation
+from ordo.journal.schema import MIGRATIONS, SCHEMA_VERSION
+from ordo.journal.store import (
+    TERMINAL_STATES,
+    Journal,
+    OperationState,
+    PlannedOperation,
+)
 
 
 @pytest.fixture
@@ -59,6 +65,42 @@ class TestSchema:
             first.record(planned(tmp_path), state="applied")
         with Journal(path) as second:
             assert len(second.recent()) == 1
+
+    def test_migrating_an_older_journal_keeps_every_row(self, tmp_path: Path) -> None:
+        """Forward-only, and the rows are the reason it has to be.
+
+        The journal is what `ordo undo` reads, so a migration that dropped a
+        row would drop the ability to reverse the move it described.  This
+        walks the ladder for real: build the database at each earlier version,
+        write a row, then open it with the current code and check that the row
+        survived and the version moved up.
+        """
+        for version in range(1, SCHEMA_VERSION):
+            path = tmp_path / f"v{version}.sqlite3"
+            old = sqlite3.connect(path)
+            old.executescript("".join(MIGRATIONS[:version]))
+            old.execute(f"PRAGMA user_version = {version}")
+            old.execute(
+                """
+                INSERT INTO operations (
+                    uuid, state, mode, source_path, source_name, planned_path,
+                    content_hash, hash_algorithm, size_bytes, mtime_ns,
+                    category, decided_by, created_at
+                ) VALUES ('u', 'applied', 'auto', '/a/nota.pdf', 'nota.pdf',
+                          '/b/nota.pdf', 'abc', 'sha256', 1, 1, 'nf', 'rule', '2026-01-01')
+                """
+            )
+            old.commit()
+            old.close()
+
+            with Journal(path) as migrated:
+                assert (
+                    migrated._connection.execute("PRAGMA user_version").fetchone()[0]
+                    == SCHEMA_VERSION
+                ), f"v{version} did not migrate all the way up"
+                rows = migrated.recent()
+                assert len(rows) == 1, f"v{version} lost its row on the way to current"
+                assert rows[0].source_name == "nota.pdf"
 
     def test_refuses_a_journal_from_a_newer_ordo(self, tmp_path: Path) -> None:
         path = tmp_path / "journal.sqlite3"
@@ -203,6 +245,34 @@ class TestRetention:
         assert removed == 1
         assert journal.get(old.id) is None
         assert journal.get(recent.id) is not None
+
+    def test_every_state_is_either_terminal_or_purge_proof(
+        self, journal: Journal, tmp_path: Path
+    ) -> None:
+        """`TERMINAL_STATES` is the whole answer, for every state that exists.
+
+        Retention deletes exactly these and `ordo doctor` counts exactly these.
+        The two used to spell the list out separately, so adding a state meant
+        remembering to edit both — and forgetting made doctor's "will be removed
+        on the next run" quietly disagree with what was removed.
+        """
+        ages = {}
+        for state in get_args(OperationState):
+            record = journal.record(planned(tmp_path, f"{state}.pdf"), state=state)
+            journal._connection.execute(
+                "UPDATE operations SET created_at = ? WHERE id = ?",
+                ((datetime.now(UTC) - timedelta(days=900)).isoformat(), record.id),
+            )
+            ages[state] = record.id
+
+        journal.purge_older_than(1)
+
+        for state, operation_id in ages.items():
+            survived = journal.get(operation_id) is not None
+            assert survived is (state not in TERMINAL_STATES), (
+                f"{state!r} is {'not ' if survived else ''}purged, "
+                f"which contradicts TERMINAL_STATES"
+            )
 
     def test_never_purges_a_pending_operation(self, journal: Journal, tmp_path: Path) -> None:
         # A pending row describes a file whose fate is unresolved; dropping it

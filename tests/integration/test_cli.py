@@ -16,6 +16,8 @@ from typer.testing import CliRunner
 
 from ordo import __version__
 from ordo.cli.main import app
+from ordo.config.models import WatchFolder
+from ordo.pipeline.router import SkipReason, should_consider
 
 runner = CliRunner()
 
@@ -165,6 +167,48 @@ class TestRunAndScan:
         output = invoke_failing("run", str(home / "Downloads" / "ausente.pdf"))
         assert "is not a file" in output
 
+    def test_run_skips_an_in_flight_download(self, home: Path) -> None:
+        """`run` applies the same guards `scan` does.
+
+        It used to apply none of them, which mattered more here than in `scan`:
+        `run`'s default is to act, so in `auto` mode a half-written download
+        was hashed and moved out from under the program writing it.
+        """
+        initialized(home)
+        set_mode(home, "auto")
+        target = home / "Downloads" / "filme.mkv.part"
+        target.write_text("parcial", encoding="utf-8")
+
+        output = invoke("run", str(target))
+
+        assert "skipped" in output
+        assert "ignore pattern" in output
+        assert target.exists()
+
+    def test_run_force_overrides_the_guards(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        target = home / "Downloads" / "filme.mkv.part"
+        target.write_text("parcial", encoding="utf-8")
+
+        output = invoke("run", "--force", str(target))
+
+        assert "moved" in output
+        assert not target.exists()
+
+    def test_run_skips_a_symlink(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        downloads = home / "Downloads"
+        (downloads / "alvo.pdf").write_text("real", encoding="utf-8")
+        link = downloads / "atalho.pdf"
+        link.symlink_to(downloads / "alvo.pdf")
+
+        output = invoke("run", str(link))
+
+        assert "skipped" in output
+        assert link.is_symlink()
+
     def test_scan_without_apply_moves_nothing(self, home: Path) -> None:
         initialized(home)
         set_mode(home, "auto")
@@ -218,6 +262,38 @@ class TestRunAndScan:
         initialized(home)
         output = invoke_failing("scan", str(home / "inexistente"))
         assert "is not a directory" in output
+
+    def test_scan_survives_a_file_vanishing_mid_scan(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """One file lost to a race is one file skipped, not a dead scan.
+
+        `FileCandidate.from_path` stats the file a second time, and used to sit
+        outside the per-file guard — so a browser cleaning up its own temporary
+        file, or the user deleting something mid-scan, aborted the whole
+        directory partway through.
+        """
+        initialized(home)
+        set_mode(home, "auto")
+        downloads = home / "Downloads"
+        for name in ("a.png", "b.png", "c.png"):
+            (downloads / name).write_text("x", encoding="utf-8")
+
+        def vanishing(path: Path, folder: WatchFolder) -> SkipReason | None:
+            outcome = should_consider(path, folder)
+            if path.name == "b.png":
+                path.unlink()  # gone between the guard and the stat that follows
+            return outcome
+
+        monkeypatch.setattr("ordo.cli.commands.organize.should_consider", vanishing)
+
+        output = invoke("scan", str(downloads), "--apply")
+
+        assert "2 moved" in output
+        assert "vanished" in output
+        assert len(list((home / "Documents" / "imagens").iterdir())) == 2
+        assert not (downloads / "a.png").exists()
+        assert not (downloads / "c.png").exists()
 
 
 class TestHistoryExplainUndo:

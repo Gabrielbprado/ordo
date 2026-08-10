@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from ordo.journal.cache import CACHEABLE, CachedClassification, ClassificationCache
+from ordo.journal.schema import SCHEMA_VERSION
 from ordo.journal.store import Journal
 from ordo.pipeline.decision import Decision, DecisionSource
 
@@ -199,7 +200,9 @@ class TestTheMigration:
             version = cursor.fetchone()[0]
         first.close()
 
-        assert version == 2
+        # Anchored to the ladder rather than to a number: a new migration is
+        # not supposed to break a test about the cache table.
+        assert version == SCHEMA_VERSION
 
         second = Journal(path)
         try:

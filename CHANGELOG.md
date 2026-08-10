@@ -137,6 +137,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   documentation: ordo runs external parsers over hostile input and can send
   text to a third party, and a disclosure channel should not wait on features.
 - **`CODE_OF_CONDUCT.md`** (Contributor Covenant 2.1).
+- `ordo run --force`, for organizing a file the guards would otherwise skip.
+- Journal schema 3: an index on `source_path`, which is what makes looking a
+  candidate up by where it came from cheap enough to do once per file.
 
 ### Changed
 
@@ -165,3 +168,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   placeholder into `title_slug`. `PROMPT_VERSION` stays `v1` and the unredacted
   prompt is byte-identical, so nobody's cache was discarded for a feature they
   do not use; the redacted variant is keyed separately instead.
+
+### Fixed
+
+- **An I/O error during a move is reported rather than crashing.** `ENOSPC` on
+  a cross-filesystem copy, and `EIO` while hashing, escaped as a bare `OSError`
+  — which is neither a `SafetyError` nor an `OrdoError`, so it sailed past
+  every handler between the move and `main()` and reached the user as a
+  traceback, leaving the journal row stuck in `pending`. Both are
+  `FileSystemError` now, which is what `errors.py` named them for all along.
+  A partial copy is removed on the way out, so a failed move leaves nothing
+  behind but the untouched source.
+- **`ordo run` applies the same guards as `ordo scan`.** It checked only that
+  the path was a file, so `ignore_globs` and `max_file_size_mb` were never
+  consulted and a half-written `filme.mkv.part` was hashed and moved. This
+  mattered more in `run` than it would have in `scan`, because `run`'s default
+  is to act while `scan`'s default is to plan. `--force` overrides.
+- **`ordo run` no longer follows a symlink to its target.** The path was fully
+  resolved before any check, so naming a link moved the file it pointed at and
+  left the link dangling. Only the directory is resolved now; `scan` has always
+  refused symlinks, and naming one is not consent to move something else.
+- **`ordo scan --apply` says why it moved nothing in shadow mode.** `--apply`
+  means "use the configured mode" rather than "move regardless" — a flag able
+  to override shadow would defeat the point of shadow. But the message printed
+  without `--apply` sends people to run it, so arriving and finding nothing
+  moved and nothing said was a dead end, and it is the first thing a new user
+  does. It now names shadow as the reason and says where to change it.
+- **Re-scanning a folder no longer records the same plan again.** Shadow mode
+  exists to be run repeatedly, and each pass wrote a fresh row: four files
+  scanned three times was twelve rows and four facts, which buried the history
+  `ordo history` is for. An unchanged plan — same source, same content, same
+  destination — reuses its row. Edit the file or change where it would go and
+  the next scan records that, because it is genuinely different news. An
+  `applied` row is never reused: a file back at a path ordo already emptied is
+  a new file that happens to share a name.
+- **A file vanishing mid-scan skips that file instead of ending the scan.** The
+  second `stat` sat outside the per-file guard, so a browser cleaning up after
+  itself aborted the rest of the directory. Reported in the skip summary as
+  `vanished`.
+- `ordo run` reports a planning failure itself rather than letting
+  `FileSystemError` escape to the top-level handler.
+- Retention no longer runs for a file `ordo run` skipped. The sweep rides along
+  with the commands that open the journal to write, and a skipped file is a
+  command that wrote nothing — so it now sits below the guard rather than above
+  it. `ordo doctor` is still the reliable way to clear a backlog.
+- Retention's terminal-state list lives in one place. `ordo doctor` counted
+  what was due from its own copy of it, which would have drifted from what
+  `purge_older_than` deletes the first time a state was added.
+- `pytest` no longer sets `-q` in `addopts`. A caller adding their own — which
+  is what every habit and every CI snippet does — landed on `-qq`, and `-qq`
+  suppresses the summary line, so a red suite looked green.
+- `CONFIG.md` no longer documents `enabled`, `recursive` and `stable_seconds`
+  as working. Nothing reads them; they describe the daemon and arrive with it.
+  Until then an unfinished download is recognised by its name, and the
+  documentation now says so instead of implying a settling window that does not
+  exist.
