@@ -85,8 +85,23 @@ def run_command(context: AppContext, path: Path, *, dry_run: bool, force: bool =
         console.print(
             f"[cyan]shadow[/cyan] nothing moved; recorded as operation #{result.record.id}"
         )
+    elif result.was_declined:
+        # Without this branch a standing rejection falls through to "awaiting
+        # approval" below, which is a lie: nothing was queued and nothing will
+        # be until the file or its destination changes.
+        console.print(
+            f"[dim]declined[/dim] you rejected this exact move earlier "
+            f"(operation #{result.record.id}); nothing was queued."
+        )
+        console.print(
+            Text(
+                f"`ordo review --requeue {result.record.id}` puts it back in the queue.",
+                style="dim",
+            )
+        )
     else:
         console.print(f"[yellow]awaiting approval[/yellow] operation #{result.record.id}")
+        console.print(Text("Run `ordo review` to approve it.", style="dim"))
 
 
 def scan_command(
@@ -116,6 +131,8 @@ def scan_command(
     skipped: dict[str, int] = {}
     applied = 0
     failures = 0
+    queued = 0
+    declined = 0
 
     for path in sorted(directory.iterdir()):
         skip = should_consider(path, folder)
@@ -152,6 +169,8 @@ def scan_command(
             # The state the journal actually holds, rather than a hardcoded
             # word: `planned` in shadow, `awaiting_approval` in assisted, and
             # `rejected` for a move the user has already declined.
+            queued += result.record.state == "awaiting_approval"
+            declined += result.was_declined
             status = Text(result.record.state, style=state_style(result.record.state))
 
         rows.append(
@@ -166,10 +185,24 @@ def scan_command(
             break
 
     _print_scan(rows, directory=directory, applied=applied, failures=failures, skipped=skipped)
+    if rows:
+        _print_next_step(context, config, directory, apply=apply, queued=queued, declined=declined)
 
-    if not rows:
-        return
 
+def _print_next_step(
+    context: AppContext,
+    config: Config,
+    directory: Path,
+    *,
+    apply: bool,
+    queued: int,
+    declined: int,
+) -> None:
+    """Say what to do next, and never leave a no-op unexplained.
+
+    Every branch here exists because somebody could otherwise reach the end of
+    a scan, see that nothing moved, and have nothing to go on.
+    """
     if not apply:
         console.print(
             "\nNothing was moved. Review the plan above and, if it is right, run "
@@ -188,8 +221,24 @@ def scan_command(
         )
         console.print(
             Text(
-                f'To let ordo act, set mode = "auto" in {shorten(context.config_path)}. '
+                f'To let ordo act, set mode = "assisted" (it asks first) or "auto" '
+                f"(it does not) in {shorten(context.config_path)}. "
                 "Everything above is reversible with `ordo undo`.",
+                style="dim",
+            )
+        )
+    elif config.mode == "assisted" and queued:
+        console.print(
+            f"\n[yellow]Nothing was moved yet:[/yellow] your configuration is in "
+            f"[bold]assisted[/bold] mode, so the {queued} move(s) above are waiting for "
+            "you. Run [bold]ordo review[/bold] to work through them."
+        )
+
+    if declined:
+        console.print(
+            Text(
+                f"{declined} file(s) you rejected earlier were left alone; "
+                "`ordo review --requeue <id>` puts one back in the queue.",
                 style="dim",
             )
         )

@@ -78,6 +78,34 @@ class TestQueueing:
         assert "awaiting_approval" in output, "the state column must say what the journal holds"
         assert target.exists(), "assisted mode moves nothing on its own"
 
+    def test_scan_points_at_review_instead_of_saying_nothing(self, home: Path) -> None:
+        """`--apply` that moves nothing and explains nothing is a dead end."""
+        assisted(home)
+        download(home)
+
+        output = invoke("scan", str(home / "Downloads"), "--apply")
+
+        assert "assisted" in output
+        assert "ordo review" in output
+
+    def test_run_in_assisted_mode_points_at_review_too(self, home: Path) -> None:
+        assisted(home)
+        target = download(home)
+
+        output = invoke("run", str(target))
+
+        assert "awaiting approval" in output
+        assert "ordo review" in output
+
+    def test_shadow_mode_now_offers_assisted_as_the_middle_rung(self, home: Path) -> None:
+        invoke("init", "--yes")
+        download(home)
+
+        output = invoke("scan", str(home / "Downloads"), "--apply")
+
+        assert 'mode = "assisted"' in output
+        assert "it asks first" in output
+
 
 class TestListing:
     def test_the_list_shows_the_queue_and_moves_nothing(self, home: Path) -> None:
@@ -193,6 +221,30 @@ class TestRejectionSticks:
 
         assert "nothing is waiting" in invoke("review")
 
+    def test_a_rejected_file_shows_as_rejected_rather_than_disappearing(self, home: Path) -> None:
+        """A file silently missing from a scan of the folder holding it is worse."""
+        assisted(home)
+        queue_one(home)
+        invoke("review", "--reject", "1")
+
+        output = invoke("scan", str(home / "Downloads"), "--apply")
+
+        assert "foto.png" in output
+        assert "rejected" in output
+        assert "--requeue" in output
+
+    def test_run_on_a_rejected_file_says_declined_rather_than_awaiting(self, home: Path) -> None:
+        """It used to fall through and claim the move was queued, which was a lie."""
+        assisted(home)
+        target = queue_one(home)
+        invoke("review", "--reject", "1")
+
+        output = invoke("run", str(target))
+
+        assert "declined" in output
+        assert "awaiting approval" not in output
+        assert "--requeue 1" in output
+
     def test_editing_the_file_makes_ordo_ask_again(self, home: Path) -> None:
         assisted(home)
         target = queue_one(home)
@@ -282,3 +334,36 @@ class TestWalkingTheQueue:
         queue_one(home)
 
         assert "ordo undo" in invoke("review", keys="a\n")
+
+
+class TestDoctorAndPurge:
+    def test_doctor_reports_the_approval_backlog_and_points_at_review(self, home: Path) -> None:
+        assisted(home)
+        queue_one(home)
+
+        output = invoke("doctor")
+
+        assert "approval queue" in output
+        assert "1 operation(s) waiting for you" in output
+        assert "ordo review" in output
+        assert "All good" in output, "a backlog is a to-do, not a fault"
+
+    def test_doctor_says_when_something_queued_can_no_longer_be_approved(self, home: Path) -> None:
+        assisted(home)
+        target = queue_one(home)
+        target.unlink()
+
+        assert "cannot be approved as they stand" in invoke("doctor")
+
+    def test_doctor_is_silent_about_an_empty_queue(self, home: Path) -> None:
+        assisted(home)
+        assert "approval queue" not in invoke("doctor")
+
+    def test_purge_says_that_erasing_forgets_a_rejection(self, home: Path) -> None:
+        assisted(home)
+        queue_one(home)
+        invoke("review", "--reject", "1")
+
+        output = invoke("purge")
+
+        assert "will ask about those files again" in output

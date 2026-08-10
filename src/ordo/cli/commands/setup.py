@@ -27,6 +27,7 @@ from ordo.extract.registry import Registry, build_registry
 from ordo.extract.sandbox import tool_available
 from ordo.journal.reconcile import reconcile
 from ordo.journal.store import TERMINAL_STATES, Journal
+from ordo.pipeline.approval import stale_reason
 from ordo.privacy.consent import describe_mismatch, load_consent
 from ordo.privacy.retention import enforce_retention
 from ordo.safety.forbidden import forbidden_reason
@@ -231,7 +232,7 @@ def _run_checks(context: AppContext) -> list[Check]:
     checks.extend(_check_classification(config))
     checks.extend(_check_privacy(context, config))
     checks.append(_check_trash())
-    checks.extend(_check_journal(context))
+    checks.extend(_check_journal(context, config))
     _sweep_expired(context, config)
     return checks
 
@@ -597,7 +598,7 @@ def _check_trash() -> Check:
     return Check("trash", ok=True, detail=f"{shorten(root)} — nothing is ever really deleted")
 
 
-def _check_journal(context: AppContext) -> list[Check]:
+def _check_journal(context: AppContext, config: Config) -> list[Check]:
     try:
         journal: Journal = context.journal
     except OrdoError as exc:
@@ -607,6 +608,20 @@ def _check_journal(context: AppContext) -> list[Check]:
     total = sum(counts.values())
     where = shorten(context.journal_path)
     checks = [Check("history", ok=True, detail=f"{where} — {total} operation(s)")]
+
+    waiting = journal.awaiting_approval()
+    if waiting:
+        # Never fatal: a backlog is a to-do, not a fault.  The staleness check
+        # skips the content hash, because `doctor` is a diagnostic and must not
+        # quietly re-read gigabytes; the wording claims only what it checked.
+        blocked = sum(
+            stale_reason(record, config=config, verify_content=False) is not None
+            for record in waiting
+        )
+        detail = f"{len(waiting)} operation(s) waiting for you"
+        if blocked:
+            detail += f", {blocked} of which cannot be approved as they stand"
+        checks.append(Check("approval queue", ok=True, detail=f"{detail}. Run `ordo review`."))
 
     stuck = journal.pending()
     if stuck:

@@ -273,6 +273,19 @@ def _describe_what_exists(context: AppContext) -> None:
         f"{operations} recorded operation(s) and {remembered} remembered "
         f"classification(s), kept for {retention} days."
     )
+    declined = journal.count_by_state().get("rejected", 0)
+    if declined:
+        # Erasing a rejection is not only forgetting: it un-decides something.
+        # Purge already says what it does not touch; this is the other half —
+        # what erasing actually costs.
+        console.print(
+            Text(
+                f"{declined} of them are moves you rejected in `ordo review`. Erasing "
+                "those forgets the rejection too, so ordo will ask about those files "
+                "again.",
+                style="dim",
+            )
+        )
     console.print()
     console.print("This command erases for good — there is no trash for a database row.")
     hints = (
