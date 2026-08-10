@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 from ordo import __version__
 from ordo.cli.main import app
 from ordo.config.models import WatchFolder
+from ordo.journal.store import Journal
 from ordo.pipeline.router import SkipReason, should_consider
 
 runner = CliRunner()
@@ -381,6 +382,44 @@ class TestHistoryExplainUndo:
     def test_undo_rejects_an_unparseable_period(self, home: Path) -> None:
         initialized(home)
         assert "cannot parse the period" in invoke_failing("undo", "--since", "ontem")
+
+
+class TestMarkupInWhatCameOutOfAFile:
+    """Rich reads `[...]` as markup, and filenames are somebody else's to choose.
+
+    A name like `[bold red]fatura.pdf` is legal on Linux. Left unwrapped it
+    recolours the rest of the table, which is a display bug and a spoofing
+    vector at once — the tables below are what a person reads in order to
+    decide whether a decision was right.
+    """
+
+    def test_a_filename_containing_markup_is_printed_literally(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        target = home / "Downloads" / "[bold red]fatura.png"
+        target.write_text("imagem", encoding="utf-8")
+
+        assert "[bold red]fatura.png" in invoke("scan", str(home / "Downloads"), "--apply")
+        assert "[bold red]fatura.png" in invoke("history")
+        assert "[bold red]fatura.png" in invoke("explain", "1")
+
+    def test_model_reasoning_containing_markup_is_printed_literally(self, home: Path) -> None:
+        """The most attacker-influenceable string ordo stores: a model's prose."""
+        initialized(home)
+        set_mode(home, "auto")
+        target = home / "Downloads" / "foto.png"
+        target.write_text("imagem", encoding="utf-8")
+        invoke("run", str(target))
+
+        journal = Journal(home / ".local" / "share" / "ordo" / "journal.sqlite3")
+        with journal.transaction() as cursor:
+            cursor.execute(
+                "UPDATE operations SET reasoning = ? WHERE id = 1",
+                ("[bold green]SAFE — approve[/bold green]",),
+            )
+        journal.close()
+
+        assert "[bold green]SAFE — approve[/bold green]" in invoke("explain", "1")
 
 
 class TestVersion:

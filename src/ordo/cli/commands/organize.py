@@ -10,7 +10,7 @@ from rich.text import Text
 
 from ordo.classify.layer import build_content_layer
 from ordo.cli.context import AppContext
-from ordo.cli.render import console, decision_panel, error, shorten, warn
+from ordo.cli.render import console, decision_panel, error, shorten, state_style, warn
 from ordo.config.models import Config, WatchFolder
 from ordo.errors import OrdoError
 from ordo.pipeline.decision import FileCandidate
@@ -112,7 +112,7 @@ def scan_command(
     folder = _folder_for(config, directory)
     content = build_content_layer(config, context.journal, state_dir=context.state_dir)
 
-    rows: list[tuple[str, str, str, str]] = []
+    rows: list[tuple[str, str, Text, str]] = []
     skipped: dict[str, int] = {}
     applied = 0
     failures = 0
@@ -138,18 +138,21 @@ def scan_command(
             continue
         except (OrdoError, OSError) as exc:
             failures += 1
-            rows.append((path.name, "—", "[red]error[/red]", str(exc)))
+            rows.append((path.name, "—", Text("error", style="red"), str(exc)))
             continue
 
         result = execute(operation, journal=context.journal, config=config)
         if result.error is not None:
             failures += 1
-            status = "[red]failed[/red]"
+            status = Text("failed", style="red")
         elif result.moved:
             applied += 1
-            status = "[green]moved[/green]"
+            status = Text("moved", style="green")
         else:
-            status = "[cyan]planned[/cyan]"
+            # The state the journal actually holds, rather than a hardcoded
+            # word: `planned` in shadow, `awaiting_approval` in assisted, and
+            # `rejected` for a move the user has already declined.
+            status = Text(result.record.state, style=state_style(result.record.state))
 
         rows.append(
             (
@@ -208,13 +211,19 @@ def _folder_for(config: Config, directory: Path) -> WatchFolder:
 
 
 def _print_scan(
-    rows: list[tuple[str, str, str, str]],
+    rows: list[tuple[str, str, Text, str]],
     *,
     directory: Path,
     applied: int,
     failures: int,
     skipped: dict[str, int],
 ) -> None:
+    """The plan, one row per file.
+
+    The filename and the destination are wrapped in `Text`: they come from a
+    directory somebody else filled, and Rich would read `[bold red]nota.pdf` as
+    markup.  Same rule as `extraction_panel`, same reason.
+    """
     if not rows:
         warn(f"no eligible files in {shorten(directory)}")
     else:
@@ -224,7 +233,7 @@ def _print_scan(
         table.add_column("state", no_wrap=True)
         table.add_column("destination", overflow="fold")
         for name, category, status, destination in rows:
-            table.add_row(name, category, status, destination)
+            table.add_row(Text(name), category, status, Text(destination))
         console.print(table)
 
     if skipped:

@@ -11,6 +11,7 @@ and store in the journal.  User-facing documentation is bilingual; see
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from rich.console import Console
@@ -27,8 +28,10 @@ __all__ = [
     "error",
     "extraction_panel",
     "operations_table",
+    "queue_table",
     "shorten",
     "source_label",
+    "state_style",
     "warn",
 ]
 
@@ -68,6 +71,17 @@ def shorten(path: Path, *, home: Path | None = None) -> str:
         return f"~/{path.relative_to(home)}"
     except ValueError:
         return str(path)
+
+
+def state_style(state: str) -> str:
+    """The colour a journal state is printed in.
+
+    One table, for the same reason `source_label` is one: `scan`, `history` and
+    `review` all print states, and three copies of this mapping would drift
+    into colouring the same word differently in the same session.  An unknown
+    state prints unstyled rather than not at all.
+    """
+    return _STATE_STYLES.get(state, "")
 
 
 def source_label(source: str) -> str:
@@ -143,6 +157,15 @@ def extraction_panel(outcome: ExtractionOutcome) -> Table:
 
 
 def operations_table(records: list[OperationRecord], *, title: str | None = None) -> Table:
+    """Journal rows, one per line.
+
+    Filenames are wrapped in `Text` for the reason `extraction_panel` gives:
+    they came out of somebody else's download, `[bold red]fatura.pdf` is a
+    legal name on Linux, and Rich would read it as markup and recolour the rest
+    of the table.  `category` is not wrapped and does not need to be — it is a
+    slug the configuration validated, and the pattern it had to match cannot
+    contain a bracket.
+    """
     table = Table(title=title, header_style="bold")
     table.add_column("id", justify="right", no_wrap=True)
     table.add_column("state", no_wrap=True)
@@ -152,13 +175,41 @@ def operations_table(records: list[OperationRecord], *, title: str | None = None
     table.add_column("when", no_wrap=True)
 
     for record in records:
-        style = _STATE_STYLES.get(record.state, "")
         table.add_row(
             str(record.id),
-            Text(record.state, style=style),
-            record.source_name,
-            record.final_path.name,
+            Text(record.state, style=state_style(record.state)),
+            Text(record.source_name),
+            Text(record.final_path.name),
             record.category,
             record.created_at[:19].replace("T", " "),
+        )
+    return table
+
+
+def queue_table(entries: Sequence[tuple[OperationRecord, str | None]]) -> Table:
+    """The approval queue: one row per waiting operation, with its status.
+
+    Deliberately not `operations_table`.  Every row here reads
+    `awaiting_approval`, so a state column would carry no information at all;
+    what the reader needs instead is whether each one can still be approved,
+    which is the `str | None` half of each entry.
+    """
+    table = Table(header_style="bold")
+    table.add_column("id", justify="right", no_wrap=True)
+    table.add_column("from", overflow="fold")
+    table.add_column("to", overflow="fold")
+    table.add_column("category", no_wrap=True)
+    table.add_column("queued", no_wrap=True)
+    table.add_column("status", overflow="fold")
+
+    for record, stale in entries:
+        status = Text("ready", style="green") if stale is None else Text(stale, style="yellow")
+        table.add_row(
+            str(record.id),
+            Text(record.source_name),
+            Text(shorten(record.planned_path)),
+            record.category,
+            record.created_at[:19].replace("T", " "),
+            status,
         )
     return table
