@@ -1,7 +1,15 @@
-"""The organizing pipeline: route, plan, execute, undo."""
+"""The organizing pipeline: route, plan, execute, approve, undo."""
 
 from __future__ import annotations
 
+from ordo.pipeline.approval import (
+    ApprovalOutcome,
+    ApprovalResult,
+    approve_operation,
+    reject_operation,
+    requeue_operation,
+    stale_reason,
+)
 from ordo.pipeline.decision import Decision, DecisionSource, FileCandidate
 from ordo.pipeline.executor import ExecutionResult, apply_operation, execute
 from ordo.pipeline.naming import build_filename
@@ -10,6 +18,8 @@ from ordo.pipeline.router import SkipReason, route, should_consider
 from ordo.pipeline.undo import UndoResult, undo_operation
 
 __all__ = [
+    "ApprovalOutcome",
+    "ApprovalResult",
     "Decision",
     "DecisionSource",
     "ExecutionResult",
@@ -17,10 +27,14 @@ __all__ = [
     "SkipReason",
     "UndoResult",
     "apply_operation",
+    "approve_operation",
     "build_filename",
     "execute",
     "plan_operation",
+    "reject_operation",
+    "requeue_operation",
     "route",
     "should_consider",
+    "stale_reason",
     "undo_operation",
 ]
