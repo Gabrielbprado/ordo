@@ -14,8 +14,15 @@ The mode decides how far the protocol runs:
 
 * `shadow`   — stop after recording the plan.  Nothing moves.
 * `assisted` — record it as awaiting approval and stop.  `ordo review`
-  resumes it later.
+  resumes it later, unless the user already declined this exact move.
 * `auto`     — run the whole thing.
+
+The three modes treat a standing rejection differently, on purpose.  `shadow`
+records the plan anyway, because shadow means "show me everything you would
+do" and there is no queue for a repeat to silt up.  `assisted` suppresses it,
+because that is the queue the rejection was about.  `auto` ignores it, because
+switching to `auto` is a deliberate grant of authority and honouring a stale
+"no" would make auto quietly not-auto with nothing on screen to explain why.
 """
 
 from __future__ import annotations
@@ -45,6 +52,15 @@ class ExecutionResult:
     def was_recorded_only(self) -> bool:
         return not self.moved and self.error is None
 
+    @property
+    def was_declined(self) -> bool:
+        """Whether this is a standing rejection rather than anything new.
+
+        Derived from the record's own state so it cannot drift: the executor
+        returns the rejected row itself, and nothing was written this time.
+        """
+        return self.record.state == "rejected"
+
 
 def execute(
     operation: PlannedOperation,
@@ -58,6 +74,14 @@ def execute(
         return ExecutionResult(record=record, moved=False, final_path=None)
 
     if config.mode == "assisted":
+        # A rejection is an answer, and re-asking a question somebody already
+        # answered is how a queue becomes noise nobody reads.  Only in this
+        # mode: `shadow` is "show me everything you would do", and `auto` is a
+        # deliberate grant of authority that a stale "no" must not quietly
+        # take back.
+        declined = journal.standing_rejection(operation)
+        if declined is not None:
+            return ExecutionResult(record=declined, moved=False, final_path=None)
         record = _plan(journal, operation, "awaiting_approval")
         return ExecutionResult(record=record, moved=False, final_path=None)
 

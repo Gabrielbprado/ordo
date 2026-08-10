@@ -371,6 +371,78 @@ class TestExecutor:
 
         assert second.record.id != applied.record.id
 
+    def test_assisted_mode_does_not_requeue_something_already_rejected(
+        self, home: Path, journal: Journal
+    ) -> None:
+        """A rejection is an answer, and re-asking it turns a queue into noise."""
+        config = build_config(home, mode="assisted")
+        file_candidate = candidate(home, "foto.png")
+        operation = plan_operation(file_candidate, route(file_candidate, config).decision, config)
+        queued = execute(operation, journal=journal, config=config)
+        journal.mark_rejected(queued.record.id)
+
+        again = execute(operation, journal=journal, config=config)
+
+        assert again.was_declined is True
+        assert again.record.id == queued.record.id
+        assert len(journal.recent()) == 1
+        assert journal.awaiting_approval() == []
+
+    def test_a_rejection_only_covers_the_move_that_was_rejected(
+        self, home: Path, journal: Journal
+    ) -> None:
+        """Edit the file and it is a different document, so ordo asks again."""
+        config = build_config(home, mode="assisted")
+        first = candidate(home, "foto.png")
+        journal.mark_rejected(
+            execute(
+                plan_operation(first, route(first, config).decision, config),
+                journal=journal,
+                config=config,
+            ).record.id
+        )
+
+        edited = candidate(home, "foto.png", content="outro conteudo")
+        second = execute(
+            plan_operation(edited, route(edited, config).decision, config),
+            journal=journal,
+            config=config,
+        )
+
+        assert second.was_declined is False
+        assert second.record.state == "awaiting_approval"
+
+    def test_shadow_mode_still_records_a_plan_for_something_rejected(
+        self, home: Path, journal: Journal
+    ) -> None:
+        """Shadow means "show me everything you would do", with no queue to silt up."""
+        assisted = build_config(home, mode="assisted")
+        file_candidate = candidate(home, "foto.png")
+        operation = plan_operation(
+            file_candidate, route(file_candidate, assisted).decision, assisted
+        )
+        journal.mark_rejected(execute(operation, journal=journal, config=assisted).record.id)
+
+        shadow = build_config(home, mode="shadow")
+        result = execute(operation, journal=journal, config=shadow)
+
+        assert result.was_declined is False
+        assert result.record.state == "planned"
+
+    def test_auto_mode_ignores_a_standing_rejection(self, home: Path, journal: Journal) -> None:
+        """Switching to auto is a grant of authority a stale no must not take back."""
+        assisted = build_config(home, mode="assisted")
+        file_candidate = candidate(home, "foto.png")
+        operation = plan_operation(
+            file_candidate, route(file_candidate, assisted).decision, assisted
+        )
+        journal.mark_rejected(execute(operation, journal=journal, config=assisted).record.id)
+
+        auto = build_config(home, mode="auto")
+        result = execute(operation, journal=journal, config=auto)
+
+        assert result.moved is True
+
     def test_auto_mode_moves_the_file(self, home: Path, journal: Journal) -> None:
         config = build_config(home, mode="auto")
         file_candidate = candidate(home, "foto.png")
