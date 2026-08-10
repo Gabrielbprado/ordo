@@ -16,13 +16,14 @@ disk is made by deterministic, auditable, reversible code.
 
 ## Status
 
-Early development. **Phases 1 to 4 are done.** ordo organizes files by rules
-you write, records every decision, and reverses any of them; it reads a
-bounded, sanitized excerpt out of a PDF, a document, an archive or a photo's
-metadata; it can ask a model where a file belongs when no rule matched; and it
-strips personal data out of anything that leaves the machine, which it will not
-do at all without your recorded consent. A daemon, `ordo review` and the
-assisted mode arrive in phase 5.
+Early development. **Phases 1 to 4 are done, and so is half of phase 5.** ordo
+organizes files by rules you write, records every decision, and reverses any of
+them; it reads a bounded, sanitized excerpt out of a PDF, a document, an
+archive or a photo's metadata; it can ask a model where a file belongs when no
+rule matched; it strips personal data out of anything that leaves the machine,
+which it will not do at all without your recorded consent; and it can queue
+every move for your approval and let you work through the queue one file at a
+time. The daemon that watches folders continuously is what remains of phase 5.
 
 ## Design guarantees
 
@@ -37,6 +38,10 @@ assisted mode arrive in phase 5.
   file's hash before reverting.
 - **Shadow mode by default.** On first run ordo only records what it *would*
   do. It has to earn autonomy.
+- **It can ask before it moves.** Assisted mode queues every move; `ordo review`
+  shows what it decided and why, one file at a time. A file is re-read and
+  re-verified at the moment you approve it, not at the moment it was queued —
+  and a *no* is remembered, so the same move is not proposed again.
 - **Only text ever leaves a file.** Extraction is capped at 4000 characters,
   external parsers run with memory, CPU and wall-clock limits in their own
   session, and a binary is never forwarded to anything.
@@ -72,6 +77,14 @@ ordo history              # every decision, newest first
 ordo explain 3            # which layer decided, on what input, and why
 ordo undo --last          # verifies the hash before reversing anything
 ordo stats                # which layer is doing the work
+```
+
+Or, if you would rather be asked first — set `mode = "assisted"`:
+
+```bash
+ordo review --list        # what is waiting for you, and what is still current
+ordo review               # walk it: [a]pprove [r]eject [s]kip [q]uit
+ordo review --requeue 3   # put one you rejected back in the queue
 ```
 
 And if you decide to use a model that is not on your machine:

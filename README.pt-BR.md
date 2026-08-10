@@ -16,14 +16,15 @@ fato caem no disco é tomada por código determinístico, auditável e reversív
 
 ## Status
 
-Em desenvolvimento inicial. **As fases 1 a 4 estão prontas.** O ordo organiza
-arquivos pelas regras que você escrever, registra cada decisão e reverte
-qualquer uma delas; lê um trecho limitado e higienizado de um PDF, de um
-documento, de um arquivo comprimido ou dos metadados de uma foto; consegue
-perguntar a um modelo onde um arquivo pertence quando nenhuma regra casou; e
-retira dados pessoais de tudo que sai da máquina — coisa que ele não faz sem o
-seu consentimento gravado. Daemon, `ordo review` e o modo assistido chegam na
-fase 5.
+Em desenvolvimento inicial. **As fases 1 a 4 estão prontas, e metade da fase
+5.** O ordo organiza arquivos pelas regras que você escrever, registra cada
+decisão e reverte qualquer uma delas; lê um trecho limitado e higienizado de um
+PDF, de um documento, de um arquivo comprimido ou dos metadados de uma foto;
+consegue perguntar a um modelo onde um arquivo pertence quando nenhuma regra
+casou; retira dados pessoais de tudo que sai da máquina — coisa que ele não faz
+sem o seu consentimento gravado; e consegue enfileirar cada movimentação para a
+sua aprovação, uma de cada vez. O daemon que vigia pastas continuamente é o que
+falta da fase 5.
 
 ## Garantias de projeto
 
@@ -38,6 +39,11 @@ fase 5.
   arquivo antes de reverter.
 - **Modo shadow por padrão.** Na primeira execução o ordo só registra o que
   *faria*. Ele precisa merecer autonomia.
+- **Ele consegue perguntar antes de mover.** O modo assistido enfileira cada
+  movimentação; o `ordo review` mostra o que ele decidiu e por quê, um arquivo
+  de cada vez. O arquivo é relido e reconferido na hora em que você aprova, não
+  na hora em que ele entrou na fila — e um *não* fica registrado, então a mesma
+  movimentação não é proposta de novo.
 - **Só texto sai de um arquivo.** A extração tem teto de 4000 caracteres, os
   parsers externos rodam com limites de memória, CPU e relógio numa sessão
   própria, e um binário nunca é encaminhado a lugar nenhum.
@@ -73,6 +79,14 @@ ordo history              # cada decisão, da mais recente para a mais antiga
 ordo explain 3            # qual camada decidiu, com que entrada e por quê
 ordo undo --last          # confere o hash antes de reverter
 ordo stats                # qual camada está fazendo o trabalho
+```
+
+Ou, se você preferir ser consultado antes — configure `mode = "assisted"`:
+
+```bash
+ordo review --list        # o que está esperando por você, e o que ainda vale
+ordo review               # percorra a fila: [a]provar [r]ecusar [s]pular [q]sair
+ordo review --requeue 3   # devolve à fila uma que você recusou
 ```
 
 E se você decidir usar um modelo que não está na sua máquina:

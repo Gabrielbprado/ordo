@@ -21,11 +21,27 @@ Every validation error names the line and says what to write instead.
 | Mode | What happens |
 |---|---|
 | `shadow` | Every decision is recorded and nothing is moved. Inspect with `ordo history`. |
-| `assisted` | Moves are queued as `awaiting_approval` and wait for you. |
+| `assisted` | Moves are queued as `awaiting_approval`. Work through them with `ordo review`. |
 | `auto` | Moves are carried out; anything ordo is unsure about goes to triage. |
 
 Start in `shadow`. Change it once the decisions ordo recorded for a few days
-are the ones you would have made.
+are the ones you would have made, and try `assisted` before `auto`.
+
+Three things about `assisted` that the table cannot say:
+
+- **A move you reject is remembered.** The same file, with the same content,
+  going to the same place is not proposed again — so a queue you have worked
+  through stays worked through. Edit the file, or change your configuration so
+  it would go somewhere else, and ordo asks again, because that is a different
+  question. `ordo review --requeue <id>` puts one back by hand.
+- **Approval re-reads the file.** A queued move may be approved a week later,
+  so `ordo review` checks that the file is still there, still hashes to what was
+  queued, and still has a destination your configuration declares. If any of
+  that has changed it refuses and leaves the operation in the queue rather than
+  filing a document it has not read.
+- **`ordo scan --apply` queues rather than moves** in this mode, the same way it
+  records rather than moves in `shadow`. `--apply` follows your configured mode;
+  it never overrides it.
 
 ## `[triage]`
 
@@ -375,7 +391,15 @@ de-duplicated source: there is nothing left to restore.
 
 Only finished operations are purged. One still in flight describes a file whose
 fate is unresolved, and dropping it would strand that file with nothing to
-reconcile against.
+reconcile against. **An operation waiting for your approval is never purged
+either** — a question nobody answered is not stale, it is unanswered, and a
+queue that emptied itself on a timer would silently drop decisions you still
+had to make.
+
+**A rejection does expire**, because it is a finished operation like any other.
+After `retention_days`, a move you declined long ago is forgotten and ordo will
+propose it again the next time it sees the file. Raise `retention_days`, or
+move the file, if you would rather it did not.
 
 **Remembered classifications expire on the same clock.** A cached `reasoning` is
 a sentence the model wrote about one of your documents, which is the same

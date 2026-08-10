@@ -141,6 +141,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Journal schema 3: an index on `source_path`, which is what makes looking a
   candidate up by where it came from cheap enough to do once per file.
 
+- **Assisted mode, end to end.** `mode = "assisted"` has queued moves as
+  `awaiting_approval` since phase one, and nothing has ever read that queue. A
+  mode that records a decision and offers no way to act on it is half a
+  feature; this is the other half.
+- **`ordo review`** walks the queue oldest first, one file at a time, showing
+  the same table `ordo explain` prints — so the panel you approve from and the
+  panel you audit from cannot come to say different things. `--list` shows the
+  queue and changes nothing; `--approve`, `--reject` and `--requeue` settle one
+  by id. Skip is the default on a bare Enter, because the safe answer to a
+  prompt about moving somebody's file is to leave it alone. There is no
+  `--approve-all`: approving a backlog without looking is the auto mode you
+  chose not to configure.
+- **Approval re-verifies before it moves.** In `auto` the record is
+  microseconds old; an approval may arrive a week later, and `safe_move`
+  re-hashes the source only against the destination for de-duplication, never
+  against what was journaled. So the file must still be there, still be a
+  regular file, still hash to what was queued, and still have a category and a
+  destination the configuration declares. A category whose `destination` was
+  edited in the meantime is refused rather than filed where you stopped wanting
+  it.
+- **A refusal writes nothing and leaves the operation queued.** `ordo review
+  --list` and `ordo doctor` both evaluate staleness, so an evaluation that
+  changed state would mean that looking at the queue drains it.
+- **A rejection is remembered.** The same source, the same content and the same
+  destination is not proposed again, so a queue you have worked through stays
+  worked through. Change any of the three and ordo asks, because that is a
+  different question — and `auto` ignores a standing rejection outright, since
+  switching to it is a deliberate grant of authority.
+- **CLI**: `ordo review`. `ordo scan` reports the state the journal holds
+  instead of always saying `planned`, and says what it queued rather than
+  moving nothing in silence; `ordo run` says `declined` for a move you already
+  rejected instead of claiming it was queued; `ordo doctor` reports the
+  approval backlog and how much of it can no longer be approved; `ordo purge`
+  says that erasing a rejection un-decides it.
+- Journal schema 4: `rejected_at`, so a declined row can say when rather than
+  only when it was proposed — including in `ordo export`.
+
 ### Changed
 
 - `open_regular_file`, `fd_path`, `hash_fd` and `hash_bytes` are public in
@@ -218,6 +255,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pytest` no longer sets `-q` in `addopts`. A caller adding their own — which
   is what every habit and every CI snippet does — landed on `-qq`, and `-qq`
   suppresses the summary line, so a red suite looked green.
+- **Filenames and model prose are printed literally, not as markup.** Rich
+  reads `[...]` as a style tag, and `[bold red]fatura.pdf` is a legal name on
+  Linux — so `history`, `explain` and `scan` were passing attacker-chosen
+  strings into a renderer that interprets them. The sharpest case is
+  `reasoning`, a model's sentence about somebody else's document, rendering
+  inside the very panel a person reads to decide whether to approve a move.
+  `extraction_panel` has made this argument since phase two; it now applies
+  everywhere it should have.
 - `CONFIG.md` no longer documents `enabled`, `recursive` and `stable_seconds`
   as working. Nothing reads them; they describe the daemon and arrive with it.
   Until then an unfinished download is recognised by its name, and the
