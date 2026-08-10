@@ -88,9 +88,10 @@ ordo purge                                        # what is on record, and how t
 |---|---|
 | [`CONFIG.md`](CONFIG.md) | Every configuration key |
 | [`PRIVACY.md`](PRIVACY.md) · [`PRIVACIDADE.md`](PRIVACIDADE.md) | What is stored, what is sent, and how to erase it |
+| [`SECURITY.md`](SECURITY.md) | The threat model, and how to report a vulnerability |
 
-`ARCHITECTURE.md`, `SECURITY.md` and `CONTRIBUTING.md` land in later phases,
-alongside the features they describe.
+`ARCHITECTURE.md` and `CONTRIBUTING.md` land in later phases, alongside the
+features they describe.
 
 ## Language
 

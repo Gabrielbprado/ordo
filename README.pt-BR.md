@@ -89,9 +89,10 @@ ordo purge                                        # o que está registrado, e co
 |---|---|
 | [`CONFIG.md`](CONFIG.md) | Cada chave de configuração |
 | [`PRIVACIDADE.md`](PRIVACIDADE.md) · [`PRIVACY.md`](PRIVACY.md) | O que é guardado, o que é enviado, e como apagar |
+| [`SECURITY.md`](SECURITY.md) | O modelo de ameaças, e como relatar uma vulnerabilidade |
 
-`ARCHITECTURE.md`, `SECURITY.md` e `CONTRIBUTING.md` chegam nas fases
-seguintes, junto das funcionalidades que descrevem.
+`ARCHITECTURE.md` e `CONTRIBUTING.md` chegam nas fases seguintes, junto das
+funcionalidades que descrevem.
 
 ## Idioma
 

@@ -132,6 +132,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   across both hash backends — `HASH_ALGORITHM` is chosen at import, so testing
   only the machine that happens to have `blake3` would leave the default
   install's `sha256` path unexercised.
+- **`SECURITY.md`** — the threat model, what is in and out of scope, and how to
+  report a vulnerability privately. It is not deferred with the rest of the
+  documentation: ordo runs external parsers over hostile input and can send
+  text to a third party, and a disclosure channel should not wait on features.
+- **`CODE_OF_CONDUCT.md`** (Contributor Covenant 2.1).
 
 ### Changed
 
