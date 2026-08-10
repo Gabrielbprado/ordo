@@ -197,6 +197,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and a loopback host is permitted — labelling a local vLLM as remote costs it
   consent and forced redaction, which is stricter than the truth rather than
   looser.
+- **The `nf` and `boletos` descriptions `ordo init` writes now say what
+  separates them.** "Notas fiscais, recibos e cupons" against "Boletos, faturas
+  e cobranças" lists examples on both sides and names no boundary, so a receipt
+  — a page with an amount and a CNPJ on it, like a bank slip — landed in
+  `boletos` about as often as not. Both now lead with the axis instead: already
+  paid, or still owed. `CONFIG.md` generalizes it for anyone writing their own
+  categories.
 - `Journal.purge_all` becomes `purge_everything` and takes the classification
   table with it. Emptying `operations` while leaving the model's prose about
   those same documents behind was a purge that lied about what it did.

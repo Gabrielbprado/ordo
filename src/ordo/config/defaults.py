@@ -46,9 +46,27 @@ def default_state_dir() -> Path:
 #: What `ordo init` offers as a starting point.  Deliberately small: a
 #: taxonomy the user recognises beats a comprehensive one they ignore.
 #: `directory` is relative to the documents root chosen by the wizard.
+#:
+#: The descriptions are the only thing the classifier is shown besides the
+#: slug, so where two categories could take the same document they have to say
+#: what separates them.  `nf` and `boletos` are the pair that needs it: a
+#: recibo and a boleto are both a page with a value and a CNPJ on it, and
+#: naming the examples on each side settles nothing.  What settles it is the
+#: axis — already paid, or still owed — so both descriptions lead with that.
 SUGGESTED_CATEGORIES: tuple[tuple[str, str, str, str], ...] = (
-    ("nf", "Notas fiscais", "financeiro/notas-fiscais", "Notas fiscais, recibos e cupons"),
-    ("boletos", "Boletos e faturas", "financeiro/boletos", "Boletos, faturas e cobranças"),
+    (
+        "nf",
+        "Notas fiscais",
+        "financeiro/notas-fiscais",
+        "Comprovante de algo já pago ou já entregue, sem valor a vencer: "
+        "nota fiscal, recibo, cupom",
+    ),
+    (
+        "boletos",
+        "Boletos e faturas",
+        "financeiro/boletos",
+        "Cobrança ainda a pagar, com vencimento e valor devido: boleto, fatura, carnê",
+    ),
     ("extratos", "Extratos", "financeiro/extratos", "Extratos bancários e de cartão"),
     ("contratos", "Contratos", "juridico/contratos", "Contratos, termos e propostas assinadas"),
     ("documentos", "Documentos pessoais", "pessoal", "Documentos de identificação e certidões"),

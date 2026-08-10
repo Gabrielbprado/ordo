@@ -109,8 +109,21 @@ where ordo is allowed to write.
 slug = "nf"
 label = "Notas fiscais"
 destination = "~/Documentos/financeiro/notas-fiscais"
-description = "Invoices, receipts and till slips"
+description = "Proof of something already paid or delivered: invoice, receipt, till slip"
+
+[[categories]]
+slug = "boletos"
+label = "Boletos e faturas"
+destination = "~/Documentos/financeiro/boletos"
+description = "A charge still to be paid, with a due date: bank slip, bill, instalment book"
 ```
+
+**Where two categories could take the same document, say what separates them.**
+The descriptions are almost everything the classifier has to go on, and listing
+examples on each side settles nothing when the examples look alike — a receipt
+and a bank slip are both a page with an amount and a company on it. Naming the
+axis does settle it, which is why the pair above leads with *already paid* and
+*still owed* rather than with the nouns.
 
 Rejected destinations:
 
