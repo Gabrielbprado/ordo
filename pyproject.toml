@@ -113,7 +113,11 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q --strict-markers --strict-config"
+# No `-q` here.  It is tempting, but a caller who adds their own `-q` — which
+# every habit and every CI snippet does — lands on `-qq`, and `-qq` suppresses
+# the pass/fail summary line.  A red suite then looks green.  Verbosity is the
+# caller's to choose.
+addopts = "--strict-markers --strict-config"
 markers = [
     "live_llm: hits a real LLM provider; deselected by default",
     "slow: takes more than a second",
@@ -125,3 +129,7 @@ source = ["ordo"]
 
 [tool.coverage.report]
 exclude_also = ["if TYPE_CHECKING:", "raise NotImplementedError", "@overload"]
+# Measured coverage is currently a little above this.  The threshold exists to
+# stop a regression, not to describe the target: raise it when the real number
+# moves up, never lower it to make a red run pass.
+fail_under = 90

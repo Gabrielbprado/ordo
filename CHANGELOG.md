@@ -126,6 +126,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ordo doctor` reports consent, the API key and the retention backlog, and
   says outright that it does not test whether a remote provider is reachable —
   a diagnostic that contacts a third party has told it something.
+- **Continuous integration.** `ruff`, `ruff format`, `mypy --strict` and the
+  test suite run on every push and pull request, across the three Python
+  versions the project claims to support rather than only the pinned one, and
+  across both hash backends — `HASH_ALGORITHM` is chosen at import, so testing
+  only the machine that happens to have `blake3` would leave the default
+  install's `sha256` path unexercised.
 
 ### Changed
 

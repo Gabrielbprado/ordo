@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# A second push to the same branch makes the first run irrelevant.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (python ${{ matrix.python-version }}${{ matrix.extras && ', blake3' || '' }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # All three are declared in the project classifiers, so all three are
+        # exercised.  Before this workflow existed only the pinned
+        # .python-version was ever run.
+        python-version: ["3.11", "3.12", "3.13"]
+        extras: [""]
+        include:
+          # HASH_ALGORITHM is picked at import time: blake3 when the optional
+          # wheel is there, sha256 when it is not.  The bare matrix above
+          # covers the sha256 path, which is what a plain `uv tool install
+          # ordo` gets.  This entry covers the other branch, so neither is
+          # tested only by accident.
+          - python-version: "3.13"
+            extras: "--extra fast-hash"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install poppler-utils
+        # `pdftotext` is optional at runtime — a missing one degrades rather
+        # than breaks — but the extraction tests that matter most are the ones
+        # that run it for real, and those skip without it.  It lands in
+        # /usr/bin, which is inside the sandbox's fixed _TOOL_PATH.
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: ${{ matrix.python-version }}
+
+      - name: Sync dependencies
+        run: uv sync --dev ${{ matrix.extras }}
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Format check
+        run: uv run ruff format --check .
+
+      - name: Type check
+        run: uv run mypy
+
+      - name: Test
+        # /dev/shm is a tmpfs on GitHub's runners, so the cross-filesystem
+        # fixture in tests/conftest.py runs rather than skipping — which is the
+        # whole point of testing the move path here.
+        run: uv run pytest --cov --cov-report=term-missing
