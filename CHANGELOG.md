@@ -175,6 +175,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rejected instead of claiming it was queued; `ordo doctor` reports the
   approval backlog and how much of it can no longer be approved; `ordo purge`
   says that erasing a rejection un-decides it.
+- **Spreadsheets and presentations are read now.** `office.py` said they were
+  absent on purpose and named the reason: a workbook keeps its text in a
+  shared-string table referenced by cell. So it reads that table — every
+  distinct string, and no layout. That is vocabulary rather than a grid, which
+  is exactly what "what is this document about" needs. A workbook whose
+  producer writes strings inline instead, as Google Sheets does, falls back to
+  the sheet parts; formulas are dropped there, because a rota carries one
+  `IF(D2="sv",1,D2+1)` per cell and four hundred of them would fill the excerpt
+  before reaching a heading. A presentation is read slide by slide, in slide
+  order, under one shared budget. `.doc` and `.xls` stay out: they are OLE2
+  binaries, and nothing in that module applies to them.
+- Cell and slide boundaries end a line, so "ESCALA DE" and "SERVIÇO" in
+  adjacent cells stop arriving as one word nobody wrote.
 - Journal schema 4: `rejected_at`, so a declined row can say when rather than
   only when it was proposed — including in `ordo export`.
 
@@ -262,6 +275,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pytest` no longer sets `-q` in `addopts`. A caller adding their own — which
   is what every habit and every CI snippet does — landed on `-qq`, and `-qq`
   suppresses the summary line, so a red suite looked green.
+- **`mypy` passed only on machines without the optional `blake3`.** The hasher
+  protocol demanded `update` return `None`, which `hashlib` does and `blake3`
+  does not — it returns itself for chaining — and the `ImportError` fallback
+  assigned `None` to a name mypy had already bound to the imported class. Both
+  are only visible with the extra installed, which is precisely the axis CI
+  added, so the `fast-hash` job would have failed on its first run. The
+  protocol now says `object`, which is what this code actually requires of a
+  return value it never looks at.
+- **A presentation with images is no longer refused for having too many parts.**
+  `max_archive_entries` is tuned for the archive extractor, which lists every
+  member for a person to read; a forty-slide deck with eight images a slide is
+  three hundred parts and entirely ordinary. Document containers get their own,
+  much higher ceiling, and what bounds the work stays what it always was — the
+  byte budget shared across the parts actually read.
 - **Filenames and model prose are printed literally, not as markup.** Rich
   reads `[...]` as a style tag, and `[bold red]fatura.pdf` is a legal name on
   Linux — so `history`, `explain` and `scan` were passing attacker-chosen

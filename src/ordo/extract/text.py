@@ -93,15 +93,29 @@ _TRAILING = re.compile(r"[ \t]+$", re.MULTILINE)
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _PROCESSING = re.compile(r"<\?.*?\?>", re.DOTALL)
 _DECLARATION = re.compile(r"<![^>]*>")
-_DROPPED_ELEMENT = re.compile(r"<\s*(script|style)\b[^>]*>.*?<\s*/\s*\1\s*>", re.DOTALL | re.I)
+#: Elements whose *contents* go too, rather than just their tags.  `script` and
+#: `style` are code in a document; `f` is a spreadsheet formula, which is the
+#: same thing wearing a different hat — a rota sheet carries one `IF(D2="sv",
+#: 1,D2+1)` per cell, which is four hundred copies of a line nobody wrote and
+#: would fill the whole excerpt ceiling before reaching a single heading.
+_DROPPED_ELEMENT = re.compile(r"<\s*(script|style|f)\b[^>]*>.*?<\s*/\s*\1\s*>", re.DOTALL | re.I)
 _ANY_TAG = re.compile(r"<[^>]*>")
 
 #: Tags that end a block of prose, in the three vocabularies this has to
 #: handle: WordprocessingML, OpenDocument, and the HTML the plain-text
 #: extractor sends through.
+#: `a:p` is a slide paragraph and `si` is one entry of a workbook's shared
+#: string table.  Both are here for the same reason the rest are: without a
+#: break between them, "ESCALA DE" and "SERVIÇO" in adjacent cells arrive as
+#: "ESCALA DESERVIÇO", and a classifier reading that sees a word nobody wrote.
+#: `a:p` is a slide paragraph; `si` and `t` are a shared string and a text run
+#: in a workbook.  The unnamespaced `t` is deliberate and safe: Word writes
+#: `w:t` and PowerPoint writes `a:t`, so only a spreadsheet's cells match here.
+#: Without it "ESCALA DE" and "SERVIÇO" in adjacent cells arrive as
+#: "ESCALA DESERVIÇO", and a classifier reads a word nobody wrote.
 _PARAGRAPH_END = re.compile(
-    r"<\s*/\s*(w:p|text:p|text:h|p|div|li|tr|h[1-6]|title)\s*>"
-    r"|<\s*(w:br|text:line-break|br|w:p|text:p)\s*/?\s*>",
+    r"<\s*/\s*(w:p|text:p|text:h|a:p|si|t|p|div|li|tr|h[1-6]|title)\s*>"
+    r"|<\s*(w:br|text:line-break|br|w:p|text:p|a:br)\s*/?\s*>",
     re.IGNORECASE,
 )
 _TAB = re.compile(r"<\s*(w:tab|text:tab)\s*/?\s*>", re.IGNORECASE)

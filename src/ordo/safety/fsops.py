@@ -28,7 +28,7 @@ import hashlib
 import os
 import stat as stat_module
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -63,12 +63,21 @@ SourceDisposal = Literal["unlink", "trash"]
 
 
 class _Hasher(Protocol):
-    def update(self, data: bytes, /) -> None: ...
+    #: `update` returns `object` rather than `None` on purpose.  `hashlib`
+    #: returns nothing and `blake3` returns itself for chaining, and a protocol
+    #: demanding `None` rejects the second — which would be the type checker
+    #: refusing a hasher that works, over a value this code never looks at.
+    def update(self, data: bytes, /) -> object: ...
     def hexdigest(self) -> str: ...
 
 
+#: Declared before the import so the fallback is an assignment to a known type
+#: rather than a contradiction of the imported one.
+_blake3: Callable[[], _Hasher] | None
 try:
-    from blake3 import blake3 as _blake3
+    from blake3 import blake3 as _blake3_impl
+
+    _blake3 = _blake3_impl
 except ImportError:  # pragma: no cover — depends on the optional extra
     _blake3 = None
 
@@ -80,8 +89,7 @@ HASH_ALGORITHM: str = "blake3" if _blake3 is not None else "sha256"
 
 def _new_hasher() -> _Hasher:
     if _blake3 is not None:
-        hasher: _Hasher = _blake3()
-        return hasher
+        return _blake3()
     return hashlib.sha256()
 
 
