@@ -186,6 +186,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before reaching a heading. A presentation is read slide by slide, in slide
   order, under one shared budget. `.doc` and `.xls` stay out: they are OLE2
   binaries, and nothing in that module applies to them.
+- **Scanned PDFs are read by OCR.** `pdf.py` has said since phase two that a
+  PDF with no text layer "is probably a scan", and called that the hook a
+  future OCR extractor would plug into. This is that extractor: `pdftoppm`
+  rasterizes a page and `tesseract` recognises it, each caged by the same
+  `run_tool` as poppler. It runs *after* the text-layer reader and never
+  before, because a real text layer is exact and costs milliseconds where OCR
+  is a guess that costs seconds. The excerpt carries a note saying so, since
+  everything downstream is then reasoning about a guess at the document rather
+  than the document. Needs `tesseract` and a language pack, and says which
+  packages when they are missing.
 - Cell and slide boundaries end a line, so "ESCALA DE" and "SERVIÇO" in
   adjacent cells stop arriving as one word nobody wrote.
 - Journal schema 4: `rejected_at`, so a declined row can say when rather than

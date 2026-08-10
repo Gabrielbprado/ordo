@@ -36,6 +36,7 @@ from importlib import metadata
 from ordo.extract.base import Extractor, FileProbe
 from ordo.extract.builtins.archive import ArchiveExtractor
 from ordo.extract.builtins.image import ImageExtractor
+from ordo.extract.builtins.ocr import OcrExtractor
 from ordo.extract.builtins.office import OfficeExtractor
 from ordo.extract.builtins.pdf import PdfExtractor
 from ordo.extract.builtins.plain import PlainTextExtractor
@@ -139,6 +140,10 @@ def builtin_extractors() -> tuple[Extractor, ...]:
     """
     return (
         PdfExtractor(),
+        # After the PDF reader, never before it: a real text layer is exact
+        # and costs milliseconds, where OCR is a guess that costs seconds.
+        # This only ever sees what `pdftotext` gave up on.
+        OcrExtractor(),
         OfficeExtractor(),
         ImageExtractor(),
         ArchiveExtractor(),

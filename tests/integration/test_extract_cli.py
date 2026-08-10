@@ -185,7 +185,7 @@ class TestExtractionInDoctor:
         output = invoke("doctor")
 
         assert "extractors" in output
-        assert "pdf, office, image, archive, plain" in output
+        assert "pdf, ocr, office, image, archive, plain" in output
         assert "pdftotext" in output
         assert "procfs" in output
 

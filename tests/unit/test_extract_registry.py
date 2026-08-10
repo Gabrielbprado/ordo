@@ -81,9 +81,10 @@ def probe(media_type: str, extension: str = "") -> FileProbe:
 
 
 class TestBuiltins:
-    def test_the_five_are_present_in_the_documented_order(self) -> None:
+    def test_the_builtins_are_present_in_the_documented_order(self) -> None:
         assert [e.name for e in builtin_extractors()] == [
             "pdf",
+            "ocr",
             "office",
             "image",
             "archive",
@@ -92,7 +93,7 @@ class TestBuiltins:
 
     def test_a_registry_with_no_plugins_holds_exactly_them(self) -> None:
         registry = build_registry()
-        assert registry.names() == ("pdf", "office", "image", "archive", "plain")
+        assert registry.names() == ("pdf", "ocr", "office", "image", "archive", "plain")
         assert registry.failures == ()
 
     def test_by_name_finds_and_misses(self) -> None:
@@ -139,7 +140,7 @@ class TestSelection:
         much better at reading those than we are at recognising them.
         """
         chosen = build_registry().for_probe(probe("application/octet-stream", extension="pdf"))
-        assert [e.name for e in chosen] == ["pdf"]
+        assert [e.name for e in chosen] == ["pdf", "ocr"]
 
     def test_a_plugin_outranks_a_builtin_at_equal_strength(
         self, monkeypatch: pytest.MonkeyPatch
@@ -192,7 +193,7 @@ class TestBrokenPluginsAreIsolated:
         install(monkeypatch, FakeEntryPoint("quebrado", RuntimeError("modulo em falta")))
         registry = build_registry(allow_plugins=True)
 
-        assert registry.names() == ("pdf", "office", "image", "archive", "plain")
+        assert registry.names() == ("pdf", "ocr", "office", "image", "archive", "plain")
         assert len(registry.failures) == 1
         assert "modulo em falta" in registry.failures[0].reason
         assert registry.failures[0].entry_point == "quebrado"
