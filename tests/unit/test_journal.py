@@ -231,6 +231,139 @@ class TestQuerying:
         assert journal.count_by_state() == {"applied": 2, "planned": 1}
 
 
+class TestTheApprovalQueue:
+    def test_the_queue_is_returned_oldest_first(self, journal: Journal, tmp_path: Path) -> None:
+        """A queue is worked from the front, and `recent` is the wrong end.
+
+        Not a style preference: `reversed(recent(limit=20))` over a backlog of
+        two hundred returns the *newest* twenty, ascending — the wrong twenty,
+        sorted convincingly.
+        """
+        for index in range(25):
+            journal.record(planned(tmp_path, f"{index}.pdf"), state="awaiting_approval")
+
+        queue = journal.awaiting_approval()
+
+        assert len(queue) == 25, "the queue is not capped the way a screenful is"
+        assert [record.source_name for record in queue] == [f"{index}.pdf" for index in range(25)]
+
+    def test_the_queue_holds_only_what_is_waiting(self, journal: Journal, tmp_path: Path) -> None:
+        journal.record(planned(tmp_path, "esperando.pdf"), state="awaiting_approval")
+        journal.record(planned(tmp_path, "feito.pdf"), state="applied")
+        journal.record(planned(tmp_path, "recusado.pdf"), state="rejected")
+
+        assert [record.source_name for record in journal.awaiting_approval()] == ["esperando.pdf"]
+
+    def test_claiming_an_operation_for_approval_succeeds_exactly_once(
+        self, journal: Journal, tmp_path: Path
+    ) -> None:
+        """Two reviewers can read the same row; only one may act on it."""
+        record = journal.record(planned(tmp_path), state="awaiting_approval")
+
+        assert journal.claim_for_approval(record.id) is True
+        assert journal.claim_for_approval(record.id) is False
+
+        claimed = journal.get(record.id)
+        assert claimed is not None
+        assert claimed.state == "pending"
+
+    def test_claiming_something_that_was_never_queued_fails_without_touching_it(
+        self, journal: Journal, tmp_path: Path
+    ) -> None:
+        record = journal.record(planned(tmp_path), state="applied")
+
+        assert journal.claim_for_approval(record.id) is False
+
+        unchanged = journal.get(record.id)
+        assert unchanged is not None
+        assert unchanged.state == "applied"
+
+    def test_a_rejection_records_when_it_happened(self, journal: Journal, tmp_path: Path) -> None:
+        """`applied_at` and `undone_at` exist; a rejection deserves the same.
+
+        Without it a declined row can only say when it was *proposed*, which
+        makes "when did I decline this?" unanswerable — including in `ordo
+        export`, where a stored timestamp left out is an incomplete answer.
+        """
+        record = journal.record(planned(tmp_path), state="awaiting_approval")
+        assert record.rejected_at is None
+
+        journal.mark_rejected(record.id)
+
+        rejected = journal.get(record.id)
+        assert rejected is not None
+        assert rejected.state == "rejected"
+        assert rejected.rejected_at is not None
+
+
+class TestStandingRejections:
+    def test_a_rejection_stands_for_the_same_source_content_and_destination(
+        self, journal: Journal, tmp_path: Path
+    ) -> None:
+        operation = planned(tmp_path)
+        record = journal.record(operation, state="awaiting_approval")
+        journal.mark_rejected(record.id)
+
+        standing = journal.standing_rejection(operation)
+
+        assert standing is not None
+        assert standing.id == record.id
+
+    def test_editing_the_file_makes_it_a_new_question(
+        self, journal: Journal, tmp_path: Path
+    ) -> None:
+        operation = planned(tmp_path)
+        journal.mark_rejected(journal.record(operation, state="awaiting_approval").id)
+
+        edited = planned(tmp_path, content_hash="b" * 64)
+
+        assert journal.standing_rejection(edited) is None
+
+    def test_changing_where_it_would_go_makes_it_a_new_question(
+        self, journal: Journal, tmp_path: Path
+    ) -> None:
+        """Rejecting a destination is not rejecting the file forever."""
+        operation = planned(tmp_path)
+        journal.mark_rejected(journal.record(operation, state="awaiting_approval").id)
+
+        elsewhere = planned(tmp_path, planned_path=tmp_path / "Outro" / "nota.pdf")
+
+        assert journal.standing_rejection(elsewhere) is None
+
+    def test_a_different_file_with_the_same_content_is_a_new_question(
+        self, journal: Journal, tmp_path: Path
+    ) -> None:
+        operation = planned(tmp_path)
+        journal.mark_rejected(journal.record(operation, state="awaiting_approval").id)
+
+        other = planned(tmp_path, source_path=tmp_path / "Downloads" / "copia.pdf")
+
+        assert journal.standing_rejection(other) is None
+
+    def test_only_a_rejected_row_stands_as_a_rejection(
+        self, journal: Journal, tmp_path: Path
+    ) -> None:
+        """A move that failed, or one the user undid, is not a "no"."""
+        operation = planned(tmp_path)
+        failed = journal.record(operation, state="pending")
+        journal.mark_failed(failed.id, "disco cheio")
+
+        assert journal.standing_rejection(operation) is None
+
+    def test_the_newest_rejection_is_the_one_that_stands(
+        self, journal: Journal, tmp_path: Path
+    ) -> None:
+        operation = planned(tmp_path)
+        journal.mark_rejected(journal.record(operation, state="awaiting_approval").id)
+        second = journal.record(operation, state="awaiting_approval")
+        journal.mark_rejected(second.id)
+
+        standing = journal.standing_rejection(operation)
+
+        assert standing is not None
+        assert standing.id == second.id
+
+
 class TestRetention:
     def test_purges_old_terminal_operations(self, journal: Journal, tmp_path: Path) -> None:
         old = journal.record(planned(tmp_path, "antigo.pdf"), state="applied")

@@ -115,6 +115,7 @@ class OperationRecord:
     created_at: str
     applied_at: str | None
     undone_at: str | None
+    rejected_at: str | None
 
     @property
     def final_path(self) -> Path:
@@ -148,6 +149,7 @@ def _to_record(row: sqlite3.Row) -> OperationRecord:
         created_at=row["created_at"],
         applied_at=row["applied_at"],
         undone_at=row["undone_at"],
+        rejected_at=row["rejected_at"],
     )
 
 
@@ -330,6 +332,61 @@ class Journal:
             row = cursor.fetchone()
         return _to_record(row) if row else None
 
+    def standing_rejection(self, operation: PlannedOperation) -> OperationRecord | None:
+        """The rejection that still answers this exact question, if there is one.
+
+        Deliberately the same three columns `standing_plan` matches on, because
+        a rejection is an answer to exactly the question a plan asks.  The same
+        source, the same content, the same destination: change any one of them
+        and ordo is proposing something the user has not been asked about.
+
+        `planned_path` carries the composed filename, so this is stricter than
+        matching the destination directory would be.  That asymmetry is chosen:
+        matching too narrowly means ordo asks again, which is at worst
+        annoying, while matching too broadly means ordo silently declines to
+        mention a move it now wants to make under a different name.
+        """
+        with self.transaction() as cursor:
+            cursor.execute(
+                """
+                SELECT * FROM operations
+                 WHERE source_path = ? AND content_hash = ? AND planned_path = ?
+                   AND state = 'rejected'
+                 ORDER BY id DESC
+                 LIMIT 1
+                """,
+                (
+                    str(operation.source_path),
+                    operation.content_hash,
+                    str(operation.planned_path),
+                ),
+            )
+            row = cursor.fetchone()
+        return _to_record(row) if row else None
+
+    def claim_for_approval(self, operation_id: int) -> bool:
+        """Take an operation out of the queue and into the crash window.
+
+        Conditional on purpose.  Two `ordo review` processes — or one person
+        and the daemon that is coming — can both read the same queued row and
+        both decide to approve it; a plain `set_state` would let both proceed
+        and the second would find the source already gone.  One statement, one
+        row, exactly one winner, and the loser is told the operation is no
+        longer queued rather than being handed a move that cannot happen.
+
+        Returns whether this caller is the one that claimed it.
+        """
+        with self.transaction() as cursor:
+            cursor.execute(
+                """
+                UPDATE operations
+                   SET state = 'pending'
+                 WHERE id = ? AND state = 'awaiting_approval'
+                """,
+                (operation_id,),
+            )
+            return cursor.rowcount == 1
+
     def mark_applied(
         self,
         operation_id: int,
@@ -374,10 +431,11 @@ class Journal:
         )
 
     def mark_rejected(self, operation_id: int) -> None:
+        """Record that the user declined this move in `ordo review`."""
         self._update(
             operation_id,
-            "UPDATE operations SET state = 'rejected' WHERE id = ?",
-            (operation_id,),
+            "UPDATE operations SET state = 'rejected', rejected_at = ? WHERE id = ?",
+            (_now(), operation_id),
         )
 
     def set_state(self, operation_id: int, state: OperationState) -> None:
@@ -437,6 +495,22 @@ class Journal:
         with self._lock:
             rows = self._connection.execute(
                 "SELECT * FROM operations WHERE state = 'pending' ORDER BY id"
+            ).fetchall()
+        return [_to_record(row) for row in rows]
+
+    def awaiting_approval(self) -> list[OperationRecord]:
+        """The queue assisted mode fills, oldest first.
+
+        Ascending and unbounded, where `recent` is descending and capped.  Both
+        properties are load-bearing.  A queue is worked from the front, and
+        `reversed(recent(limit=20))` over a backlog of two hundred returns the
+        *newest* twenty in ascending order — the wrong twenty, sorted
+        convincingly.  And a queue whose end you cannot see is a queue you
+        cannot trust; the row count is bounded by files you have scanned.
+        """
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT * FROM operations WHERE state = 'awaiting_approval' ORDER BY id"
             ).fetchall()
         return [_to_record(row) for row in rows]
 

@@ -115,6 +115,8 @@ def _explanation(record: OperationRecord) -> Table:
         table.add_row("applied at", record.applied_at[:19].replace("T", " "))
     if record.undone_at:
         table.add_row("undone at", record.undone_at[:19].replace("T", " "))
+    if record.rejected_at:
+        table.add_row("rejected at", record.rejected_at[:19].replace("T", " "))
     return table
 
 

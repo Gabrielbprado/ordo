@@ -341,6 +341,7 @@ def _operation_json(record: OperationRecord, redactor: Redactor | None) -> dict[
         "created_at": record.created_at,
         "applied_at": record.applied_at,
         "undone_at": record.undone_at,
+        "rejected_at": record.rejected_at,
     }
 
 

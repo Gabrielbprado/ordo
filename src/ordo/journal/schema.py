@@ -100,8 +100,16 @@ _V3 = """
 CREATE INDEX operations_source_path_idx ON operations (source_path);
 """
 
+_V4 = """
+-- When a rejection happened.  `applied_at` and `undone_at` already exist, and
+-- without this one a rejected row can only report when it was *proposed* --
+-- so "when did I decline this?" is unanswerable, including in `ordo export`,
+-- where a stored timestamp left out is an incomplete answer to a data request.
+ALTER TABLE operations ADD COLUMN rejected_at TEXT;
+"""
+
 #: Ordered list of migration scripts.  Index + 1 is the schema version each
 #: one produces.
-MIGRATIONS: tuple[str, ...] = (_V1, _V2, _V3)
+MIGRATIONS: tuple[str, ...] = (_V1, _V2, _V3, _V4)
 
 SCHEMA_VERSION = len(MIGRATIONS)
