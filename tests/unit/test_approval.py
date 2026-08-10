@@ -347,6 +347,10 @@ class TestRequeueing:
         assert result.outcome == "requeued"
         assert [row.id for row in journal.awaiting_approval()] == [record.id]
 
+        back = journal.get(record.id)
+        assert back is not None
+        assert back.rejected_at is None, "a row that is queued again is no longer rejected"
+
     def test_requeueing_something_that_was_never_rejected_is_refused(
         self, home: Path, journal: Journal
     ) -> None:

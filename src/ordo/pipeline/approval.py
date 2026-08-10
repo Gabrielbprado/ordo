@@ -249,5 +249,5 @@ def requeue_operation(record: OperationRecord, *, journal: Journal) -> ApprovalR
             refusal=f"only a rejected operation can be requeued; this one is {record.state}",
         )
 
-    journal.set_state(record.id, "awaiting_approval")
+    journal.mark_requeued(record.id)
     return ApprovalResult(record.id, outcome="requeued")

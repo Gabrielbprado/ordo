@@ -438,6 +438,24 @@ class Journal:
             (_now(), operation_id),
         )
 
+    def mark_requeued(self, operation_id: int) -> None:
+        """Undo a rejection: back in the queue, and no longer rejected.
+
+        `rejected_at` is cleared rather than kept as history, the same way
+        `mark_applied` clears `error`.  A row holds one state, and one that
+        said `awaiting_approval` while also reporting when it was rejected
+        would be describing two situations at once.
+        """
+        self._update(
+            operation_id,
+            """
+            UPDATE operations
+               SET state = 'awaiting_approval', rejected_at = NULL
+             WHERE id = ?
+            """,
+            (operation_id,),
+        )
+
     def set_state(self, operation_id: int, state: OperationState) -> None:
         self._update(
             operation_id,
