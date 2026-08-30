@@ -21,3 +21,8 @@ coverage.xml
 *.sqlite3-wal
 *.sqlite3-shm
 /scratch/
+
+# Segredos: nunca versionar
+.env
+.env.*
+!.env.example
