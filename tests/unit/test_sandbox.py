@@ -242,17 +242,31 @@ class TestKillingTheGroup:
     ever had to be relaxed — and handed to the function the timeout calls.
     """
 
-    def test_a_helper_dies_with_the_child(self) -> None:
+    @pytest.mark.parametrize(
+        "script",
+        [
+            "sleep 30 & echo pronto; wait",
+            '(trap "" TERM; echo pronto; exec sleep 30) & wait',
+        ],
+        ids=["a helper", "a helper deaf to SIGTERM"],
+    )
+    def test_a_helper_dies_with_the_child(self, script: str) -> None:
         """End of file on the pipe is the proof that nobody is left.
 
         The helper inherits the child's standard output, so the pipe stays open
         for exactly as long as either of them is alive.  That is the leak a
         timeout must not leave, and unlike a pid it cannot be mistaken for a
-        zombie nobody has reaped yet.  The child says `pronto` only after it
-        has forked, so the kill cannot arrive before there is a helper to miss.
+        zombie nobody has reaped yet.  `pronto` is said only once the helper
+        exists and has its signals arranged, so the kill cannot arrive before
+        there is something to miss.
+
+        The second helper ignores `SIGTERM` while its parent dies of it.  That
+        is the one a kill that stops as soon as the child is gone leaves
+        behind, so it is the one that shows `SIGKILL` reaching the group
+        whether the child went quietly or not.
         """
         process = subprocess.Popen(
-            ["sh", "-c", "sleep 30 & echo pronto; wait"],
+            ["sh", "-c", script],
             stdout=subprocess.PIPE,
             start_new_session=True,
         )

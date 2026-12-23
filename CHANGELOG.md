@@ -359,3 +359,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   allowed anyway, and the runtime has to be told before it asks.
   `OMP_NUM_THREADS` does not do it, because tesseract asks for its threads by
   number.
+- **A timeout kills what the child left behind, not only the child.** The
+  group was sent `SIGTERM`, and `SIGKILL` only if the child itself was still
+  there two seconds later. A helper that ignores `SIGTERM` therefore outlived a
+  parent that died of it, still holding the pipe and a descriptor to the
+  user's file — the leak the function's own docstring says a timeout must not
+  leave. `SIGKILL` now follows either way. Nothing could reach this through
+  ordo as it stands: the cage forbids `fork`, so there is never a helper. It is
+  fixed because the group kill is the layer meant to hold on the day that one
+  does not.

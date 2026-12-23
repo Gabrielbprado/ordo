@@ -221,16 +221,25 @@ def _terminate(process: subprocess.Popen[bytes]) -> None:
     so one `killpg` reaches any helper it forked.  Signalling the child alone
     would leave a grandchild holding the pipe open and a descriptor to the
     user's file: a timeout that leaks a process is not a timeout.
+
+    `SIGKILL` follows whether or not the child went quietly, because the child
+    leaving says nothing about what it spawned: a helper that ignores `SIGTERM`
+    outlives a parent that died of it.
     """
     with contextlib.suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGTERM)
-    try:
+    with contextlib.suppress(subprocess.TimeoutExpired):
         process.wait(timeout=_GRACE_SECONDS)
-    except subprocess.TimeoutExpired:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            process.wait(timeout=_GRACE_SECONDS)
+    # shortcut: once the child is reaped an empty group gives its number back,
+    # so this could hit a stranger if pids wrapped all the way round since the
+    # line above; a group that still has members keeps its number, and that is
+    # the only case the signal is for.  Wait with WNOWAIT instead, so the
+    # zombie holds the number until the signal is sent, if pid allocation ever
+    # stops being sequential.
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        process.wait(timeout=_GRACE_SECONDS)
 
 
 @dataclass(frozen=True, slots=True)
