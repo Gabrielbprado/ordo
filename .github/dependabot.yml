@@ -1,0 +1,11 @@
+version: 2
+
+updates:
+  # The workflow pins every action to a commit, and a commit never moves — so
+  # it never picks up a fix either.  Nothing else would say so: Dependabot
+  # raises alerts for actions referenced by version, not by SHA.  This is what
+  # moves the pins, and the `# vX.Y.Z` comment beside each one with them.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"

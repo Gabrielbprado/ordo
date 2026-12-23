@@ -36,7 +36,11 @@ jobs:
             extras: "--extra fast-hash"
 
     steps:
-      - uses: actions/checkout@v4
+      # Actions are pinned to a commit rather than to a tag.  A tag can be
+      # pointed at different code after anyone last read it; a commit cannot.
+      # The trailing comment says which release the commit is, and
+      # .github/dependabot.yml moves the two together.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install poppler-utils and tesseract
         # `pdftotext` is optional at runtime — a missing one degrades rather
@@ -52,9 +56,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y poppler-utils tesseract-ocr tesseract-ocr-por
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
+          # Sets UV_PYTHON and nothing else.  The environment is built by
+          # `uv sync` below, and every later step reaches it through `uv run`.
           python-version: ${{ matrix.python-version }}
 
       - name: Sync dependencies
