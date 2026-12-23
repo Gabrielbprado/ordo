@@ -121,6 +121,15 @@ def _clean_env() -> dict[str, str]:
     set to a fixed one rather than borrowed.  `HOME` points nowhere so the tool
     cannot read per-user configuration, and `TZ` is fixed so any timestamp it
     prints is the same on every machine.
+
+    `OMP_THREAD_LIMIT` is the one entry that is there for the cage rather than
+    for the tool.  `RLIMIT_NPROC` counts threads as well as processes, and a
+    tool built with OpenMP asks for a team of them before it does any work:
+    Ubuntu's tesseract does, is refused, and libgomp treats the refusal as
+    fatal — `Thread creation failed`, on every page it is given.  One thread is
+    all the limit allows anyway, and this is how the runtime is told
+    beforehand.  `OMP_NUM_THREADS` would not do: it is only a default, and
+    tesseract asks for its threads by number.
     """
     return {
         "PATH": _TOOL_PATH,
@@ -128,6 +137,7 @@ def _clean_env() -> dict[str, str]:
         "LANG": "C.UTF-8",
         "TZ": "UTC",
         "HOME": "/nonexistent",
+        "OMP_THREAD_LIMIT": "1",
     }
 
 
@@ -157,6 +167,11 @@ def _limiter(limits: ExtractLimits) -> Callable[[], None]:
       helper does not fail cleanly, it usually spins retrying `fork` on EAGAIN
       until `RLIMIT_CPU` or the wall clock stops it.  Every built-in extractor
       runs a single process; this is the knob to revisit if one ever must not.
+
+      The kernel counts threads against the same limit, so the child cannot
+      start a second thread either.  A tool that wants them only for speed has
+      to be told to do without, which is what `OMP_THREAD_LIMIT` in
+      `_clean_env` is for.
     * `RLIMIT_CORE` of zero stops a crash from writing a core dump, which would
       put the user's document contents in a file on disk.
     """

@@ -164,6 +164,35 @@ class TestConfinement:
         assert result.exit_code != 0
         assert "BlockingIOError" in result.stderr
 
+    def test_the_child_cannot_start_a_thread_either(self, sample: Path) -> None:
+        """The kernel counts threads against `RLIMIT_NPROC`, not only processes.
+
+        Nothing in ordo asks for one.  A tool might: this is the wall Ubuntu's
+        tesseract walked into, and the reason for the test below.
+        """
+        result = run_tool(
+            "python3",
+            ["-I", "-c", "import threading; threading.Thread(target=print).start()"],
+            source=sample,
+            limits=LIMITS,
+        )
+        assert result.exit_code != 0
+        assert "can't start new thread" in result.stderr
+
+    def test_openmp_is_told_to_stay_at_one_thread(self, sample: Path) -> None:
+        """A tool built with OpenMP dies asking for threads it cannot have.
+
+        Ubuntu's tesseract is one.  It asks for its team before recognising
+        anything, the cage refuses, and libgomp treats the refusal as fatal:
+        `Thread creation failed`, exit 1, for every scanned PDF.  The variable
+        is how the runtime is told beforehand to ask for none.
+
+        The end-to-end proof is `tests/integration/test_ocr.py`, which needs a
+        tesseract and so skips where there is none.  This one runs everywhere.
+        """
+        result = run_tool("env", [], source=sample, limits=LIMITS)
+        assert "OMP_THREAD_LIMIT=1" in result.stdout.decode().splitlines()
+
 
 class TestTimeout:
     def test_a_hanging_tool_is_stopped(self, sample: Path) -> None:

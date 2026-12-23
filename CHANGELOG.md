@@ -348,3 +348,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that could never succeed until the wall clock fired: it now asks the kernel
   which group the child is really in, and the kill of an actual grandchild is
   tested against `_terminate` itself, on a tree that nothing confined.
+- **Scanned PDFs are read on Ubuntu.** OCR arrived working on Fedora and failed
+  on every page on Ubuntu, and nothing said so: CI had no tesseract, so every
+  test that would have noticed was skipped. `RLIMIT_NPROC` counts threads as
+  well as processes. Ubuntu's tesseract is built with OpenMP and asks for a
+  team of threads before recognising anything; the cage refuses, and libgomp
+  treats the refusal as fatal — `Thread creation failed`, exit 1. Fedora's
+  build has no OpenMP, which is the only reason it worked there. The cage now
+  sets `OMP_THREAD_LIMIT=1` for every tool it runs: one thread is all the limit
+  allowed anyway, and the runtime has to be told before it asks.
+  `OMP_NUM_THREADS` does not do it, because tesseract asks for its threads by
+  number.
