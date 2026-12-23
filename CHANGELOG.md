@@ -127,11 +127,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   says outright that it does not test whether a remote provider is reachable —
   a diagnostic that contacts a third party has told it something.
 - **Continuous integration.** `ruff`, `ruff format`, `mypy --strict` and the
-  test suite run on every push and pull request, across the three Python
-  versions the project claims to support rather than only the pinned one, and
-  across both hash backends — `HASH_ALGORITHM` is chosen at import, so testing
-  only the machine that happens to have `blake3` would leave the default
-  install's `sha256` path unexercised.
+  test suite run on every push and pull request, across the Python versions
+  the project claims to support rather than only the pinned one, and across
+  both hash backends — `HASH_ALGORITHM` is chosen at import, so testing only
+  the machine that happens to have `blake3` would leave the default install's
+  `sha256` path unexercised.
 - **`SECURITY.md`** — the threat model, what is in and out of scope, and how to
   report a vulnerability privately. It is not deferred with the rest of the
   documentation: ordo runs external parsers over hostile input and can send
@@ -226,6 +226,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   adjacent cells stop arriving as one word nobody wrote.
 - Journal schema 4: `rejected_at`, so a declined row can say when rather than
   only when it was proposed — including in `ordo export`.
+- **Python 3.14.** Nothing had to change for it: the suite, `ruff` and
+  `mypy --strict` pass under 3.14 as they stand, so the classifier now says so.
 
 ### Changed
 
