@@ -263,6 +263,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   placeholder into `title_slug`. `PROMPT_VERSION` stays `v1` and the unredacted
   prompt is byte-identical, so nobody's cache was discarded for a feature they
   do not use; the redacted variant is keyed separately instead.
+- **The distribution is called `ordo-files`.** `ordo` on PyPI belongs to an
+  unrelated project, so the `uv tool install ordo` in the README named
+  somebody else's package. Only the name an index knows changes: the command
+  is still `ordo`, the import is still `ordo`, and extractors still register
+  under `ordo.extractors`. Nothing is published yet, so both READMEs now give
+  the command that works today, which installs from the repository.
 
 ### Fixed
 

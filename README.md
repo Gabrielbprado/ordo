@@ -61,8 +61,12 @@ time. The daemon that watches folders continuously is what remains of phase 5.
 
 ## Quickstart
 
+This project is not on PyPI yet: its name there will be `ordo-files`, because
+the `ordo` you would find today is an unrelated project.
+
 ```bash
-uv tool install ordo
+uv tool install git+https://github.com/Gabrielbprado/ordo
+# or: pipx install git+https://github.com/Gabrielbprado/ordo
 ordo init                 # wizard: detects your folders, writes a commented config
 ordo doctor               # checks dependencies, permissions and configuration
 ordo scan ~/Downloads     # shows the whole plan; moves nothing without --apply

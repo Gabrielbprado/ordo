@@ -63,8 +63,12 @@ falta da fase 5.
 
 ## Começando
 
+Este projeto ainda não está no PyPI: o nome dele lá será `ordo-files`, porque
+o `ordo` que você encontraria hoje é um projeto sem relação com este.
+
 ```bash
-uv tool install ordo
+uv tool install git+https://github.com/Gabrielbprado/ordo
+# ou: pipx install git+https://github.com/Gabrielbprado/ordo
 ordo init                 # assistente: detecta suas pastas, gera uma config comentada
 ordo doctor               # verifica dependências, permissões e configuração
 ordo scan ~/Downloads     # mostra o plano inteiro; sem --apply, nada é movido
