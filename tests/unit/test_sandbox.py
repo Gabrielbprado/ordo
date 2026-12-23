@@ -2,14 +2,23 @@
 
 Everything here uses real processes.  A mocked timeout proves that the mock
 was called, not that a runaway parser dies; a mocked `RLIMIT_AS` proves nothing
-at all.  The tools used are `sh`, `cat`, `head` and `python3`, all of which are
-on the fixed tool path on any system ordo targets.
+at all.  The tools used are `sh`, `cat`, `env`, `sleep`, `yes` and `python3`,
+all of which are on the fixed tool path on any system ordo targets.
+
+A tool is run directly rather than through `sh -c`, and where a shell is used
+it runs builtins or ends in `exec`.  The child cannot fork — that is the point
+of `RLIMIT_NPROC` — and whether `sh -c "sleep 30"` forks is the shell's own
+business: bash runs the last command in place of itself, dash forks first and
+is told `Cannot fork`.  Tests written the first way passed on Fedora and failed
+on Ubuntu while saying nothing different about ordo.
 """
 
 from __future__ import annotations
 
 import os
+import select
 import signal
+import subprocess
 import sys
 import time
 from dataclasses import replace
@@ -18,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from ordo.errors import ExtractionError
+from ordo.extract import sandbox
 from ordo.extract.base import ExtractLimits
 from ordo.extract.sandbox import INPUT, run_tool, tool_available
 
@@ -105,7 +115,7 @@ class TestConfinement:
     ) -> None:
         monkeypatch.setenv("ORDO_SEGREDO", "nao-deveria-vazar")
         monkeypatch.setenv("LD_PRELOAD", "/tmp/malicioso.so")
-        result = run_tool("sh", ["-c", "env"], source=sample, limits=LIMITS)
+        result = run_tool("env", [], source=sample, limits=LIMITS)
         printed = result.stdout.decode()
         assert "ORDO_SEGREDO" not in printed
         assert "LD_PRELOAD" not in printed
@@ -160,7 +170,7 @@ class TestTimeout:
         limits = replace(LIMITS, timeout_seconds=0.5)
         started = time.monotonic()
         with pytest.raises(ExtractionError, match="did not finish"):
-            run_tool("sh", ["-c", "sleep 30"], source=sample, limits=limits)
+            run_tool("sleep", ["30"], source=sample, limits=limits)
         assert time.monotonic() - started < 10
 
     def test_a_zero_budget_is_refused_before_starting(self, sample: Path) -> None:
@@ -168,35 +178,78 @@ class TestTimeout:
             run_tool("cat", [INPUT], source=sample, limits=LIMITS, timeout_seconds=0)
 
     def test_the_whole_process_group_dies(self, sample: Path) -> None:
-        """A timeout that leaves a grandchild running is not a timeout.
+        """A timeout that leaves anything of the child's group running is not one.
 
         The child writes its own process-group id out before hanging; after the
-        timeout, signalling that group must find nothing left alive.
+        timeout, signalling that group must find nothing left alive.  The id is
+        the fifth field of `/proc/self/stat`, asked of the kernel rather than
+        taken to be `$$`: a child that did not lead a group of its own would
+        otherwise name a group that never existed, and "nothing is left in it"
+        would be true of nothing.
+
+        It hangs through `exec`, so no shell has to fork to get there.  Under
+        the sandbox that also means the group only ever holds the child itself;
+        what the kill does to a helper is `TestKillingTheGroup`, below.
         """
         marker = sample.parent / "pgid"
-        script = f"echo $$ > {marker}; sleep 30 & sleep 30"
+        script = 'read -r _ _ _ _ pgid _ < /proc/self/stat; echo "$pgid" > "$0"; exec sleep 30'
         limits = replace(LIMITS, timeout_seconds=0.5)
-        with pytest.raises(ExtractionError):
-            run_tool("sh", ["-c", script], source=sample, limits=limits)
+        with pytest.raises(ExtractionError, match="did not finish"):
+            run_tool("sh", ["-c", script, str(marker)], source=sample, limits=limits)
 
         pgid = int(marker.read_text().strip())
-        time.sleep(0.2)
+        assert pgid != os.getpgrp(), "the child must lead a group of its own"
         with pytest.raises(ProcessLookupError):
             os.killpg(pgid, 0)
+
+
+class TestKillingTheGroup:
+    """`_terminate` against a process tree, which `run_tool` can never produce.
+
+    The helper that `killpg` exists for is a grandchild, and a confined child
+    cannot fork one: asking a shell for `sleep 30 & sleep 30` under the sandbox
+    only tests how that shell copes with being refused.  So the tree is started
+    here with no limits at all — the way a tool would run if `RLIMIT_NPROC`
+    ever had to be relaxed — and handed to the function the timeout calls.
+    """
+
+    def test_a_helper_dies_with_the_child(self) -> None:
+        """End of file on the pipe is the proof that nobody is left.
+
+        The helper inherits the child's standard output, so the pipe stays open
+        for exactly as long as either of them is alive.  That is the leak a
+        timeout must not leave, and unlike a pid it cannot be mistaken for a
+        zombie nobody has reaped yet.  The child says `pronto` only after it
+        has forked, so the kill cannot arrive before there is a helper to miss.
+        """
+        process = subprocess.Popen(
+            ["sh", "-c", "sleep 30 & echo pronto; wait"],
+            stdout=subprocess.PIPE,
+            start_new_session=True,
+        )
+        with process:
+            assert process.stdout is not None
+            assert process.stdout.readline() == b"pronto\n"
+
+            sandbox._terminate(process)
+
+            readable, _, _ = select.select([process.stdout], [], [], 5.0)
+            assert readable, "something still holds the pipe after the group was killed"
+            assert process.stdout.read() == b""
 
 
 class TestOutputCeiling:
     def test_the_ceiling_is_exact_and_prompt(self, sample: Path) -> None:
         limits = replace(LIMITS, max_output_bytes=64 * 1024, timeout_seconds=10.0)
         started = time.monotonic()
-        result = run_tool("sh", ["-c", "yes ordo"], source=sample, limits=limits)
+        result = run_tool("yes", ["ordo"], source=sample, limits=limits)
         assert len(result.stdout) == 64 * 1024
         assert result.truncated
         assert time.monotonic() - started < 5, "hitting the ceiling must stop the read at once"
 
     def test_hitting_the_ceiling_is_not_a_timeout(self, sample: Path) -> None:
         limits = replace(LIMITS, max_output_bytes=8 * 1024, timeout_seconds=10.0)
-        result = run_tool("sh", ["-c", "yes ordo"], source=sample, limits=limits)
+        result = run_tool("yes", ["ordo"], source=sample, limits=limits)
         assert result.truncated
 
     def test_output_under_the_ceiling_is_not_truncated(self, sample: Path) -> None:

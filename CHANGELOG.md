@@ -338,3 +338,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Until then an unfinished download is recognised by its name, and the
   documentation now says so instead of implying a settling window that does not
   exist.
+- **The sandbox tests no longer depend on which shell `sh` is.** Five of them
+  ran `sh -c "<command>"` inside the cage, where `RLIMIT_NPROC` forbids `fork`
+  on purpose. Bash runs the last command of a `-c` string in place of itself,
+  so on Fedora they passed; dash forks first, so on Ubuntu — which is what CI
+  runs — they were told `Cannot fork` and failed, in both runs the workflow has
+  ever had. They now run the tool directly, or stay within builtins and `exec`.
+  The process-group test passed here only because bash kept retrying a `fork`
+  that could never succeed until the wall clock fired: it now asks the kernel
+  which group the child is really in, and the kill of an actual grandchild is
+  tested against `_terminate` itself, on a tree that nothing confined.
