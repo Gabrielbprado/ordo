@@ -183,5 +183,5 @@ política daquele provedor, e o ordo não pode prometer nada a respeito.
 ## Relatando um problema
 
 Se o ordo vazar algo que este documento diz que ele não vaza, isso é um bug de
-segurança. Abra uma issue em <https://github.com/ordo-org/ordo/issues> — e se o
+segurança. Abra uma issue em <https://github.com/Gabrielbprado/ordo/issues> — e se o
 relato for incluir uma exportação, rode `ordo export --redact` antes.

@@ -1,5 +1,8 @@
 [project]
-name = "ordo"
+# `ordo` on PyPI is an unrelated project, so the distribution carries a name of
+# its own. Only an index and an installer ever see it: the import package, the
+# command and the `ordo.extractors` entry-point group all stay `ordo`.
+name = "ordo-files"
 version = "0.1.0.dev0"
 description = "Safe, auditable, reversible automatic organization of downloaded files on Linux"
 readme = "README.md"
@@ -16,6 +19,7 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Desktop Environment :: File Managers",
     "Topic :: Utilities",
     "Typing :: Typed",
@@ -31,9 +35,9 @@ dependencies = [
 fast-hash = ["blake3>=1.0"]
 
 [project.urls]
-Homepage = "https://github.com/ordo-org/ordo"
-Source = "https://github.com/ordo-org/ordo"
-Issues = "https://github.com/ordo-org/ordo/issues"
+Homepage = "https://github.com/Gabrielbprado/ordo"
+Source = "https://github.com/Gabrielbprado/ordo"
+Issues = "https://github.com/Gabrielbprado/ordo/issues"
 
 [project.scripts]
 ordo = "ordo.cli.main:main"

@@ -21,10 +21,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # All three are declared in the project classifiers, so all three are
+        # All four are declared in the project classifiers, so all four are
         # exercised.  Before this workflow existed only the pinned
         # .python-version was ever run.
-        python-version: ["3.11", "3.12", "3.13"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
         extras: [""]
         include:
           # HASH_ALGORITHM is picked at import time: blake3 when the optional
@@ -36,18 +36,31 @@ jobs:
             extras: "--extra fast-hash"
 
     steps:
-      - uses: actions/checkout@v4
+      # Actions are pinned to a commit rather than to a tag.  A tag can be
+      # pointed at different code after anyone last read it; a commit cannot.
+      # The trailing comment says which release the commit is, and
+      # .github/dependabot.yml moves the two together.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install poppler-utils
+      - name: Install poppler-utils and tesseract
         # `pdftotext` is optional at runtime — a missing one degrades rather
         # than breaks — but the extraction tests that matter most are the ones
         # that run it for real, and those skip without it.  It lands in
         # /usr/bin, which is inside the sandbox's fixed _TOOL_PATH.
-        run: sudo apt-get update && sudo apt-get install -y poppler-utils
+        #
+        # `tesseract` is the same case, and skipping had a price there: OCR
+        # failed on every page on Ubuntu from the day it was written, and no
+        # run of this workflow could have said so.  `tesseract-ocr` brings
+        # English with it; `-por` is the other language ocr.py asks for.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils tesseract-ocr tesseract-ocr-por
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
+          # Sets UV_PYTHON and nothing else.  The environment is built by
+          # `uv sync` below, and every later step reaches it through `uv run`.
           python-version: ${{ matrix.python-version }}
 
       - name: Sync dependencies

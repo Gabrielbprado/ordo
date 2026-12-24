@@ -11,7 +11,7 @@ promises.
 **Do not open a public issue for a security problem.**
 
 Report privately through
-[GitHub Security Advisories](https://github.com/ordo-org/ordo/security/advisories/new),
+[GitHub Security Advisories](https://github.com/Gabrielbprado/ordo/security/advisories/new),
 which lets us discuss a fix before there is a public description of how to
 exploit it.
 

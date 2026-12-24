@@ -127,11 +127,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   says outright that it does not test whether a remote provider is reachable —
   a diagnostic that contacts a third party has told it something.
 - **Continuous integration.** `ruff`, `ruff format`, `mypy --strict` and the
-  test suite run on every push and pull request, across the three Python
-  versions the project claims to support rather than only the pinned one, and
-  across both hash backends — `HASH_ALGORITHM` is chosen at import, so testing
-  only the machine that happens to have `blake3` would leave the default
-  install's `sha256` path unexercised.
+  test suite run on every push and pull request, across the Python versions
+  the project claims to support rather than only the pinned one, and across
+  both hash backends — `HASH_ALGORITHM` is chosen at import, so testing only
+  the machine that happens to have `blake3` would leave the default install's
+  `sha256` path unexercised.
 - **`SECURITY.md`** — the threat model, what is in and out of scope, and how to
   report a vulnerability privately. It is not deferred with the rest of the
   documentation: ordo runs external parsers over hostile input and can send
@@ -226,6 +226,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   adjacent cells stop arriving as one word nobody wrote.
 - Journal schema 4: `rejected_at`, so a declined row can say when rather than
   only when it was proposed — including in `ordo export`.
+- **Python 3.14.** Nothing had to change for it: the suite, `ruff` and
+  `mypy --strict` pass under 3.14 as they stand, so the classifier now says so.
 
 ### Changed
 
@@ -261,6 +263,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   placeholder into `title_slug`. `PROMPT_VERSION` stays `v1` and the unredacted
   prompt is byte-identical, so nobody's cache was discarded for a feature they
   do not use; the redacted variant is keyed separately instead.
+- **The distribution is called `ordo-files`.** `ordo` on PyPI belongs to an
+  unrelated project, so the `uv tool install ordo` in the README named
+  somebody else's package. Only the name an index knows changes: the command
+  is still `ordo`, the import is still `ordo`, and extractors still register
+  under `ordo.extractors`. Nothing is published yet, so both READMEs now give
+  the command that works today, which installs from the repository.
 
 ### Fixed
 
@@ -338,3 +346,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Until then an unfinished download is recognised by its name, and the
   documentation now says so instead of implying a settling window that does not
   exist.
+- **The sandbox tests no longer depend on which shell `sh` is.** Five of them
+  ran `sh -c "<command>"` inside the cage, where `RLIMIT_NPROC` forbids `fork`
+  on purpose. Bash runs the last command of a `-c` string in place of itself,
+  so on Fedora they passed; dash forks first, so on Ubuntu — which is what CI
+  runs — they were told `Cannot fork` and failed, in both runs the workflow has
+  ever had. They now run the tool directly, or stay within builtins and `exec`.
+  The process-group test passed here only because bash kept retrying a `fork`
+  that could never succeed until the wall clock fired: it now asks the kernel
+  which group the child is really in, and the kill of an actual grandchild is
+  tested against `_terminate` itself, on a tree that nothing confined.
+- **Scanned PDFs are read on Ubuntu.** OCR arrived working on Fedora and failed
+  on every page on Ubuntu, and nothing said so: CI had no tesseract, so every
+  test that would have noticed was skipped. `RLIMIT_NPROC` counts threads as
+  well as processes. Ubuntu's tesseract is built with OpenMP and asks for a
+  team of threads before recognising anything; the cage refuses, and libgomp
+  treats the refusal as fatal — `Thread creation failed`, exit 1. Fedora's
+  build has no OpenMP, which is the only reason it worked there. The cage now
+  sets `OMP_THREAD_LIMIT=1` for every tool it runs: one thread is all the limit
+  allowed anyway, and the runtime has to be told before it asks.
+  `OMP_NUM_THREADS` does not do it, because tesseract asks for its threads by
+  number.
+- **A timeout kills what the child left behind, not only the child.** The
+  group was sent `SIGTERM`, and `SIGKILL` only if the child itself was still
+  there two seconds later. A helper that ignores `SIGTERM` therefore outlived a
+  parent that died of it, still holding the pipe and a descriptor to the
+  user's file — the leak the function's own docstring says a timeout must not
+  leave. `SIGKILL` now follows either way. Nothing could reach this through
+  ordo as it stands: the cage forbids `fork`, so there is never a helper. It is
+  fixed because the group kill is the layer meant to hold on the day that one
+  does not.
+- **The project's links lead to the repository.** Eight of them named a GitHub
+  organisation that was never created: the
+  package metadata, `NOTICE`, the issue tracker in `PRIVACY.md` and
+  `PRIVACIDADE.md`, the pointer to `CONFIG.md` that `ordo init` writes at the
+  top of a new configuration, and the private reporting form in `SECURITY.md`
+  — the one place a dead link costs a report. All now name
+  `github.com/Gabrielbprado/ordo`.
