@@ -59,12 +59,21 @@ CHILD = textwrap.dedent("""
     def die():
         os.kill(os.getpid(), signal.SIGKILL)
 
+    def note(claim):
+        journal.mark_claimed(
+            record.id,
+            destination=claim.destination,
+            deduplicated=claim.deduplicated,
+            trash_path=claim.trash_path,
+        )
+
     if crash_at == "after_pending":
         die()
 
     if crash_at == "after_copy":
         # The state a cross-device move is in between copying and removing
         # the source: the content exists twice.
+        journal.mark_claimed(record.id, destination=destination, deduplicated=False)
         shutil.copy2(source, destination)
         die()
 
@@ -75,7 +84,7 @@ CHILD = textwrap.dedent("""
         die()
 
     if crash_at == "after_move":
-        safe_move(source, destination, allowed_roots=[destination.parent])
+        safe_move(source, destination, allowed_roots=[destination.parent], on_claim=note)
         die()
 
     raise SystemExit(f"unknown crash point {crash_at}")

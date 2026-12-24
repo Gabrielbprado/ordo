@@ -643,7 +643,7 @@ def _check_journal(context: AppContext, config: Config) -> list[Check]:
 
     stuck = journal.pending()
     if stuck:
-        report = reconcile(journal, duplicate_disposal="unlink")
+        report = reconcile(journal, duplicate_disposal=config.safety.duplicate_disposal)
         checks.append(
             Check(
                 "reconciliation",

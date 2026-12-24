@@ -8,14 +8,20 @@ The invariant being restored is the one the whole design rests on: **the
 content exists in exactly one live place**.  Never zero (lost), never two
 (duplicated).  Every branch below either establishes that or reports honestly
 that it could not.
+
+One rule outranks it: a file that may have been there before ordo ran is not
+ordo's to move or remove.  Where the journal does not show that ordo placed a
+file, the source is left where it is, even if that leaves two copies.
 """
 
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ordo.errors import OrdoError
 from ordo.journal.store import Journal, OperationRecord
 from ordo.safety.fsops import hash_file
 from ordo.safety.paths import numbered_variants
@@ -95,32 +101,51 @@ def _resolve_one(
     *,
     duplicate_disposal: str,
 ) -> None:
-    landed = _find_landed_copy(record)
     source_exists = record.source_path.is_file() and not record.source_path.is_symlink()
-
-    if landed is not None and not source_exists:
-        # The move completed; only the bookkeeping was lost.
-        journal.mark_applied(record.id, applied_path=landed)
-        report.completed.append(ReconcileResult(record.id, "completed", f"already at {landed}"))
-        return
-
-    if landed is not None and source_exists:
-        # The content reached the destination but the source was never
-        # removed.  Verified by hash, so removing it now cannot lose anything.
-        detail = _dispose_leftover_source(record, duplicate_disposal)
-        journal.mark_applied(record.id, applied_path=landed)
-        report.completed.append(
-            ReconcileResult(record.id, "completed", f"landed at {landed}; {detail}")
-        )
-        return
+    placed = _placed_copy(record)
 
     if source_exists:
-        # Nothing was written, or what was written never verified.  The source
-        # is intact, so this is simply a move that did not happen.
-        journal.mark_failed(record.id, "interrupted before the move completed")
-        report.rolled_back.append(
-            ReconcileResult(record.id, "rolled_back", f"{record.source_path} is untouched")
+        if placed is None or _is_only_name(record.source_path, placed):
+            # Nothing was written, or what was written never verified, or what
+            # is at the destination is not known to be ordo's.  The source is
+            # intact, so this is simply a move that did not happen.
+            journal.mark_failed(record.id, "interrupted before the move completed")
+            report.rolled_back.append(
+                ReconcileResult(record.id, "rolled_back", f"{record.source_path} is untouched")
+            )
+            return
+
+        # The content reached the destination but the source was never
+        # removed.  Verified by hash, so removing it now cannot lose anything.
+        try:
+            detail, trashed = _dispose_leftover_source(record, placed, duplicate_disposal)
+        except (OSError, OrdoError) as exc:
+            # Both copies are intact.  The row stays `pending`, so the next
+            # pass tries again, and the other operations still get their turn.
+            message = f"landed at {placed}, but {record.source_path} could not be removed: {exc}"
+            report.unresolved.append(ReconcileResult(record.id, "unresolved", message))
+            return
+        journal.mark_applied(record.id, applied_path=placed, trash_path=trashed)
+        report.completed.append(
+            ReconcileResult(record.id, "completed", f"landed at {placed}; {detail}")
         )
+        return
+
+    if placed is not None:
+        # The move completed; only the bookkeeping was lost.
+        journal.mark_applied(record.id, applied_path=placed, trash_path=record.trash_path)
+        report.completed.append(ReconcileResult(record.id, "completed", f"already at {placed}"))
+        return
+
+    original = _original_copy(record)
+    if original is not None:
+        # The content is safe, in a file that was there before or that may have
+        # been.  Recorded as a de-duplication, because that is what keeps undo
+        # from ever treating that file as ordo's to move.
+        journal.mark_applied(
+            record.id, applied_path=original, deduplicated=True, trash_path=record.trash_path
+        )
+        report.completed.append(ReconcileResult(record.id, "completed", f"already at {original}"))
         return
 
     # Neither location holds the content.  ordo never removes a source before
@@ -135,45 +160,84 @@ def _resolve_one(
     report.unresolved.append(ReconcileResult(record.id, "unresolved", message))
 
 
-def _find_landed_copy(record: OperationRecord) -> Path | None:
-    """Return the destination variant holding the recorded content, if any."""
-    directory = record.planned_path.parent
-    if not directory.is_dir():
+def _placed_copy(record: OperationRecord) -> Path | None:
+    """The file ordo itself put at the destination, if it got that far.
+
+    Only the journal can say.  `safe_move` announces a name before taking it,
+    so a row that names none is one where nothing was placed, or one written by
+    a version that did not record it.
+    """
+    if record.applied_path is None or record.deduplicated:
+        return None
+    return record.applied_path if _holds_content(record, record.applied_path) else None
+
+
+def _original_copy(record: OperationRecord) -> Path | None:
+    """A destination holding the content that ordo cannot claim to have placed."""
+    if record.applied_path is not None:
+        trashed = record.trash_path is not None and _holds_content(record, record.trash_path)
+        if record.deduplicated and (trashed or _holds_content(record, record.applied_path)):
+            return record.applied_path
         return None
 
+    # A row from a version that did not say which name it took, so every name
+    # it could have taken is looked at.
+    directory = record.planned_path.parent
     for name in numbered_variants(record.planned_path.name, limit=_VARIANT_SEARCH_DEPTH):
-        candidate = directory / name
-        if not candidate.is_file() or candidate.is_symlink():
-            continue
-        try:
-            if candidate.stat().st_size != record.size_bytes:
-                continue
-            digest, _ = hash_file(candidate)
-        except OSError:  # pragma: no cover — unreadable entry, treat as absent
-            continue
-        if digest == record.content_hash:
-            return candidate
+        if _holds_content(record, directory / name):
+            return directory / name
     return None
 
 
-def _dispose_leftover_source(record: OperationRecord, disposal: str) -> str:
-    """Remove a source whose content is already verified at the destination."""
+def _holds_content(record: OperationRecord, path: Path) -> bool:
+    if not path.is_file() or path.is_symlink():
+        return False
     try:
-        digest, _ = hash_file(record.source_path)
-    except OSError as exc:  # pragma: no cover — unreadable source
-        return f"left {record.source_path} in place ({exc})"
+        if path.stat().st_size != record.size_bytes:
+            return False
+        digest, _ = hash_file(path)
+    except (OSError, OrdoError):  # pragma: no cover — unreadable entry, treat as absent
+        return False
+    return digest == record.content_hash
+
+
+def _is_only_name(source: Path, placed: Path) -> bool:
+    """Whether both paths lead to one file that has no other name.
+
+    A same-filesystem move that stopped halfway also leaves one file under two
+    paths, but as two hard links.  With a single link the paths are two routes
+    to the same entry, so there is no leftover to clean up.
+    """
+    info = source.lstat()
+    return info.st_nlink == 1 and os.path.samestat(info, placed.lstat())
+
+
+def _dispose_leftover_source(
+    record: OperationRecord, placed: Path, disposal: str
+) -> tuple[str, Path | None]:
+    """Remove a source whose content is already verified at the destination.
+
+    Returns what was done, and where the source went if it was trashed.
+    """
+    source = record.source_path
+    try:
+        digest, _ = hash_file(source)
+    except (OSError, OrdoError) as exc:  # pragma: no cover — unreadable source
+        return f"left {source} in place ({exc})", None
 
     if digest != record.content_hash:
         # The source changed since the operation started.  It is no longer the
         # file this record describes, so it is not ours to remove.
-        return f"left {record.source_path} in place: its content changed since the move began"
+        return f"left {source} in place: its content changed since the move began", None
 
-    if disposal == "trash":
-        entry = trash_file(record.source_path)
-        return f"leftover source sent to the trash at {entry.trashed_path}"
+    # A second link to the file that was just placed is not a copy worth
+    # keeping, which is why `safe_move` never trashes one either.
+    if disposal == "trash" and not source.samefile(placed):
+        trashed = trash_file(source).trashed_path
+        return f"leftover source sent to the trash at {trashed}", trashed
 
-    record.source_path.unlink()
-    return "leftover source removed"
+    source.unlink()
+    return "leftover source removed", None
 
 
 def _sweep_temp_files(directory: Path, *, now: float | None = None) -> list[Path]:

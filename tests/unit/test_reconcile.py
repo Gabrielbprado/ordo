@@ -16,6 +16,7 @@ import pytest
 
 from ordo.journal.reconcile import reconcile
 from ordo.journal.store import Journal, PlannedOperation
+from ordo.pipeline.undo import undo_operation
 from ordo.safety.fsops import hash_file
 
 CONTENT = "conteudo da nota fiscal"
@@ -131,6 +132,7 @@ class TestCrashBetweenCopyAndSourceRemoval:
         operation_id = pending_operation(journal, source, destination)
 
         # The cross-device copy finished but the source was never unlinked.
+        journal.mark_claimed(operation_id, destination=destination, deduplicated=False)
         destination.write_text(CONTENT, encoding="utf-8")
 
         reconcile(journal)
@@ -149,7 +151,8 @@ class TestCrashBetweenCopyAndSourceRemoval:
         source = downloads / "nota.pdf"
         destination = documents / "nota.pdf"
         source.write_text(CONTENT, encoding="utf-8")
-        pending_operation(journal, source, destination)
+        operation_id = pending_operation(journal, source, destination)
+        journal.mark_claimed(operation_id, destination=destination, deduplicated=False)
         destination.write_text(CONTENT, encoding="utf-8")
 
         reconcile(journal, duplicate_disposal="trash")
@@ -158,6 +161,34 @@ class TestCrashBetweenCopyAndSourceRemoval:
         trashed = documents.parent / "xdg" / "Trash" / "files" / "nota.pdf"
         assert trashed.read_text(encoding="utf-8") == CONTENT
 
+    def test_a_source_that_cannot_be_removed_is_tried_again_next_time(
+        self, journal: Journal, workspace: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        downloads, documents = workspace
+        data_home = documents.parent / "xdg"
+        monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+        names = ["primeira.pdf", "segunda.pdf"]
+        for name in names:
+            (downloads / name).write_text(CONTENT, encoding="utf-8")
+            operation_id = pending_operation(journal, downloads / name, documents / name)
+            journal.mark_claimed(operation_id, destination=documents / name, deduplicated=False)
+            (documents / name).write_text(CONTENT, encoding="utf-8")
+        data_home.write_text("a file where the trash folder should go", encoding="utf-8")
+
+        blocked = reconcile(journal, duplicate_disposal="trash")
+
+        assert len(blocked.unresolved) == 2
+        assert len(journal.pending()) == 2
+        assert sorted(path.name for path in downloads.iterdir()) == names
+        assert sorted(path.name for path in documents.iterdir()) == names
+
+        data_home.unlink()
+        retried = reconcile(journal, duplicate_disposal="trash")
+
+        assert len(retried.completed) == 2
+        assert list(downloads.iterdir()) == []
+        assert sorted(path.name for path in documents.iterdir()) == names
+
     def test_leaves_a_source_that_changed_since_the_move_began(
         self, journal: Journal, workspace: tuple[Path, Path]
     ) -> None:
@@ -165,8 +196,9 @@ class TestCrashBetweenCopyAndSourceRemoval:
         source = downloads / "nota.pdf"
         destination = documents / "nota.pdf"
         source.write_text(CONTENT, encoding="utf-8")
-        pending_operation(journal, source, destination)
+        operation_id = pending_operation(journal, source, destination)
 
+        journal.mark_claimed(operation_id, destination=destination, deduplicated=False)
         destination.write_text(CONTENT, encoding="utf-8")
         source.write_text("o usuario reescreveu este arquivo", encoding="utf-8")
 
@@ -174,6 +206,49 @@ class TestCrashBetweenCopyAndSourceRemoval:
 
         assert source.exists(), "a file that is no longer the recorded one is not ours to remove"
         assert source.read_text(encoding="utf-8") == "o usuario reescreveu este arquivo"
+
+
+class TestFileThatMayHaveBeenThereBefore:
+    """Rows that do not say ordo placed the file, as older versions wrote them."""
+
+    @pytest.mark.parametrize("disposal", ["trash", "unlink"])
+    def test_leaves_both_files_when_the_source_is_still_there(
+        self, journal: Journal, workspace: tuple[Path, Path], disposal: str
+    ) -> None:
+        downloads, documents = workspace
+        source = downloads / "nota.pdf"
+        existing = documents / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        existing.write_text(CONTENT, encoding="utf-8")
+        operation_id = pending_operation(journal, source, existing)
+
+        reconcile(journal, duplicate_disposal=disposal)
+
+        assert source.read_text(encoding="utf-8") == CONTENT
+        assert existing.read_text(encoding="utf-8") == CONTENT
+        stored = journal.get(operation_id)
+        assert stored is not None
+        assert stored.state == "failed"
+
+    def test_undo_leaves_the_file_when_the_source_is_gone(
+        self, journal: Journal, workspace: tuple[Path, Path]
+    ) -> None:
+        downloads, documents = workspace
+        source = downloads / "nota.pdf"
+        existing = documents / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        existing.write_text(CONTENT, encoding="utf-8")
+        operation_id = pending_operation(journal, source, existing)
+        source.unlink()
+
+        reconcile(journal)
+        stored = journal.get(operation_id)
+        assert stored is not None
+        result = undo_operation(stored, journal=journal)
+
+        assert existing.read_text(encoding="utf-8") == CONTENT
+        assert not result.reversed_
+        assert str(existing) in (result.refusal or "")
 
 
 class TestCrashBeforeAnythingHappened:
@@ -205,6 +280,23 @@ class TestCrashBeforeAnythingHappened:
         assert stored is not None
         assert stored.state == "failed"
         assert source.exists()
+
+
+class TestFileAlreadyAtItsDestination:
+    def test_a_file_that_is_its_own_destination_is_left_alone(
+        self, journal: Journal, workspace: tuple[Path, Path]
+    ) -> None:
+        _, documents = workspace
+        source = documents / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        operation_id = pending_operation(journal, source, source)
+
+        reconcile(journal)
+
+        stored = journal.get(operation_id)
+        assert stored is not None
+        assert stored.state == "failed"
+        assert source.read_text(encoding="utf-8") == CONTENT
 
 
 class TestContentMissingEverywhere:

@@ -407,6 +407,11 @@ def _report(result: ApprovalResult) -> int:
         console.print(
             f"[green]✓[/green] #{result.operation_id} {verb} → {shorten(result.final_path)}"  # type: ignore[arg-type]
         )
+    elif result.outcome == "in_place":
+        console.print(
+            f"[dim]•[/dim] #{result.operation_id} already in place at "
+            f"{shorten(result.final_path)}; nothing was moved."  # type: ignore[arg-type]
+        )
     elif result.outcome == "rejected":
         console.print(
             f"[dim]•[/dim] #{result.operation_id} rejected; ordo will not propose this again."

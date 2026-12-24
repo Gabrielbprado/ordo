@@ -44,6 +44,7 @@ __all__ = [
 #: failed             — the move did not happen; the source is untouched.
 #: undone             — the move happened and was later reversed.
 #: rejected           — the user declined it in `ordo review`.
+#: in_place           — the file was already at its destination; nothing moved.
 OperationState = Literal[
     "planned",
     "awaiting_approval",
@@ -52,13 +53,14 @@ OperationState = Literal[
     "failed",
     "undone",
     "rejected",
+    "in_place",
 ]
 
 #: The states nothing will move on from.  Public because retention deletes
 #: exactly these and `ordo doctor` counts exactly these: two copies of the list
 #: would let doctor's "will be removed on the next run" drift away from what is
 #: actually removed the moment a new state is added.
-TERMINAL_STATES = frozenset({"applied", "failed", "undone", "rejected"})
+TERMINAL_STATES = frozenset({"applied", "failed", "undone", "rejected", "in_place"})
 
 
 def _now() -> str:
@@ -387,6 +389,41 @@ class Journal:
             )
             return cursor.rowcount == 1
 
+    def mark_claimed(
+        self,
+        operation_id: int,
+        *,
+        destination: Path,
+        deduplicated: bool,
+        trash_path: Path | None = None,
+    ) -> None:
+        """Note, just before it happens, what a move in flight is about to do.
+
+        The row stays `pending`.  If the process stops here, this is how
+        `reconcile` knows whether the file at `destination` is one ordo placed
+        or one that was already there.
+
+        Refuses a row that is no longer `pending`: something else settled it,
+        and the move has to stop before it touches anything.
+        """
+        with self.transaction() as cursor:
+            cursor.execute(
+                """
+                UPDATE operations
+                   SET applied_path = ?, deduplicated = ?, trash_path = ?
+                 WHERE id = ? AND state = 'pending'
+                """,
+                (
+                    str(destination),
+                    int(deduplicated),
+                    str(trash_path) if trash_path else None,
+                    operation_id,
+                ),
+            )
+            if cursor.rowcount == 0:
+                msg = f"operation {operation_id} is no longer in progress"
+                raise JournalError(msg)
+
     def mark_applied(
         self,
         operation_id: int,
@@ -416,11 +453,35 @@ class Journal:
         )
 
     def mark_failed(self, operation_id: int, error: str) -> None:
-        """The move did not happen.  The source is expected to be untouched."""
+        """The move did not happen.  The source is expected to be untouched.
+
+        Whatever `mark_claimed` noted is dropped, since it did not come about.
+        """
         self._update(
             operation_id,
-            "UPDATE operations SET state = 'failed', error = ? WHERE id = ?",
+            """
+            UPDATE operations
+               SET state = 'failed', error = ?, applied_path = NULL,
+                   deduplicated = 0, trash_path = NULL
+             WHERE id = ?
+            """,
             (error, operation_id),
+        )
+
+    def mark_in_place(self, operation_id: int, *, found_at: Path) -> None:
+        """The file was already where it was going, so there was nothing to do.
+
+        Its own state rather than `applied`, because undo reverses what is
+        `applied` and there is nothing here to reverse.
+        """
+        self._update(
+            operation_id,
+            """
+            UPDATE operations
+               SET state = 'in_place', applied_path = ?, error = NULL
+             WHERE id = ?
+            """,
+            (str(found_at), operation_id),
         )
 
     def mark_undone(self, operation_id: int) -> None:

@@ -11,6 +11,7 @@ import pytest
 from ordo.errors import FileSystemError, PathEscapeError, SafetyError, SymlinkError
 from ordo.safety.fsops import (
     HASH_ALGORITHM,
+    SourceDisposal,
     ensure_directory,
     fd_path,
     hash_file,
@@ -266,6 +267,111 @@ class TestSafeMoveSameFilesystem:
             safe_move(source, documents / "nota.pdf", allowed_roots=[documents], max_collisions=2)
 
         assert source.read_text(encoding="utf-8") == "c"
+
+
+@pytest.mark.parametrize("disposal", ["trash", "unlink"])
+class TestFileAlreadyAtItsDestination:
+    """Organizing a folder that is itself a destination leaves its files alone."""
+
+    @pytest.fixture(autouse=True)
+    def trash(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+        return tmp_path / "xdg" / "Trash"
+
+    def test_the_same_path_is_left_alone(
+        self, workspace: tuple[Path, Path], trash: Path, disposal: SourceDisposal
+    ) -> None:
+        _, documents = workspace
+        source = make_file(documents, "nota.pdf")
+
+        outcome = safe_move(
+            source, source, allowed_roots=[documents], on_duplicate_disposal=disposal
+        )
+
+        assert source.exists()
+        assert source.read_text(encoding="utf-8") == "conteudo"
+        assert [p.name for p in documents.iterdir()] == ["nota.pdf"]
+        assert not trash.exists()
+        assert outcome.already_in_place is True
+        assert outcome.deduplicated is False
+        assert outcome.destination == source
+
+    @pytest.mark.parametrize("spelling", ["symlinked directory", "parent segments", "relative"])
+    def test_another_route_to_the_same_path_is_left_alone(
+        self,
+        workspace: tuple[Path, Path],
+        monkeypatch: pytest.MonkeyPatch,
+        disposal: SourceDisposal,
+        spelling: str,
+    ) -> None:
+        downloads, documents = workspace
+        kept = make_file(documents, "nota.pdf")
+        root = documents.parent
+        (root / "atalho").symlink_to(documents, target_is_directory=True)
+        monkeypatch.chdir(root)
+        source = {
+            "symlinked directory": root / "atalho" / "nota.pdf",
+            "parent segments": downloads / ".." / documents.name / "nota.pdf",
+            "relative": Path(documents.name) / "nota.pdf",
+        }[spelling]
+
+        outcome = safe_move(source, kept, allowed_roots=[documents], on_duplicate_disposal=disposal)
+
+        assert kept.exists()
+        assert kept.read_text(encoding="utf-8") == "conteudo"
+        assert not (root / "xdg").exists()
+        assert outcome.already_in_place is True
+
+    def test_both_names_of_a_hard_link_are_kept(
+        self, workspace: tuple[Path, Path], trash: Path, disposal: SourceDisposal
+    ) -> None:
+        downloads, documents = workspace
+        source = make_file(downloads, "nota.pdf")
+        (documents / "nota.pdf").hardlink_to(source)
+
+        outcome = safe_move(
+            source,
+            documents / "nota.pdf",
+            allowed_roots=[documents],
+            on_duplicate_disposal=disposal,
+        )
+
+        assert source.exists(), "both names were there before, so both stay"
+        assert (documents / "nota.pdf").samefile(source)
+        assert not trash.exists()
+        assert outcome.already_in_place is True
+
+    def test_a_file_already_under_a_numbered_name_is_left_alone(
+        self, workspace: tuple[Path, Path], trash: Path, disposal: SourceDisposal
+    ) -> None:
+        _, documents = workspace
+        make_file(documents, "nota.pdf", "outro conteudo")
+        source = make_file(documents, "nota-2.pdf")
+
+        outcome = safe_move(
+            source,
+            documents / "nota.pdf",
+            allowed_roots=[documents],
+            on_duplicate_disposal=disposal,
+        )
+
+        assert sorted(p.name for p in documents.iterdir()) == ["nota-2.pdf", "nota.pdf"]
+        assert not trash.exists()
+        assert outcome.already_in_place is True
+        assert outcome.destination == source
+
+    def test_a_second_file_with_the_same_content_is_still_a_duplicate(
+        self, workspace: tuple[Path, Path], disposal: SourceDisposal
+    ) -> None:
+        _, documents = workspace
+        kept = make_file(documents, "nota.pdf")
+        source = make_file(documents, "copia.pdf")
+
+        outcome = safe_move(source, kept, allowed_roots=[documents], on_duplicate_disposal=disposal)
+
+        assert outcome.deduplicated is True
+        assert not source.exists()
+        assert kept.read_text(encoding="utf-8") == "conteudo"
 
 
 class TestSafeMoveCrossFilesystem:

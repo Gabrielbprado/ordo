@@ -272,6 +272,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Undo after an interrupted run leaves your own files where they were.** The
+  journal now records whether ordo placed a file or found an identical one
+  already there, so a file that was in the destination before the run stays
+  there, and the one that was organized comes back from the trash. When the
+  journal cannot tell, as with a run interrupted under an earlier version, ordo
+  moves nothing and says where the file is. `ordo doctor` also follows
+  `safety.duplicate_disposal` when it finishes an interrupted move.
+- **Organizing a folder that is already a destination leaves its files alone.**
+  A file that is already where ordo would put it is reported as `in_place` and
+  nothing about it is moved, removed or sent to the trash, whichever
+  `duplicate_disposal` is configured. The same holds when the file is reached
+  through a symlinked folder. If the two names are hard links to one file, both
+  names are kept. Real duplicates, which are separate files with identical
+  content, are handled as before.
 - **An I/O error during a move is reported rather than crashing.** `ENOSPC` on
   a cross-filesystem copy, and `EIO` while hashing, escaped as a bare `OSError`
   — which is neither a `SafetyError` nor an `OrdoError`, so it sailed past

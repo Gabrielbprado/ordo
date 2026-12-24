@@ -97,6 +97,22 @@ def queued(home: Path, journal: Journal, config: Config, name: str = "foto.png")
 
 
 class TestApproving:
+    def test_approving_a_file_that_is_already_there_moves_nothing(
+        self, home: Path, journal: Journal
+    ) -> None:
+        config = build_config(home)
+        record = queued(home, journal, config)
+        # Filed by hand while it waited, keeping the original name as well.
+        record.planned_path.parent.mkdir(parents=True, exist_ok=True)
+        record.planned_path.hardlink_to(record.source_path)
+
+        result = approve_operation(record, journal=journal, config=config)
+
+        assert record.source_path.exists()
+        assert record.planned_path.exists()
+        assert result.outcome == "in_place"
+        assert result.settled is True
+
     def test_approving_a_queued_operation_moves_the_file(
         self, home: Path, journal: Journal
     ) -> None:

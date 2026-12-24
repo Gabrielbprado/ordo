@@ -19,6 +19,9 @@ The guarantees implemented here:
   A crash at any point leaves the content readable in at least one location.
 * **Never delete without proof.**  The source of a cross-device move is
   removed only after the destination's hash has been verified to match.
+* **Never mistake a file for its own duplicate.**  Matching content is only a
+  duplicate when it is a second file.  Two names for one file are recognised by
+  device and inode, and neither name is removed.
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ import stat as stat_module
 import uuid
 from collections.abc import Callable, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -41,6 +44,7 @@ from ordo.trash import trash_file
 
 __all__ = [
     "HASH_ALGORITHM",
+    "MoveClaim",
     "MoveOutcome",
     "SourceDisposal",
     "ensure_directory",
@@ -94,6 +98,24 @@ def _new_hasher() -> _Hasher:
 
 
 @dataclass(frozen=True, slots=True)
+class MoveClaim:
+    """What a move is about to do, stated while it has not been done yet.
+
+    Once a move is over, a file ordo placed and one that was already there look
+    exactly the same.  This is the only moment the difference can be written
+    down.
+    """
+
+    destination: Path
+    #: `destination` already holds this content and belongs to the user; only
+    #: the source is about to change.  Otherwise the name is free and ordo is
+    #: about to take it.
+    deduplicated: bool
+    #: Where the source is about to be trashed to, if it is.
+    trash_path: Path | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class MoveOutcome:
     """What actually happened, in enough detail to journal and undo it."""
 
@@ -109,6 +131,9 @@ class MoveOutcome:
     #: Where the source ended up if it was trashed rather than unlinked.
     #: Recorded so `ordo undo` can put it back.
     trash_path: Path | None = None
+    #: The destination already *is* the source, so nothing was moved, removed
+    #: or trashed.  `destination` is the name it was found under.
+    already_in_place: bool = False
 
 
 def open_regular_file(path: Path) -> int:
@@ -349,6 +374,7 @@ def safe_move(
     on_duplicate_disposal: SourceDisposal = "trash",
     cross_fs_source_disposal: SourceDisposal = "unlink",
     max_collisions: int = 1000,
+    on_claim: Callable[[MoveClaim], None] | None = None,
 ) -> MoveOutcome:
     """Move `source` to `destination`, never overwriting and never losing data.
 
@@ -356,6 +382,16 @@ def safe_move(
     is used and `renamed_to_avoid_collision` is set.  If the taken path already
     holds byte-identical content, the move becomes a de-duplication: the source
     is disposed of and `deduplicated` is set.
+
+    If the taken path is the source itself, nothing happens at all and
+    `already_in_place` is set.  That covers the same path, the same path
+    reached through a symlinked directory, a filesystem that treats the two
+    spellings as one name, and a hard link.  A hard link does have a second
+    name that could be removed without losing the content, but somebody chose to
+    have both, and the file is already where it was going.
+
+    `on_claim` is called with each step just before it is taken, so the caller
+    can record it.  If it raises, that step is not taken.
 
     The caller is responsible for having produced `destination` via
     `resolve_safe_destination`; the allow-list is re-checked here anyway,
@@ -374,6 +410,21 @@ def safe_move(
             ):
                 existing = _existing_entry(candidate, dir_fd)
                 if existing is not None:
+                    # Identity is settled before content, because any file has
+                    # the same content as itself.
+                    if os.path.samestat(existing, source_info):
+                        return MoveOutcome(
+                            source=source,
+                            destination=destination.parent / candidate,
+                            content_hash=digest,
+                            hash_algorithm=HASH_ALGORITHM,
+                            size_bytes=size,
+                            mtime_ns=source_info.st_mtime_ns,
+                            cross_filesystem=False,
+                            deduplicated=False,
+                            renamed_to_avoid_collision=False,
+                            already_in_place=True,
+                        )
                     if (
                         stat_module.S_ISREG(existing.st_mode)
                         and existing.st_size == size
@@ -381,10 +432,16 @@ def safe_move(
                     ):
                         os.close(source_fd)
                         source_fd = -1
-                        trashed = _dispose(source, on_duplicate_disposal)
+                        final = destination.parent / candidate
+                        trashed = _dispose(
+                            source,
+                            on_duplicate_disposal,
+                            MoveClaim(final, deduplicated=True),
+                            on_claim,
+                        )
                         return MoveOutcome(
                             source=source,
-                            destination=destination.parent / candidate,
+                            destination=final,
                             content_hash=digest,
                             hash_algorithm=HASH_ALGORITHM,
                             size_bytes=size,
@@ -396,6 +453,10 @@ def safe_move(
                         )
                     continue
 
+                final = destination.parent / candidate
+                claim = MoveClaim(final, deduplicated=False)
+                if on_claim is not None:
+                    on_claim(claim)
                 placed = _place(
                     source_fd=source_fd,
                     candidate=candidate,
@@ -417,8 +478,6 @@ def safe_move(
                     msg = f"cannot flush the destination directory: {exc.strerror}"
                     raise FileSystemError(msg) from exc
 
-                final = destination.parent / candidate
-
                 if not same_device:
                     verified = _hash_existing(candidate, dir_fd)
                     if verified != digest:
@@ -428,7 +487,9 @@ def safe_move(
 
                 os.close(source_fd)
                 source_fd = -1
-                trashed = _dispose(source, "unlink" if same_device else cross_fs_source_disposal)
+                trashed = _dispose(
+                    source, "unlink" if same_device else cross_fs_source_disposal, claim, on_claim
+                )
 
                 return MoveOutcome(
                     source=source,
@@ -498,13 +559,25 @@ def _place(
     return True
 
 
-def _dispose(source: Path, disposal: SourceDisposal) -> Path | None:
+def _dispose(
+    source: Path,
+    disposal: SourceDisposal,
+    claim: MoveClaim,
+    on_claim: Callable[[MoveClaim], None] | None,
+) -> Path | None:
     """Remove the source once its content is safe at the destination.
 
     Returns where it went if it was trashed, so undo can find it again.
     """
+
+    def announce(trashed_path: Path | None = None) -> None:
+        if on_claim is not None:
+            on_claim(replace(claim, trash_path=trashed_path))
+
     if disposal == "trash":
-        return trash_file(source).trashed_path
+        return trash_file(source, before_move=announce).trashed_path
+    if claim.deduplicated:
+        announce()
     try:
         source.unlink()
     except OSError as exc:

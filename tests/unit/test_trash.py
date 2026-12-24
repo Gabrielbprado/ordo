@@ -50,6 +50,24 @@ class TestTrashFile:
         assert f"Path={source}\n" in body
         assert "DeletionDate=" in body
 
+    def test_nothing_is_trashed_when_the_caller_cannot_note_it_first(
+        self, downloads: Path, data_home: Path
+    ) -> None:
+        source = make_file(downloads, "nota.pdf")
+        announced: list[Path] = []
+
+        def refuse(path: Path) -> None:
+            assert source.exists()
+            announced.append(path)
+            raise RuntimeError
+
+        with pytest.raises(RuntimeError):
+            trash_file(source, data_home=data_home, before_move=refuse)
+
+        assert announced == [data_home / "Trash" / "files" / "nota.pdf"]
+        assert source.exists()
+        assert list((data_home / "Trash" / "info").iterdir()) == []
+
     def test_info_records_the_deletion_date_without_a_timezone(
         self, downloads: Path, data_home: Path
     ) -> None:
