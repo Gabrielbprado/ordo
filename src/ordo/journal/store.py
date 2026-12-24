@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+import time
 import uuid as uuid_module
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -62,6 +63,10 @@ OperationState = Literal[
 #: would let doctor's "will be removed on the next run" drift away from what is
 #: actually removed the moment a new state is added.
 TERMINAL_STATES = frozenset({"applied", "failed", "undone", "rejected", "in_place"})
+
+
+#: How long to wait for another ordo that is using the journal.
+_BUSY_SECONDS = 15.0
 
 
 def _now() -> str:
@@ -158,56 +163,100 @@ def _to_record(row: sqlite3.Row) -> OperationRecord:
     )
 
 
+def _statements(script: str) -> Iterator[str]:
+    """Each statement of a migration.
+
+    `executescript` would take the script whole, but it commits whatever is open
+    before it starts, and with that it gives up the lock the migration runs under.
+    """
+    statement = ""
+    for line in script.splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            yield statement
+            statement = ""
+    if statement.strip():
+        yield statement
+
+
 class Journal:
     """A SQLite-backed record of every operation, open for the process's life."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        prepare_state_dir(path.parent)
-        prepare_database(path)
+        self._lock = threading.RLock()
         try:
+            prepare_state_dir(path.parent)
+            prepare_database(path)
             self._connection = sqlite3.connect(
                 path,
                 check_same_thread=False,
                 isolation_level=None,
-                timeout=15.0,
+                timeout=_BUSY_SECONDS,
             )
-        except sqlite3.Error as exc:
+            try:
+                self._connection.row_factory = sqlite3.Row
+                self._configure()
+                self._migrate()
+            except BaseException:
+                self._connection.close()
+                raise
+        except (OSError, sqlite3.Error) as exc:
             msg = f"cannot open the journal at {path}: {exc}"
             raise JournalError(msg) from exc
 
-        self._connection.row_factory = sqlite3.Row
-        self._lock = threading.RLock()
-        self._configure()
-        self._migrate()
-
     def _configure(self) -> None:
         cursor = self._connection.cursor()
-        cursor.execute("PRAGMA journal_mode = WAL")
+        self._use_wal(cursor)
         cursor.execute("PRAGMA synchronous = FULL")
         cursor.execute("PRAGMA foreign_keys = ON")
-        cursor.execute("PRAGMA busy_timeout = 15000")
+
+    @staticmethod
+    def _use_wal(cursor: sqlite3.Cursor) -> None:
+        """Switch to write-ahead logging, waiting for whoever is in the way.
+
+        The connection's timeout does not cover this one.  When two processes
+        switch a new database at the same time, SQLite tells one of them that it
+        is locked straight away, because waiting could leave both stuck.
+        """
+        deadline = time.monotonic() + _BUSY_SECONDS
+        while True:
+            try:
+                cursor.execute("PRAGMA journal_mode = WAL")
+            except sqlite3.OperationalError as exc:
+                # The low byte is the error; the rest only says which kind of it.
+                busy = exc.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY
+                if not busy or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
+            else:
+                return
 
     def _migrate(self) -> None:
-        """Apply pending migrations, each as a single atomic script.
+        """Apply pending migrations, each in a transaction of its own.
 
-        `executescript` commits any open transaction before it runs, so the
-        BEGIN/COMMIT has to live inside the script itself rather than around
-        it — otherwise a half-applied migration could survive a crash.
+        The version is read again once the write lock is held: another process
+        may have applied the same migration while this one waited for it.
         """
-        with self._lock:
-            cursor = self._connection.cursor()
-            current: int = cursor.execute("PRAGMA user_version").fetchone()[0]
-            if current > SCHEMA_VERSION:
-                msg = (
-                    f"the journal at {self.path} was written by a newer ordo "
-                    f"(schema {current}, this build understands {SCHEMA_VERSION})"
-                )
-                raise JournalError(msg)
-            for version in range(current, SCHEMA_VERSION):
-                cursor.executescript(
-                    f"BEGIN;\n{MIGRATIONS[version]}\nPRAGMA user_version = {version + 1};\nCOMMIT;"
-                )
+        while self._pending_version(self._connection.cursor()) is not None:
+            with self.transaction() as cursor:
+                version = self._pending_version(cursor)
+                if version is None:
+                    return
+                for statement in _statements(MIGRATIONS[version]):
+                    cursor.execute(statement)
+                cursor.execute(f"PRAGMA user_version = {version + 1}")
+
+    def _pending_version(self, cursor: sqlite3.Cursor) -> int | None:
+        """The version the journal is at, or `None` when it is up to date."""
+        current: int = cursor.execute("PRAGMA user_version").fetchone()[0]
+        if current > SCHEMA_VERSION:
+            msg = (
+                f"the journal at {self.path} was written by a newer ordo "
+                f"(schema {current}, this build understands {SCHEMA_VERSION})"
+            )
+            raise JournalError(msg)
+        return current if current < SCHEMA_VERSION else None
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Cursor]:

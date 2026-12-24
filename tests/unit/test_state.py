@@ -188,7 +188,7 @@ class TestWhatCannotBeChanged:
 
     def test_a_file_where_the_folder_should_be_is_still_an_error(self, tmp_path: Path) -> None:
         (tmp_path / "state").write_text("in the way")
-        with pytest.raises(FileExistsError):
+        with pytest.raises(JournalError, match="cannot open the journal"):
             Journal(tmp_path / "state" / "journal.sqlite3")
 
     def test_a_database_that_cannot_be_opened_is_reported_as_before(self, tmp_path: Path) -> None:
