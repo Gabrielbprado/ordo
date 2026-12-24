@@ -98,8 +98,10 @@ def _undo_deduplication(record: OperationRecord, *, journal: Journal) -> UndoRes
             record.id,
             reversed_=False,
             refusal=(
-                "this duplicate's source was removed rather than trashed "
-                '(safety.duplicate_disposal = "unlink"), so there is nothing to restore'
+                "ordo kept no copy of the source, either because "
+                'safety.duplicate_disposal is "unlink" or because the run was '
+                "interrupted, so there is nothing to restore; "
+                f"{record.final_path} may have been there already and is left alone"
             ),
         )
 

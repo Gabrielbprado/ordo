@@ -25,6 +25,7 @@ import errno
 import os
 import shutil
 import stat as stat_module
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -201,8 +202,12 @@ def trash_file(
     *,
     data_home: Path | None = None,
     now: datetime | None = None,
+    before_move: Callable[[Path], None] | None = None,
 ) -> TrashEntry:
     """Move `path` to the trash and return the entry describing it.
+
+    `before_move` is told where the file is about to go, while it is still
+    where it was, so a caller keeping a journal can write that down first.
 
     Raises `TrashError` if the file cannot be trashed.  On failure the original
     file is left exactly where it was.
@@ -226,6 +231,13 @@ def trash_file(
         f"DeletionDate={deleted_at.strftime('%Y-%m-%dT%H:%M:%S')}\n"
     )
     info_path.write_text(info, encoding="utf-8")
+
+    if before_move is not None:
+        try:
+            before_move(file_path)
+        except BaseException:
+            info_path.unlink(missing_ok=True)
+            raise
 
     try:
         _move_into_trash(path, file_path)

@@ -10,6 +10,11 @@ Everything between steps 1 and 3 is the crash window, and the `pending` row is
 what lets `ordo.journal.reconcile` close it after the fact.  Nothing in this
 module may touch the filesystem before step 1 has committed.
 
+During step 2 the row also records each change just before it is made: which
+name is being taken, or which existing file the source turned out to duplicate.
+Afterwards the two are indistinguishable on disk, and undo must never treat a
+file that was already there as one ordo put there.
+
 The mode decides how far the protocol runs:
 
 * `shadow`   — stop after recording the plan.  Nothing moves.
@@ -33,7 +38,7 @@ from pathlib import Path
 from ordo.config.models import Config
 from ordo.errors import OrdoError, SafetyError
 from ordo.journal.store import Journal, OperationRecord, OperationState, PlannedOperation
-from ordo.safety.fsops import ensure_directory, safe_move
+from ordo.safety.fsops import MoveClaim, ensure_directory, safe_move
 
 __all__ = ["ExecutionResult", "apply_operation", "execute"]
 
@@ -133,6 +138,14 @@ def apply_operation(
     if record.state == "awaiting_approval":
         journal.set_state(record.id, "pending")
 
+    def note(claim: MoveClaim) -> None:
+        journal.mark_claimed(
+            record.id,
+            destination=claim.destination,
+            deduplicated=claim.deduplicated,
+            trash_path=claim.trash_path,
+        )
+
     try:
         ensure_directory(record.planned_path.parent, allowed_roots=config.allowed_roots)
         outcome = safe_move(
@@ -141,6 +154,7 @@ def apply_operation(
             allowed_roots=config.allowed_roots,
             on_duplicate_disposal=config.safety.duplicate_disposal,
             cross_fs_source_disposal=config.safety.cross_fs_source_disposal,
+            on_claim=note,
         )
     except (SafetyError, OrdoError) as exc:
         journal.mark_failed(record.id, str(exc))

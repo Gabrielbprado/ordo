@@ -459,3 +459,39 @@ class TestRetention:
 
         names = [record.source_name for record in journal.iter_all()]
         assert names == ["primeiro.pdf", "segundo.pdf"]
+
+
+class TestMovesInFlight:
+    def test_a_note_leaves_the_operation_in_flight(self, journal: Journal, tmp_path: Path) -> None:
+        record = journal.record(planned(tmp_path), state="pending")
+        destination = tmp_path / "Documentos" / "nota-2.pdf"
+
+        journal.mark_claimed(
+            record.id, destination=destination, deduplicated=True, trash_path=tmp_path / "lixo"
+        )
+
+        (noted,) = journal.pending()
+        assert noted.applied_path == destination
+        assert noted.deduplicated
+        assert noted.trash_path == tmp_path / "lixo"
+
+    def test_a_failed_move_keeps_none_of_it(self, journal: Journal, tmp_path: Path) -> None:
+        record = journal.record(planned(tmp_path), state="pending")
+        journal.mark_claimed(
+            record.id, destination=tmp_path / "x", deduplicated=True, trash_path=tmp_path / "y"
+        )
+
+        journal.mark_failed(record.id, "disk full")
+
+        stored = journal.get(record.id)
+        assert stored is not None
+        assert (stored.applied_path, stored.deduplicated, stored.trash_path) == (None, False, None)
+
+    def test_a_settled_operation_takes_no_more_notes(
+        self, journal: Journal, tmp_path: Path
+    ) -> None:
+        record = journal.record(planned(tmp_path), state="pending")
+        journal.mark_failed(record.id, "interrupted")
+
+        with pytest.raises(JournalError, match="no longer in progress"):
+            journal.mark_claimed(record.id, destination=tmp_path / "x", deduplicated=False)
