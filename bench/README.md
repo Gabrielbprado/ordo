@@ -37,18 +37,19 @@ by:** sending more to triage does not dilute it, and it counts the distractors t
 
 What keeps the figures honest:
 
-- **The figures to quote are the held-out ones.** Half the templates of every category
-  live in modules named `held_out_*`. Do not read them, and do not choose a keyword or a
-  threshold by looking at their score. Tune on the others. The command scores them only
-  when asked, with `--held-out`: ask once the classifier is finished. A held-out template
-  that somebody read to fix an error moves to the tuning modules, and a new one replaces it.
+- **The figures to quote are the held-out ones.** Three of the five templates of every
+  category live in modules named `held_out_*`. Do not read them, and do not choose a
+  keyword or a threshold by looking at their score. Tune on the others. The command scores
+  them only when asked, with `--held-out`: ask once the classifier is finished. A held-out
+  template that somebody read to fix an error moves to the tuning modules, and a new one
+  replaces it.
 - **No classifier is scored on a template it learned from.** The held-out templates are
   scored by a classifier built from all the tuning ones; the tuning ones are scored in two
   halves, each by a classifier built from the other half.
 - **It sees what ordo would show it**: the text normalized and cut at 4000 characters, the
   file name and the media type. No label, no template id.
-- **Forty held-out templates are few.** 28 of them have a category, 14 per language, so
-  one template that always goes to the wrong folder is 3.6% of the total. Raising
+- **Sixty held-out templates are few.** 42 of them have a category, 21 per language, so
+  one template that always goes to the wrong folder is 2.4% of the total. Raising
   `--renders` repeats the same templates; it does not add evidence. So this benchmark can
   show that a classifier is bad. It cannot show that one is wrong less than 2% of the time.
 - **Read each language, not only the total.** A classifier that files everything in one
@@ -59,9 +60,9 @@ Where ordo starts from, without a language model (`python -m bench.score --held-
 
 | | documents | correct | wrong | triage | distractors | distractors filed |
 | --- | --- | --- | --- | --- | --- | --- |
-| Portuguese | 70 | 0 (0.0%) | 0 (0.0%) | 70 (100.0%) | 30 | 0 (0.0%) |
-| English | 70 | 0 (0.0%) | 0 (0.0%) | 70 (100.0%) | 30 | 0 (0.0%) |
-| **total** | 140 | 0 (0.0%) | 0 (0.0%) | 140 (100.0%) | 60 | 0 (0.0%) |
+| Portuguese | 105 | 0 (0.0%) | 0 (0.0%) | 105 (100.0%) | 45 | 0 (0.0%) |
+| English | 105 | 0 (0.0%) | 0 (0.0%) | 105 (100.0%) | 45 | 0 (0.0%) |
+| **total** | 210 | 0 (0.0%) | 0 (0.0%) | 210 (100.0%) | 90 | 0 (0.0%) |
 
 That is the default configuration doing what it says: its rules look at the file's type,
 and no document type has a rule, so every document waits in triage.
@@ -79,8 +80,8 @@ number generator and writes one document, differently each time, with sections t
 and go, blocks that change places and wording that varies the way it does between two real
 issuers. Each template declares what real-world document it imitates and whether it is
 `hard`: atypical, noisy, short, or easy to confuse with another category, while still
-having exactly one right answer under the taxonomy. There are 80: per language, four for
-each category and twelve distractors, half of each held out.
+having exactly one right answer under the taxonomy. There are 100: per language, five for
+each category and fifteen distractors. Three of each five are held out.
 
 ```
 bench/
@@ -230,7 +231,10 @@ than none.
 
 - **The documents are synthetic, and a language model wrote them.** Each template imitates
   the layout and wording of a real kind of document from the model's knowledge of such
-  documents, not from a sample of real ones. That is a weaker test than real documents.
+  documents, not from a sample of real ones. Twenty of the held-out ones also follow the
+  structure of a public document, one each. The pull request that added them lists the
+  links, so do not open it either if you write a classifier. That is still a weaker test
+  than real documents.
   Real paperwork is stranger than anyone's idea of it: unexpected issuers, broken
   extractions, three languages on one page. A score here is closer to an upper bound than
   to a prediction of what happens in somebody's downloads folder.
