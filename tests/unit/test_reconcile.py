@@ -161,6 +161,34 @@ class TestCrashBetweenCopyAndSourceRemoval:
         trashed = documents.parent / "xdg" / "Trash" / "files" / "nota.pdf"
         assert trashed.read_text(encoding="utf-8") == CONTENT
 
+    def test_a_source_that_cannot_be_removed_is_tried_again_next_time(
+        self, journal: Journal, workspace: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        downloads, documents = workspace
+        data_home = documents.parent / "xdg"
+        monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+        names = ["primeira.pdf", "segunda.pdf"]
+        for name in names:
+            (downloads / name).write_text(CONTENT, encoding="utf-8")
+            operation_id = pending_operation(journal, downloads / name, documents / name)
+            journal.mark_claimed(operation_id, destination=documents / name, deduplicated=False)
+            (documents / name).write_text(CONTENT, encoding="utf-8")
+        data_home.write_text("a file where the trash folder should go", encoding="utf-8")
+
+        blocked = reconcile(journal, duplicate_disposal="trash")
+
+        assert len(blocked.unresolved) == 2
+        assert len(journal.pending()) == 2
+        assert sorted(path.name for path in downloads.iterdir()) == names
+        assert sorted(path.name for path in documents.iterdir()) == names
+
+        data_home.unlink()
+        retried = reconcile(journal, duplicate_disposal="trash")
+
+        assert len(retried.completed) == 2
+        assert list(downloads.iterdir()) == []
+        assert sorted(path.name for path in documents.iterdir()) == names
+
     def test_leaves_a_source_that_changed_since_the_move_began(
         self, journal: Journal, workspace: tuple[Path, Path]
     ) -> None:

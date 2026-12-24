@@ -117,7 +117,14 @@ def _resolve_one(
 
         # The content reached the destination but the source was never
         # removed.  Verified by hash, so removing it now cannot lose anything.
-        detail, trashed = _dispose_leftover_source(record, placed, duplicate_disposal)
+        try:
+            detail, trashed = _dispose_leftover_source(record, placed, duplicate_disposal)
+        except (OSError, OrdoError) as exc:
+            # Both copies are intact.  The row stays `pending`, so the next
+            # pass tries again, and the other operations still get their turn.
+            message = f"landed at {placed}, but {record.source_path} could not be removed: {exc}"
+            report.unresolved.append(ReconcileResult(record.id, "unresolved", message))
+            return
         journal.mark_applied(record.id, applied_path=placed, trash_path=trashed)
         report.completed.append(
             ReconcileResult(record.id, "completed", f"landed at {placed}; {detail}")
