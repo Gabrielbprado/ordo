@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Literal
 
 from ordo.config.models import Config
-from ordo.errors import FileSystemError
+from ordo.errors import FileSystemError, OrdoError
 from ordo.journal.store import PlannedOperation
 from ordo.pipeline.decision import Decision, FileCandidate
 from ordo.pipeline.naming import build_filename
@@ -107,25 +107,26 @@ def preview_operation(
         numbered_variants(operation.planned_path.name, limit=max_collisions)
     ):
         candidate = operation.planned_path.parent / name
+        try:
+            existing = candidate.lstat()
+        except OSError:
+            existing = None
+
+        if existing and source_stat and os.path.samestat(existing, source_stat):
+            return PreviewOutcome(candidate, "in_place")
+
         taken = reserved.get(candidate)
         if taken is not None:
             if taken == (operation.size_bytes, operation.content_hash):
                 return PreviewOutcome(candidate, "duplicate")
             continue
 
-        try:
-            existing = candidate.lstat()
-        except OSError:
-            existing = None
-
         if existing is None:
             return PreviewOutcome(candidate, "collision" if attempt > 0 else "planned")
-        if source_stat is not None and os.path.samestat(existing, source_stat):
-            return PreviewOutcome(candidate, "in_place")
         if stat.S_ISREG(existing.st_mode) and existing.st_size == operation.size_bytes:
             try:
                 digest, _ = hash_file(candidate)
-            except OSError:
+            except (OrdoError, OSError):
                 digest = ""
             if digest == operation.content_hash:
                 return PreviewOutcome(candidate, "duplicate")

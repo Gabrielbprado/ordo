@@ -41,6 +41,7 @@ console = Console()
 
 _STATE_STYLES = {
     "applied": "green",
+    "moved": "green",
     "planned": "cyan",
     "collision": "yellow",
     "duplicate": "dim",

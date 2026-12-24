@@ -245,16 +245,19 @@ def _scan_file(
         counts.in_place += result.already_in_place
         state = result.record.state
         if state in ("planned", "awaiting_approval"):
-            preview = preview_operation(operation, occupied=planned_targets)
+            try:
+                preview = preview_operation(operation, occupied=planned_targets)
+            except OrdoError as exc:
+                counts.failures += 1
+                return (path.name, decision.category, Text("error", style="red"), str(exc))
             destination = preview.final_path
             planned_targets[destination] = (
                 operation.size_bytes,
                 operation.content_hash,
             )
-            if preview.state != "planned":
+            if state == "planned":
                 state = preview.state
-            if preview.state == "in_place":
-                counts.in_place += 1
+                counts.in_place += state == "in_place"
 
     return (
         path.name,

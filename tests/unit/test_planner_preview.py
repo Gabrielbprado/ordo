@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+from ordo.errors import FileSystemError
 from ordo.journal.store import PlannedOperation
 from ordo.pipeline.planner import preview_operation
 from ordo.safety.fsops import HASH_ALGORITHM, hash_file
@@ -69,6 +72,36 @@ def test_file_already_at_destination_is_in_place(tmp_path: Path) -> None:
 
     assert preview.final_path == source
     assert preview.state == "in_place"
+
+
+def test_source_already_at_destination_stays_in_place_when_occupied(tmp_path: Path) -> None:
+    source = tmp_path / "foto.png"
+    source.write_text("imagem", encoding="utf-8")
+
+    occupied = {source: (source.stat().st_size, hash_file(source)[0])}
+    preview = preview_operation(operation_for(source, source), occupied=occupied)
+
+    assert preview.final_path == source
+    assert preview.state == "in_place"
+
+
+def test_unreadable_destination_falls_through_to_next_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "foto.png"
+    source.write_text("conteudo-a", encoding="utf-8")
+    destination = tmp_path / "Imagens" / "foto.png"
+    destination.parent.mkdir()
+    destination.write_text("conteudo-b", encoding="utf-8")
+
+    def unreadable(path: Path) -> tuple[str, int]:
+        raise FileSystemError(f"cannot read {path}")
+
+    monkeypatch.setattr("ordo.pipeline.planner.hash_file", unreadable)
+    preview = preview_operation(operation_for(source, destination))
+
+    assert preview.final_path == destination.with_name("foto-2.png")
+    assert preview.state == "collision"
 
 
 def test_second_planned_file_with_same_destination_is_suffixed(tmp_path: Path) -> None:
