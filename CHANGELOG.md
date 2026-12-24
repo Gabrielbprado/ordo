@@ -376,3 +376,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ordo as it stands: the cage forbids `fork`, so there is never a helper. It is
   fixed because the group kill is the layer meant to hold on the day that one
   does not.
+- **The project's links lead to the repository.** Eight of them named
+  `github.com/ordo-org/ordo`, an organisation that was never created: the
+  package metadata, `NOTICE`, the issue tracker in `PRIVACY.md` and
+  `PRIVACIDADE.md`, the pointer to `CONFIG.md` that `ordo init` writes at the
+  top of a new configuration, and the private reporting form in `SECURITY.md`
+  — the one place a dead link costs a report. All now name
+  `github.com/Gabrielbprado/ordo`.
