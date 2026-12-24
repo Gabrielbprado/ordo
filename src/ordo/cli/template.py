@@ -33,7 +33,7 @@ def render_config(
     lines = [
         "# ordo configuration.",
         "# Every key is documented at:",
-        "# https://github.com/ordo-org/ordo/blob/main/CONFIG.md",
+        "# https://github.com/Gabrielbprado/ordo/blob/main/CONFIG.md",
         "",
         "version = 1",
         "",

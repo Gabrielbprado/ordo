@@ -181,5 +181,5 @@ provider's policy, and ordo can make no promise about it.
 ## Reporting a problem
 
 If ordo leaks something this document says it does not, that is a security bug.
-Open an issue at <https://github.com/ordo-org/ordo/issues> — and if the report
+Open an issue at <https://github.com/Gabrielbprado/ordo/issues> — and if the report
 would include an export, run `ordo export --redact` first.

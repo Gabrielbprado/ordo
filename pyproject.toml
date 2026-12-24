@@ -35,9 +35,9 @@ dependencies = [
 fast-hash = ["blake3>=1.0"]
 
 [project.urls]
-Homepage = "https://github.com/ordo-org/ordo"
-Source = "https://github.com/ordo-org/ordo"
-Issues = "https://github.com/ordo-org/ordo/issues"
+Homepage = "https://github.com/Gabrielbprado/ordo"
+Source = "https://github.com/Gabrielbprado/ordo"
+Issues = "https://github.com/Gabrielbprado/ordo/issues"
 
 [project.scripts]
 ordo = "ordo.cli.main:main"
