@@ -81,6 +81,10 @@ def run_command(context: AppContext, path: Path, *, dry_run: bool, force: bool =
     if result.moved:
         verb = "de-duplicated" if result.deduplicated else "moved"
         console.print(f"[green]✓[/green] {verb} → {shorten(result.record.final_path)}")
+    elif result.already_in_place:
+        console.print(
+            f"[dim]already in place[/dim] {shorten(result.record.final_path)}; nothing was moved."
+        )
     elif config.mode == "shadow":
         console.print(
             f"[cyan]shadow[/cyan] nothing moved; recorded as operation #{result.record.id}"
@@ -131,8 +135,7 @@ def scan_command(
     skipped: dict[str, int] = {}
     applied = 0
     failures = 0
-    queued = 0
-    declined = 0
+    queued = declined = in_place = 0
 
     for path in sorted(directory.iterdir()):
         skip = should_consider(path, folder)
@@ -167,10 +170,12 @@ def scan_command(
             status = Text("moved", style="green")
         else:
             # The state the journal actually holds, rather than a hardcoded
-            # word: `planned` in shadow, `awaiting_approval` in assisted, and
-            # `rejected` for a move the user has already declined.
+            # word: `planned` in shadow, `awaiting_approval` in assisted,
+            # `rejected` for a move the user has already declined, and
+            # `in_place` for a file that is already where it belongs.
             queued += result.record.state == "awaiting_approval"
             declined += result.was_declined
+            in_place += result.already_in_place
             status = Text(result.record.state, style=state_style(result.record.state))
 
         rows.append(
@@ -184,7 +189,14 @@ def scan_command(
         if limit is not None and len(rows) >= limit:
             break
 
-    _print_scan(rows, directory=directory, applied=applied, failures=failures, skipped=skipped)
+    _print_scan(
+        rows,
+        directory=directory,
+        applied=applied,
+        in_place=in_place,
+        failures=failures,
+        skipped=skipped,
+    )
     if rows:
         _print_next_step(context, config, directory, apply=apply, queued=queued, declined=declined)
 
@@ -264,6 +276,7 @@ def _print_scan(
     *,
     directory: Path,
     applied: int,
+    in_place: int,
     failures: int,
     skipped: dict[str, int],
 ) -> None:
@@ -290,6 +303,8 @@ def _print_scan(
         console.print(Text(f"skipped: {summary}", style="dim"))
     if applied:
         console.print(f"[green]{applied} moved[/green]")
+    if in_place:
+        console.print(f"[dim]{in_place} already in place[/dim]")
     if failures:
         console.print(f"[red]{failures} failed[/red]")
 

@@ -41,10 +41,11 @@ __all__ = [
     "stale_reason",
 ]
 
-#: What became of one queued operation.  Four endings rather than a boolean,
-#: because "it moved", "you declined it", "it is back in the queue" and "it
-#: could not be settled at all" are genuinely different things to report.
-ApprovalOutcome = Literal["applied", "rejected", "requeued", "refused"]
+#: What became of one queued operation.  Five endings rather than a boolean,
+#: because "it moved", "it was already there", "you declined it", "it is back in
+#: the queue" and "it could not be settled at all" are genuinely different
+#: things to report.
+ApprovalOutcome = Literal["applied", "in_place", "rejected", "requeued", "refused"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,7 +212,7 @@ def approve_operation(
 
     return ApprovalResult(
         record.id,
-        outcome="applied",
+        outcome="in_place" if result.already_in_place else "applied",
         final_path=result.final_path,
         deduplicated=result.deduplicated,
     )

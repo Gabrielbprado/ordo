@@ -19,6 +19,9 @@ The guarantees implemented here:
   A crash at any point leaves the content readable in at least one location.
 * **Never delete without proof.**  The source of a cross-device move is
   removed only after the destination's hash has been verified to match.
+* **Never mistake a file for its own duplicate.**  Matching content is only a
+  duplicate when it is a second file.  Two names for one file are recognised by
+  device and inode, and neither name is removed.
 """
 
 from __future__ import annotations
@@ -109,6 +112,9 @@ class MoveOutcome:
     #: Where the source ended up if it was trashed rather than unlinked.
     #: Recorded so `ordo undo` can put it back.
     trash_path: Path | None = None
+    #: The destination already *is* the source, so nothing was moved, removed
+    #: or trashed.  `destination` is the name it was found under.
+    already_in_place: bool = False
 
 
 def open_regular_file(path: Path) -> int:
@@ -357,6 +363,13 @@ def safe_move(
     holds byte-identical content, the move becomes a de-duplication: the source
     is disposed of and `deduplicated` is set.
 
+    If the taken path is the source itself, nothing happens at all and
+    `already_in_place` is set.  That covers the same path, the same path
+    reached through a symlinked directory, a filesystem that treats the two
+    spellings as one name, and a hard link.  A hard link does have a second
+    name that could be removed without losing the content, but somebody chose to
+    have both, and the file is already where it was going.
+
     The caller is responsible for having produced `destination` via
     `resolve_safe_destination`; the allow-list is re-checked here anyway,
     against the directory as actually opened.
@@ -374,6 +387,21 @@ def safe_move(
             ):
                 existing = _existing_entry(candidate, dir_fd)
                 if existing is not None:
+                    # Identity is settled before content, because any file has
+                    # the same content as itself.
+                    if os.path.samestat(existing, source_info):
+                        return MoveOutcome(
+                            source=source,
+                            destination=destination.parent / candidate,
+                            content_hash=digest,
+                            hash_algorithm=HASH_ALGORITHM,
+                            size_bytes=size,
+                            mtime_ns=source_info.st_mtime_ns,
+                            cross_filesystem=False,
+                            deduplicated=False,
+                            renamed_to_avoid_collision=False,
+                            already_in_place=True,
+                        )
                     if (
                         stat_module.S_ISREG(existing.st_mode)
                         and existing.st_size == size

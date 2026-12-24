@@ -207,6 +207,23 @@ class TestCrashBeforeAnythingHappened:
         assert source.exists()
 
 
+class TestFileAlreadyAtItsDestination:
+    def test_a_file_that_is_its_own_destination_is_left_alone(
+        self, journal: Journal, workspace: tuple[Path, Path]
+    ) -> None:
+        _, documents = workspace
+        source = documents / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        operation_id = pending_operation(journal, source, source)
+
+        reconcile(journal)
+
+        stored = journal.get(operation_id)
+        assert stored is not None
+        assert stored.state == "failed"
+        assert source.read_text(encoding="utf-8") == CONTENT
+
+
 class TestContentMissingEverywhere:
     def test_is_reported_rather_than_guessed_at(
         self, journal: Journal, workspace: tuple[Path, Path]

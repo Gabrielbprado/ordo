@@ -12,6 +12,7 @@ that it could not.
 
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -104,6 +105,14 @@ def _resolve_one(
         report.completed.append(ReconcileResult(record.id, "completed", f"already at {landed}"))
         return
 
+    if landed is not None and source_exists and _is_only_name(record.source_path, landed):
+        # What was found is the source itself, not a copy of it.
+        journal.mark_failed(record.id, "interrupted before the move completed")
+        report.rolled_back.append(
+            ReconcileResult(record.id, "rolled_back", f"{record.source_path} is untouched")
+        )
+        return
+
     if landed is not None and source_exists:
         # The content reached the destination but the source was never
         # removed.  Verified by hash, so removing it now cannot lose anything.
@@ -154,6 +163,17 @@ def _find_landed_copy(record: OperationRecord) -> Path | None:
         if digest == record.content_hash:
             return candidate
     return None
+
+
+def _is_only_name(source: Path, landed: Path) -> bool:
+    """Whether both paths lead to one file that has no other name.
+
+    A same-filesystem move that stopped halfway also leaves one file under two
+    paths, but as two hard links.  With a single link the paths are two routes
+    to the same entry, so there is no leftover to clean up.
+    """
+    info = source.lstat()
+    return info.st_nlink == 1 and os.path.samestat(info, landed.lstat())
 
 
 def _dispose_leftover_source(record: OperationRecord, disposal: str) -> str:

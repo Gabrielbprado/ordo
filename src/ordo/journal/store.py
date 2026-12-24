@@ -44,6 +44,7 @@ __all__ = [
 #: failed             — the move did not happen; the source is untouched.
 #: undone             — the move happened and was later reversed.
 #: rejected           — the user declined it in `ordo review`.
+#: in_place           — the file was already at its destination; nothing moved.
 OperationState = Literal[
     "planned",
     "awaiting_approval",
@@ -52,13 +53,14 @@ OperationState = Literal[
     "failed",
     "undone",
     "rejected",
+    "in_place",
 ]
 
 #: The states nothing will move on from.  Public because retention deletes
 #: exactly these and `ordo doctor` counts exactly these: two copies of the list
 #: would let doctor's "will be removed on the next run" drift away from what is
 #: actually removed the moment a new state is added.
-TERMINAL_STATES = frozenset({"applied", "failed", "undone", "rejected"})
+TERMINAL_STATES = frozenset({"applied", "failed", "undone", "rejected", "in_place"})
 
 
 def _now() -> str:
@@ -421,6 +423,22 @@ class Journal:
             operation_id,
             "UPDATE operations SET state = 'failed', error = ? WHERE id = ?",
             (error, operation_id),
+        )
+
+    def mark_in_place(self, operation_id: int, *, found_at: Path) -> None:
+        """The file was already where it was going, so there was nothing to do.
+
+        Its own state rather than `applied`, because undo reverses what is
+        `applied` and there is nothing here to reverse.
+        """
+        self._update(
+            operation_id,
+            """
+            UPDATE operations
+               SET state = 'in_place', applied_path = ?, error = NULL
+             WHERE id = ?
+            """,
+            (str(found_at), operation_id),
         )
 
     def mark_undone(self, operation_id: int) -> None:

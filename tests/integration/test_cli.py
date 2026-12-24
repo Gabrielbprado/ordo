@@ -297,6 +297,52 @@ class TestRunAndScan:
         assert not (downloads / "c.png").exists()
 
 
+class TestFileAlreadyAtItsDestination:
+    @pytest.fixture(params=["trash", "unlink"])
+    def filed(self, home: Path, request: pytest.FixtureRequest) -> Path:
+        """A photo sitting in the folder ordo would file it in, under the same name."""
+        initialized(home)
+        set_mode(home, "auto")
+        config = home / ".config" / "ordo" / "config.toml"
+        text = config.read_text(encoding="utf-8").replace("rename = true", "rename = false")
+        assert "rename = false" in text
+        text = text.replace(
+            'duplicate_disposal = "trash"', f'duplicate_disposal = "{request.param}"'
+        )
+        assert f'duplicate_disposal = "{request.param}"' in text
+        config.write_text(text, encoding="utf-8")
+
+        download = home / "Downloads" / "foto.png"
+        download.write_text("imagem", encoding="utf-8")
+        invoke("run", str(download))
+        return next(path for path in home.rglob("foto.png") if path != download)
+
+    def test_scanning_its_folder_moves_and_removes_nothing(self, home: Path, filed: Path) -> None:
+        output = invoke("scan", str(filed.parent), "--apply")
+
+        assert filed.exists()
+        assert filed.read_text(encoding="utf-8") == "imagem"
+        assert not (home / ".local" / "share" / "Trash").exists()
+        assert "1 already in place" in output
+        assert "moved" not in output
+
+    def test_running_it_directly_says_nothing_was_moved(self, home: Path, filed: Path) -> None:
+        output = invoke("run", str(filed))
+
+        assert filed.exists()
+        assert filed.read_text(encoding="utf-8") == "imagem"
+        assert "already in place" in output
+        assert "nothing was moved" in output
+
+    def test_undo_still_reverses_the_last_real_move(self, home: Path, filed: Path) -> None:
+        invoke("scan", str(filed.parent), "--apply")
+
+        invoke("undo", "--last")
+
+        assert (home / "Downloads" / "foto.png").read_text(encoding="utf-8") == "imagem"
+        assert not filed.exists()
+
+
 class TestHistoryExplainUndo:
     def test_history_is_empty_before_anything_happens(self, home: Path) -> None:
         initialized(home)

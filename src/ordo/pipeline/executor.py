@@ -61,6 +61,11 @@ class ExecutionResult:
         """
         return self.record.state == "rejected"
 
+    @property
+    def already_in_place(self) -> bool:
+        """Whether the file was already at its destination, so nothing moved."""
+        return self.record.state == "in_place"
+
 
 def execute(
     operation: PlannedOperation,
@@ -142,6 +147,12 @@ def apply_operation(
         failed = journal.get(record.id)
         assert failed is not None
         return ExecutionResult(record=failed, moved=False, final_path=None, error=str(exc))
+
+    if outcome.already_in_place:
+        journal.mark_in_place(record.id, found_at=outcome.destination)
+        settled = journal.get(record.id)
+        assert settled is not None
+        return ExecutionResult(record=settled, moved=False, final_path=outcome.destination)
 
     journal.mark_applied(
         record.id,

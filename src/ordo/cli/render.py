@@ -45,6 +45,7 @@ _STATE_STYLES = {
     "failed": "red",
     "undone": "magenta",
     "rejected": "dim",
+    "in_place": "dim",
 }
 
 _SOURCE_LABELS = {
