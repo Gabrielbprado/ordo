@@ -84,6 +84,44 @@ class TestCnpj:
     def test_a_cpf_is_not_a_cnpj(self) -> None:
         assert is_valid_cnpj("529.982.247-25") is False
 
+    @pytest.mark.parametrize("written", ["12.ABC.345/01DE-35", "12ABC34501DE35"])
+    def test_the_example_the_receita_federal_publishes_is_accepted(self, written: str) -> None:
+        assert is_valid_cnpj(written) is True
+
+    def test_lower_case_is_the_same_number(self) -> None:
+        assert is_valid_cnpj("12.abc.345/01de-35") is True
+
+    @pytest.mark.parametrize("check", [f"{n:02d}" for n in range(100) if n != 35])
+    def test_every_other_pair_of_check_digits_is_refused(self, check: str) -> None:
+        assert is_valid_cnpj(f"12.ABC.345/01DE-{check}") is False
+
+    @pytest.mark.parametrize(
+        "changed",
+        ["12.ABD.345/01DE-35", "12.BAC.345/01DE-35", "12.ABC.345/01ED-35", "13.ABC.345/01DE-35"],
+    )
+    def test_a_changed_or_swapped_letter_is_refused(self, changed: str) -> None:
+        assert is_valid_cnpj(changed) is False
+
+    @pytest.mark.parametrize(
+        ("written", "why"),
+        [
+            ("00.000.000/00F0-00", "F is 22: 22 * 3 and then 22 * 4 leave 0, twice"),
+            ("00.000.000/000A-04", "A is 17: 17 * 2 leaves 1, then 17 * 3 leaves 7"),
+        ],
+    )
+    def test_a_remainder_of_zero_or_one_makes_the_check_digit_zero(
+        self, written: str, why: str
+    ) -> None:
+        assert is_valid_cnpj(written) is True, why
+
+    @pytest.mark.parametrize("written", ["12.ABC.345/01DE-3F", "12.ABC.345/01DE-F5"])
+    def test_a_check_digit_is_never_a_letter(self, written: str) -> None:
+        assert is_valid_cnpj(written) is False
+
+    @pytest.mark.parametrize("letter", ["Á", "\uff21", "\u0410", "ß", "\u0131", "\u0663", "_"])
+    def test_only_plain_letters_and_digits_count(self, letter: str) -> None:
+        assert is_valid_cnpj(f"12.{letter}BC.345/01DE-35") is False
+
 
 class TestLuhn:
     def test_a_card_that_checks_out_passes(self) -> None:

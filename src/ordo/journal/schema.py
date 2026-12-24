@@ -133,8 +133,19 @@ CREATE TABLE embeddings (
 CREATE INDEX embeddings_created_at_idx ON embeddings (created_at);
 """
 
+_V6 = """
+-- Which file ordo put at `applied_path`, noted just before it did.  Whoever
+-- finds that name taken after an interruption can then tell ordo's file from
+-- one that somebody else saved there since.
+--
+-- The inode number alone, without the device: device numbers can change when
+-- the machine restarts, which is exactly when this is read.  Text, because an
+-- inode number is unsigned and may not fit in SQLite's integers.
+ALTER TABLE operations ADD COLUMN placed_inode TEXT;
+"""
+
 #: Ordered list of migration scripts.  Index + 1 is the schema version each
 #: one produces.
-MIGRATIONS: tuple[str, ...] = (_V1, _V2, _V3, _V4, _V5)
+MIGRATIONS: tuple[str, ...] = (_V1, _V2, _V3, _V4, _V5, _V6)
 
 SCHEMA_VERSION = len(MIGRATIONS)

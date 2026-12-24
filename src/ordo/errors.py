@@ -54,6 +54,14 @@ class FileSystemError(OrdoError):
     """A filesystem operation failed for an ordinary reason (EIO, ENOSPC...)."""
 
 
+class SourceChangedError(FileSystemError):
+    """The file being moved is no longer the one that was opened and checked.
+
+    Raised instead of removing it.  Whatever is at that name now belongs to
+    whoever put it there.
+    """
+
+
 class TrashError(OrdoError):
     """A file could not be moved to the XDG trash."""
 

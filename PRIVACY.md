@@ -70,7 +70,7 @@ excerpt, in the filename and in the metadata.
 | Placeholder | What it was | How it is recognised |
 |---|---|---|
 | `[CPF]` | Brazilian taxpayer number | Two mod-11 check digits |
-| `[CNPJ]` | Company registration | Two mod-11 check digits |
+| `[CNPJ]` | Company registration, all digits or with letters | Two mod-11 check digits |
 | `[CARD]` | Payment card | Luhn |
 | `[IBAN]` | Bank account | Mod 97, ISO 13616 |
 | `[PHONE]` | Brazilian phone | Area code that exists, 10 or 11 digits |
@@ -106,6 +106,11 @@ Two SQLite tables in your state directory (`~/.local/share/ordo/journal.sqlite3`
 by default), and nothing else. **There is no logging anywhere in ordo**: no log
 file, no syslog, no telemetry. Nothing is sent to us, because there is no "us"
 to send it to.
+
+Only your user account can read them: the directory is `0700` and the database
+and the two files SQLite keeps beside it are `0600`, whatever your umask. If you
+point ordo at a directory that already exists, its permissions are yours to set
+and ordo leaves them alone; the files are `0600` there too.
 
 **`operations`** — one row per decision, and the source of truth for `ordo undo`.
 

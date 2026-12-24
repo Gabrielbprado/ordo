@@ -31,7 +31,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-from ordo.errors import TrashError
+from ordo.errors import OrdoError, TrashError
 from ordo.safety.paths import numbered_variants
 
 __all__ = [
@@ -203,11 +203,16 @@ def trash_file(
     data_home: Path | None = None,
     now: datetime | None = None,
     before_move: Callable[[Path], None] | None = None,
+    confirm: Callable[[], None] | None = None,
 ) -> TrashEntry:
     """Move `path` to the trash and return the entry describing it.
 
     `before_move` is told where the file is about to go, while it is still
     where it was, so a caller keeping a journal can write that down first.
+
+    `confirm` is called right before `path` is taken away, and stops it by
+    raising.  It is how a caller that already inspected the file makes sure
+    the name still leads to that file.
 
     Raises `TrashError` if the file cannot be trashed.  On failure the original
     file is left exactly where it was.
@@ -240,11 +245,14 @@ def trash_file(
             raise
 
     try:
-        _move_into_trash(path, file_path)
+        _move_into_trash(path, file_path, confirm)
     except OSError as exc:
         info_path.unlink(missing_ok=True)
         msg = f"cannot trash {path}: {exc}"
         raise TrashError(msg) from exc
+    except OrdoError:
+        info_path.unlink(missing_ok=True)
+        raise
 
     return TrashEntry(
         original_path=path,
@@ -254,14 +262,28 @@ def trash_file(
     )
 
 
-def _move_into_trash(source: Path, destination: Path) -> None:
-    """Rename when possible, copy-then-remove when the trash is on another mount."""
+def _move_into_trash(
+    source: Path, destination: Path, confirm: Callable[[], None] | None = None
+) -> None:
+    """Rename when possible, copy-then-remove when the trash is on another mount.
+
+    The copy can take a while, so `confirm` is asked again after it: a file
+    that changed in the meantime stays, and the copy goes.
+    """
+    if confirm is not None:
+        confirm()
     try:
         source.rename(destination)
     except OSError as exc:
         if exc.errno != errno.EXDEV:
             raise
         shutil.copy2(source, destination, follow_symlinks=False)
+        if confirm is not None:
+            try:
+                confirm()
+            except OrdoError:
+                destination.unlink(missing_ok=True)
+                raise
         source.unlink()
 
 

@@ -56,6 +56,9 @@ class ApprovalResult:
     outcome: ApprovalOutcome
     final_path: Path | None = None
     deduplicated: bool = False
+    #: Where a file is still sitting because another program put it there
+    #: during the move.
+    left_at: Path | None = None
     refusal: str | None = None
 
     @property
@@ -215,6 +218,7 @@ def approve_operation(
         outcome="in_place" if result.already_in_place else "applied",
         final_path=result.final_path,
         deduplicated=result.deduplicated,
+        left_at=record.source_path if result.source_left else None,
     )
 
 

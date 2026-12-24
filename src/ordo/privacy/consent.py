@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from ordo.errors import ConsentError
+from ordo.state import prepare_state_dir
 
 __all__ = [
     "CONSENT_FIELDS",
@@ -212,7 +213,7 @@ def store_consent(
         fingerprint=terms.fingerprint,
     )
 
-    state_dir.mkdir(parents=True, exist_ok=True)
+    prepare_state_dir(state_dir)
     document = json.dumps(record.as_json(), indent=2, ensure_ascii=False) + "\n"
     path = consent_path(state_dir)
 

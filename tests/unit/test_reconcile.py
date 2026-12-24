@@ -60,6 +60,17 @@ def pending_operation(
     return record.id
 
 
+def place(journal: Journal, operation_id: int, destination: Path) -> None:
+    """Leave a finished copy at `destination`, noted in the journal as ordo's."""
+    destination.write_text(CONTENT, encoding="utf-8")
+    journal.mark_claimed(
+        operation_id,
+        destination=destination,
+        deduplicated=False,
+        placed_inode=destination.stat().st_ino,
+    )
+
+
 class TestCrashAfterTheMoveCompleted:
     def test_marks_the_operation_applied(
         self, journal: Journal, workspace: tuple[Path, Path]
@@ -132,8 +143,7 @@ class TestCrashBetweenCopyAndSourceRemoval:
         operation_id = pending_operation(journal, source, destination)
 
         # The cross-device copy finished but the source was never unlinked.
-        journal.mark_claimed(operation_id, destination=destination, deduplicated=False)
-        destination.write_text(CONTENT, encoding="utf-8")
+        place(journal, operation_id, destination)
 
         reconcile(journal)
 
@@ -152,8 +162,7 @@ class TestCrashBetweenCopyAndSourceRemoval:
         destination = documents / "nota.pdf"
         source.write_text(CONTENT, encoding="utf-8")
         operation_id = pending_operation(journal, source, destination)
-        journal.mark_claimed(operation_id, destination=destination, deduplicated=False)
-        destination.write_text(CONTENT, encoding="utf-8")
+        place(journal, operation_id, destination)
 
         reconcile(journal, duplicate_disposal="trash")
 
@@ -171,8 +180,7 @@ class TestCrashBetweenCopyAndSourceRemoval:
         for name in names:
             (downloads / name).write_text(CONTENT, encoding="utf-8")
             operation_id = pending_operation(journal, downloads / name, documents / name)
-            journal.mark_claimed(operation_id, destination=documents / name, deduplicated=False)
-            (documents / name).write_text(CONTENT, encoding="utf-8")
+            place(journal, operation_id, documents / name)
         data_home.write_text("a file where the trash folder should go", encoding="utf-8")
 
         blocked = reconcile(journal, duplicate_disposal="trash")
@@ -198,14 +206,90 @@ class TestCrashBetweenCopyAndSourceRemoval:
         source.write_text(CONTENT, encoding="utf-8")
         operation_id = pending_operation(journal, source, destination)
 
-        journal.mark_claimed(operation_id, destination=destination, deduplicated=False)
-        destination.write_text(CONTENT, encoding="utf-8")
+        place(journal, operation_id, destination)
         source.write_text("o usuario reescreveu este arquivo", encoding="utf-8")
 
         reconcile(journal)
 
         assert source.exists(), "a file that is no longer the recorded one is not ours to remove"
         assert source.read_text(encoding="utf-8") == "o usuario reescreveu este arquivo"
+
+
+class TestFileSomebodyElseSavedThere:
+    """The journal names the destination, but the file there is not ordo's."""
+
+    @pytest.mark.parametrize("disposal", ["trash", "unlink"])
+    @pytest.mark.parametrize("noted", [True, False], ids=["noted", "earlier version"])
+    def test_both_files_stay_when_the_source_is_still_there(
+        self,
+        journal: Journal,
+        workspace: tuple[Path, Path],
+        disposal: str,
+        noted: bool,
+    ) -> None:
+        downloads, documents = workspace
+        source, destination = downloads / "nota.pdf", documents / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        operation_id = pending_operation(journal, source, destination)
+        journal.mark_claimed(
+            operation_id,
+            destination=destination,
+            deduplicated=False,
+            placed_inode=source.stat().st_ino if noted else None,
+        )
+        destination.write_text(CONTENT, encoding="utf-8")
+
+        reconcile(journal, duplicate_disposal=disposal)
+
+        assert source.read_text(encoding="utf-8") == CONTENT
+        assert destination.read_text(encoding="utf-8") == CONTENT
+        stored = journal.get(operation_id)
+        assert stored is not None
+        assert (stored.state, stored.applied_path) == ("failed", None)
+
+    def test_undo_does_not_take_it_when_the_source_is_gone(
+        self, journal: Journal, workspace: tuple[Path, Path]
+    ) -> None:
+        downloads, documents = workspace
+        source, destination = downloads / "nota.pdf", documents / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        operation_id = pending_operation(journal, source, destination)
+        journal.mark_claimed(
+            operation_id,
+            destination=destination,
+            deduplicated=False,
+            placed_inode=source.stat().st_ino,
+        )
+        destination.write_text(CONTENT, encoding="utf-8")
+        source.unlink()
+
+        reconcile(journal)
+
+        stored = journal.get(operation_id)
+        assert stored is not None
+        assert (stored.state, stored.applied_path) == ("applied", destination)
+        assert not undo_operation(stored, journal=journal).reversed_
+        assert destination.read_text(encoding="utf-8") == CONTENT
+
+    def test_a_link_to_the_source_is_recognised_without_a_note(
+        self, journal: Journal, workspace: tuple[Path, Path]
+    ) -> None:
+        """An earlier version stopped halfway, on one filesystem."""
+        downloads, documents = workspace
+        source, destination = downloads / "nota.pdf", documents / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        operation_id = pending_operation(journal, source, destination)
+        journal.mark_claimed(operation_id, destination=destination, deduplicated=False)
+        destination.hardlink_to(source)
+
+        reconcile(journal)
+
+        assert not source.exists()
+        assert destination.read_text(encoding="utf-8") == CONTENT
+        stored = journal.get(operation_id)
+        assert stored is not None
+        assert undo_operation(stored, journal=journal).reversed_
+        assert source.read_text(encoding="utf-8") == CONTENT
 
 
 class TestFileThatMayHaveBeenThereBefore:

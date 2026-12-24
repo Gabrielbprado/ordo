@@ -65,6 +65,18 @@ def _cpf_from(prefix: str) -> str:
     return f"{prefix}{first}{second}"
 
 
+def _cnpj_check_digits(prefix: str) -> str:
+    """The two check digits, by the published rule: weights 2 to 9 from the right."""
+    written = prefix
+    for _ in range(2):
+        total = sum(
+            (ord(character) - 48) * (2 + index % 8)
+            for index, character in enumerate(reversed(written))
+        )
+        written += str(0 if total % 11 < 2 else 11 - total % 11)
+    return written[-2:]
+
+
 @given(text=ANY_TEXT)
 @SETTINGS
 def test_redacting_twice_changes_nothing_the_first_pass_did_not(text: str) -> None:
@@ -99,6 +111,21 @@ def test_a_real_cpf_never_survives(prefix: str, before: str, after: str) -> None
     assume(is_valid_cpf(cpf))
     result = REDACTOR.redact(f"{before} {cpf} {after}")
     assert cpf not in result.text
+
+
+@given(
+    prefix=st.text(alphabet="0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ", min_size=12, max_size=12),
+    before=NON_DIGIT,
+    after=NON_DIGIT,
+)
+@SETTINGS
+def test_a_real_cnpj_with_letters_never_survives(prefix: str, before: str, after: str) -> None:
+    check = _cnpj_check_digits(prefix)
+    bare = f"{prefix}{check}"
+    assume(not prefix.isdigit())
+    written = f"{prefix[:2]}.{prefix[2:5]}.{prefix[5:8]}/{prefix[8:]}-{check}"
+    for cnpj in (bare, written):
+        assert cnpj not in REDACTOR.redact(f"{before} {cnpj} {after}").text
 
 
 @given(text=ANY_TEXT)
@@ -160,6 +187,8 @@ def test_no_pattern_backtracks_catastrophically() -> None:
         "eyJ" + "a" * 3000,
         "-" * 4000,
         ("529.982.247-2" * 300),
+        ("12.ABC.345/01DE-3" * 240),
+        ("AB CDE FGH IJKL " * 250),
     ]
     started = time.monotonic()
     for text in hostile:

@@ -29,6 +29,9 @@ class UndoResult:
     operation_id: int
     reversed_: bool
     restored_to: Path | None = None
+    #: Where a file is still sitting because another program put it there
+    #: while the original was being restored.
+    left_at: Path | None = None
     refusal: str | None = None
 
 
@@ -84,7 +87,12 @@ def _undo_move(record: OperationRecord, *, journal: Journal) -> UndoResult:
         return UndoResult(record.id, reversed_=False, refusal=str(exc))
 
     journal.mark_undone(record.id)
-    return UndoResult(record.id, reversed_=True, restored_to=outcome.destination)
+    return UndoResult(
+        record.id,
+        reversed_=True,
+        restored_to=outcome.destination,
+        left_at=current if outcome.source_left else None,
+    )
 
 
 def _undo_deduplication(record: OperationRecord, *, journal: Journal) -> UndoResult:

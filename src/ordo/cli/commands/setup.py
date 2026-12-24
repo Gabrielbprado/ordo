@@ -645,6 +645,7 @@ def _check_journal(context: AppContext, config: Config) -> list[Check]:
     stuck = journal.pending()
     if stuck:
         report = reconcile(journal, duplicate_disposal=config.safety.duplicate_disposal)
+        left = [shorten(result.left_at) for result in report.completed if result.left_at]
         checks.append(
             Check(
                 "reconciliation",
@@ -654,6 +655,7 @@ def _check_journal(context: AppContext, config: Config) -> list[Check]:
                     f"{len(report.completed)} completed, "
                     f"{len(report.rolled_back)} rolled back, "
                     f"{len(report.unresolved)} unresolved"
+                    + (f". Changed since, so left alone: {', '.join(left)}" if left else "")
                 ),
             )
         )

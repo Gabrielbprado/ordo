@@ -278,6 +278,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A file that changes while it is being moved is kept.** ordo looks at the
+  original again right before removing it. If another program has changed or
+  replaced it in the meantime, what is there now stays there and the output
+  says so. The version that was moved is at the destination as usual. The same
+  goes for `ordo undo`, `ordo review` and `ordo doctor`.
+- **`ordo doctor` tells its own file from an identical one.** If a move is
+  interrupted and the same document is then saved under the destination's name
+  by you or another program, `ordo doctor` leaves both files where they are,
+  and undo does not touch the one ordo did not put there. Existing histories
+  are upgraded the next time ordo opens them.
 - **Undo after an interrupted run leaves your own files where they were.** The
   journal now records whether ordo placed a file or found an identical one
   already there, so a file that was in the destination before the run stays
@@ -300,6 +310,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FileSystemError` now, which is what `errors.py` named them for all along.
   A partial copy is removed on the way out, so a failed move leaves nothing
   behind but the untouched source.
+- **A CNPJ with letters is removed like any other.** The Receita Federal now
+  issues company registrations with letters in the first twelve positions.
+  Before text or a file name goes to a remote model, they become `[CNPJ]` too,
+  with or without the punctuation, after the same check digit test. Registrations
+  with digits only are recognised exactly as before.
 - **`ordo run` applies the same guards as `ordo scan`.** It checked only that
   the path was a file, so `ignore_globs` and `max_file_size_mb` were never
   consulted and a half-written `filme.mkv.part` was hashed and moved. This
@@ -315,6 +330,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without `--apply` sends people to run it, so arriving and finding nothing
   moved and nothing said was a dead end, and it is the first thing a new user
   does. It now names shadow as the reason and says where to change it.
+- **Your history is readable only by you.** ordo creates its state directory as
+  `0700` and its database files as `0600`, whatever the umask, and adjusts an
+  existing installation the next time it opens the history. A directory of your
+  own that you chose for `--state-dir` or `ORDO_STATE_DIR` keeps its permissions.
 - **Re-scanning a folder no longer records the same plan again.** Shadow mode
   exists to be run repeatedly, and each pass wrote a fresh row: four files
   scanned three times was twelve rows and four facts, which buried the history
