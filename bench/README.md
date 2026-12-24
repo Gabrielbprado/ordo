@@ -30,14 +30,18 @@ A **distractor** belongs in no category. It is counted apart, as a share of the
 distractors: filing one is an error, and leaving it in triage never adds to "correct".
 
 **Errors among all filed** puts both errors together: wrong documents plus filed
-distractors, over everything that was filed. It is the strictest of the figures, because
-sending more to triage does not dilute it.
+distractors, over everything that was filed. **It is the error rate to judge a classifier
+by:** sending more to triage does not dilute it, and it counts the distractors that
+"wrong" leaves out. Its value depends on how many distractors the corpus has, so quote
+"distractors filed" beside it.
 
 What keeps the figures honest:
 
 - **The figures to quote are the held-out ones.** Half the templates of every category
   live in modules named `held_out_*`. Do not read them, and do not choose a keyword or a
-  threshold by looking at their score. Tune on the others.
+  threshold by looking at their score. Tune on the others. The command scores them only
+  when asked, with `--held-out`: ask once the classifier is finished. A held-out template
+  that somebody read to fix an error moves to the tuning modules, and a new one replaces it.
 - **No classifier is scored on a template it learned from.** The held-out templates are
   scored by a classifier built from all the tuning ones; the tuning ones are scored in two
   halves, each by a classifier built from the other half.
@@ -45,10 +49,13 @@ What keeps the figures honest:
   file name and the media type. No label, no template id.
 - **Forty held-out templates are few.** 28 of them have a category, 14 per language, so
   one template that always goes to the wrong folder is 3.6% of the total. Raising
-  `--renders` repeats the same templates; it does not add evidence.
+  `--renders` repeats the same templates; it does not add evidence. So this benchmark can
+  show that a classifier is bad. It cannot show that one is wrong less than 2% of the time.
+- **Read each language, not only the total.** A classifier that files everything in one
+  language and almost nothing in the other still has a fair total.
 
-Where ordo starts from, without a language model (`python -m bench.score`, seed 0, five
-documents per template, held out):
+Where ordo starts from, without a language model (`python -m bench.score --held-out`, seed
+0, five documents per template, held-out templates only):
 
 | | documents | correct | wrong | triage | distractors | distractors filed |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -95,7 +102,8 @@ bench/
 From the repository root, with the project's virtualenv:
 
 ```sh
-python -m bench.score                              # score ordo as it is, with no language model
+python -m bench.score                              # score ordo as it is, on the tuning templates
+python -m bench.score --held-out                   # the figures to quote, for a finished classifier
 python -m bench.score --classifier my.module:build --seed 0 --renders 5   # score another
 python -m bench.corpus check                       # every template, every rule; exit 1 on any problem
 python -m bench.corpus check --only pt             # one module of bench/corpus/templates

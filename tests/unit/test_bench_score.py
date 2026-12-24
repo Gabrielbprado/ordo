@@ -220,11 +220,19 @@ class TestCommand:
     def test_the_default_is_ordo_today_and_says_the_documents_are_synthetic(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        assert main(["--renders", "1"]) == 0
+        assert main(["--renders", "1", "--held-out"]) == 0
         out = capsys.readouterr().out
         assert out.startswith("classifier bench.score:ordo_today, seed 0, 1 documents per")
         assert "HELD OUT: the figures to quote (40 templates)" in out
         assert "not real-world accuracy" in out
+
+    def test_the_held_out_templates_are_scored_only_when_asked(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert main(["--renders", "1"]) == 0
+        out = capsys.readouterr().out
+        assert "TUNING" in out
+        assert "HELD OUT" not in out
 
     @pytest.mark.parametrize(
         ("arguments", "complaint"),

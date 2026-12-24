@@ -215,13 +215,15 @@ def _row(name: str, results: Sequence[Result]) -> list[str]:
 
 
 def report(results: Sequence[Result]) -> str:
-    """The whole report: per language and in total, then per category, for each split."""
+    """The whole report: per language and in total, then per category, for each split it has."""
     blocks = []
     for held_out, title in (
         (True, "HELD OUT: the figures to quote"),
         (False, "TUNING: optimistic, because keywords may be chosen by reading these"),
     ):
         part = [one for one in results if one.template.held_out == held_out]
+        if not part:
+            continue
         rows = [["", *_OUTCOMES, *_ERRORS]]
         for lang in ("pt", "en"):
             rows.append(_row(lang, [one for one in part if one.template.lang == lang]))
@@ -267,6 +269,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--seed", type=int, default=0, help="the first seed (default 0)")
     parser.add_argument("--renders", type=int, default=5, help="documents per template (default 5)")
+    parser.add_argument(
+        "--held-out",
+        action="store_true",
+        help="also score the held-out templates: for a finished classifier, not while tuning it",
+    )
     args = parser.parse_args(argv)
     if args.renders < 1:
         parser.error("--renders must be at least 1")
@@ -275,7 +282,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as exc:
         parser.error(str(exc))
 
-    results = score(factory, load_templates(), seed=args.seed, renders=args.renders)
+    templates = [one for one in load_templates() if args.held_out or not one.held_out]
+    results = score(factory, templates, seed=args.seed, renders=args.renders)
     print(f"classifier {args.classifier}, seed {args.seed}, {args.renders} documents per template")
     print(f"\n{report(results)}\n")
     print("correct + wrong + triage = documents, and triage is neither correct nor wrong.")

@@ -58,6 +58,10 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/ordo"]
 
+# The benchmark is a tool for developing ordo, so neither published file carries it.
+[tool.hatch.build.targets.sdist]
+exclude = ["/bench", "/tests/unit/test_bench_*.py"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
