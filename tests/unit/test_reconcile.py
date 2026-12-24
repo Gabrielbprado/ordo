@@ -416,10 +416,8 @@ class TestTemporaryFileSweep:
 
         orphan = documents / ".ordo-tmp-deadbeef"
         orphan.write_text("copia parcial", encoding="utf-8")
-        old = time.time() - 7200
-        os.utime(orphan, (old, old))
 
-        report = reconcile(journal)
+        report = reconcile(journal, now=time.time() + 7200)
 
         assert not orphan.exists()
         assert report.removed_temp_files == [orphan]
@@ -436,10 +434,16 @@ class TestTemporaryFileSweep:
 
         fresh = documents / ".ordo-tmp-inflight"
         fresh.write_text("copia em andamento", encoding="utf-8")
+        # Once written, the copy takes the date of the original.
+        finished = documents / ".ordo-tmp-finished"
+        finished.write_text("copia pronta", encoding="utf-8")
+        old = time.time() - 7200
+        os.utime(finished, (old, old))
 
         report = reconcile(journal)
 
         assert fresh.exists()
+        assert finished.exists()
         assert report.removed_temp_files == []
 
 

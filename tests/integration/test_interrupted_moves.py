@@ -102,6 +102,7 @@ def killed_during(scene: Scene, should_die: Callable[[str, int, str], bool]) -> 
 
             plan, config = scene.plan(), scene.config()
             journal = Journal(scene.journal_path)
+            journal.hold(1)  # opens the lock file, which is not part of the move
             for name in CALLS:
                 setattr(os, name, wrap(name, getattr(os, name)))
             execute(plan, journal=journal, config=config)

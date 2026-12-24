@@ -125,12 +125,14 @@ def scan_command(
     *,
     apply: bool,
     limit: int | None = None,
-) -> None:
+) -> int:
     """Run the whole pipeline over a directory that already has files in it.
 
     Without `--apply` this is shadow regardless of the configured mode: the
     point of scanning a backlog is to see the entire plan before any of it
     happens.
+
+    A file that failed does not stop the others.  Returns how many did.
     """
     directory = directory.expanduser().resolve()
     if not directory.is_dir():
@@ -145,8 +147,7 @@ def scan_command(
     rows: list[tuple[str, str, Text, str]] = []
     skipped: dict[str, int] = {}
     left: list[Path] = []
-    applied = failures = 0
-    queued = declined = in_place = 0
+    applied = failures = queued = declined = in_place = 0
 
     for path in sorted(directory.iterdir()):
         skip = should_consider(path, folder)
@@ -212,6 +213,7 @@ def scan_command(
     )
     if rows:
         _print_next_step(context, config, directory, apply=apply, queued=queued, declined=declined)
+    return failures
 
 
 def _print_next_step(

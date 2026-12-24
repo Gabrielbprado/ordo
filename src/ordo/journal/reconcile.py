@@ -2,7 +2,8 @@
 
 A row left in `pending` means the process wrote its intent, and then stopped
 before recording the outcome.  The filesystem holds the answer, and this
-module reads it.
+module reads it.  A row whose process is still running is not left over, and is
+skipped.
 
 The invariant being restored is the one the whole design rests on: **the
 content exists in exactly one live place**.  Never zero (lost), never two
@@ -61,6 +62,9 @@ class ReconcileReport:
     completed: list[ReconcileResult] = field(default_factory=list)
     rolled_back: list[ReconcileResult] = field(default_factory=list)
     unresolved: list[ReconcileResult] = field(default_factory=list)
+    #: Not interrupted: another process is carrying these out, so nothing was
+    #: done about them and they are not part of `total`.
+    running: list[ReconcileResult] = field(default_factory=list)
     removed_temp_files: list[Path] = field(default_factory=list)
 
     @property
@@ -78,7 +82,7 @@ def reconcile(
     duplicate_disposal: str = "unlink",
     now: float | None = None,
 ) -> ReconcileReport:
-    """Resolve every `pending` operation against the filesystem.
+    """Resolve every interrupted operation against the filesystem.
 
     `duplicate_disposal` decides what happens to a source that survived a
     crash even though its content is already safe at the destination: unlink
@@ -88,9 +92,20 @@ def reconcile(
     report = ReconcileReport()
     directories: set[Path] = set()
 
-    for record in journal.pending():
-        directories.add(record.planned_path.parent)
-        _resolve_one(journal, record, report, duplicate_disposal=duplicate_disposal)
+    for listed in journal.pending():
+        if not journal.hold(listed.id):
+            report.running.append(
+                ReconcileResult(listed.id, "running", f"{listed.source_path} is being moved")
+            )
+            continue
+        try:
+            # It may have finished between being listed and being held.
+            record = journal.get(listed.id)
+            if record is not None and record.state == "pending":
+                directories.add(record.planned_path.parent)
+                _resolve_one(journal, record, report, duplicate_disposal=duplicate_disposal)
+        finally:
+            journal.release(listed.id)
 
     for directory in directories:
         report.removed_temp_files.extend(_sweep_temp_files(directory, now=now))
@@ -285,6 +300,8 @@ def _sweep_temp_files(directory: Path, *, now: float | None = None) -> list[Path
 
     A temporary file that is only seconds old may belong to a move happening
     right now in another process, so only clearly abandoned ones are removed.
+    Its age comes from `st_ctime`: a finished copy already has the date of the
+    original, which can be years ago.
     """
     if not directory.is_dir():
         return []
@@ -293,7 +310,7 @@ def _sweep_temp_files(directory: Path, *, now: float | None = None) -> list[Path
     removed: list[Path] = []
     for path in directory.glob(f"{_TEMP_PREFIX}*"):
         try:
-            if moment - path.stat().st_mtime < _TEMP_GRACE_SECONDS:
+            if moment - path.stat().st_ctime < _TEMP_GRACE_SECONDS:
                 continue
             path.unlink()
         except OSError:  # pragma: no cover — raced with another process

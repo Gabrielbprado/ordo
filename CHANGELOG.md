@@ -278,6 +278,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`ordo doctor` leaves a move that is still running alone.** With `ordo scan`
+  or `ordo review` working in another terminal, `ordo doctor` could take the
+  move in progress for one that had been interrupted, and stop it. The file
+  stayed where it was. Now `doctor` says that another ordo is at it and touches
+  nothing. That includes the temporary copy of a move to another disk, which
+  could be taken for an old leftover. A move whose process really ended is
+  still settled as before.
+  ([#30](https://github.com/Gabrielbprado/ordo/issues/30))
+- **`ordo scan --apply` exits with 1 when a file failed.** It used to exit with
+  0, so a script could not tell. The other files are still processed. A name
+  that is not valid UTF-8 counts as a failure too.
+  ([#30](https://github.com/Gabrielbprado/ordo/issues/30))
 - **A file name that is not valid UTF-8 no longer stops a scan.** Archives made
   on other systems can leave names like that behind. `ordo scan` now lists the
   file as an error, with the odd bytes written as `\xe9`, leaves it where it is
