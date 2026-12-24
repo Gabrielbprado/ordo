@@ -278,6 +278,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A file name that is not valid UTF-8 no longer stops a scan.** Archives made
+  on other systems can leave names like that behind. `ordo scan` now lists the
+  file as an error, with the odd bytes written as `\xe9`, leaves it where it is
+  and carries on with the rest. `ordo run` says the same instead of ending in a
+  traceback, and `ordo extract` can read the file. Rename it to have it
+  organized. ([#9](https://github.com/Gabrielbprado/ordo/issues/9))
 - **Several ordo processes can start at once on a new journal, or right after an
   upgrade.** Some of them used to stop with `database is locked`, `table
   operations already exists` or `duplicate column name`. A journal that really

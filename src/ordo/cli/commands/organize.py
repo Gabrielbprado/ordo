@@ -14,6 +14,7 @@ from ordo.cli.render import (
     console,
     decision_panel,
     error,
+    printable,
     shorten,
     state_style,
     warn,
@@ -168,7 +169,7 @@ def scan_command(
             continue
         except (OrdoError, OSError) as exc:
             failures += 1
-            rows.append((path.name, "—", Text("error", style="red"), str(exc)))
+            rows.append((printable(path.name), "—", Text("error", style="red"), str(exc)))
             continue
 
         result = execute(operation, journal=context.journal, config=config)
