@@ -154,14 +154,15 @@ def _report_classifier_availability() -> None:
     """Say plainly whether a local model is available, without installing anything."""
     if shutil.which("ollama"):
         console.print(
-            "[green]✓[/green] Ollama found — content classification will run locally, "
-            "with nothing leaving this machine."
+            "[green]✓[/green] Ollama found — content classification is off by default; "
+            "set [bold]enabled = true[/bold] under [bold]\\[classify][/bold] to run a "
+            "local model with nothing leaving this machine."
         )
     else:
         console.print(
             "[yellow]•[/yellow] Ollama not found. The deterministic rules already work, "
             "and anything they cannot place goes to triage. Install Ollama and set "
-            "[bold]enabled = true[/bold] under [bold][classify][/bold] to have a local "
+            "[bold]enabled = true[/bold] under [bold]\\[classify][/bold] to have a local "
             "model read those files instead."
         )
 

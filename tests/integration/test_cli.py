@@ -98,6 +98,22 @@ class TestInit:
         assert (home / "Documentos" / "_triagem").is_dir()
         assert not (home / "Documents").exists()
 
+    def test_reports_classifier_availability_with_and_without_ollama(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("ordo.cli.commands.setup.shutil.which", lambda _name: None)
+        without_ollama = invoke("init", "--yes")
+        assert "[classify]" in without_ollama
+        assert "enabled = true" in without_ollama
+
+        monkeypatch.setattr(
+            "ordo.cli.commands.setup.shutil.which", lambda _name: "/usr/bin/ollama"
+        )
+        with_ollama = invoke("init", "--yes", "--force")
+        assert "[classify]" in with_ollama
+        assert "enabled = true" in with_ollama
+        assert "off" in with_ollama.lower()
+
 
 class TestDoctor:
     def test_reports_a_healthy_setup(self, home: Path) -> None:
