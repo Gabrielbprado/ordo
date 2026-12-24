@@ -28,6 +28,7 @@ from typing import Literal, Self
 
 from ordo.errors import JournalError
 from ordo.journal.schema import MIGRATIONS, SCHEMA_VERSION
+from ordo.state import prepare_database, prepare_state_dir
 
 __all__ = [
     "TERMINAL_STATES",
@@ -162,7 +163,8 @@ class Journal:
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        path.parent.mkdir(parents=True, exist_ok=True)
+        prepare_state_dir(path.parent)
+        prepare_database(path)
         try:
             self._connection = sqlite3.connect(
                 path,

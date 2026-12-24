@@ -108,6 +108,11 @@ existe log em lugar nenhum do ordo**: nenhum arquivo de log, nenhum syslog,
 nenhuma telemetria. Nada é enviado para nós, porque não existe um "nós" para
 onde enviar.
 
+Só o seu usuário consegue ler: o diretório é `0700`, e o banco e os dois arquivos
+que o SQLite mantém ao lado dele são `0600`, seja qual for a sua umask. Se você
+apontar o ordo para um diretório que já existe, as permissões dele são escolha
+sua e o ordo não mexe nelas; os arquivos são `0600` ali também.
+
 **`operations`** — uma linha por decisão, e a fonte da verdade do `ordo undo`.
 
 | Dados pessoais que guarda | |

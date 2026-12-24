@@ -330,6 +330,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without `--apply` sends people to run it, so arriving and finding nothing
   moved and nothing said was a dead end, and it is the first thing a new user
   does. It now names shadow as the reason and says where to change it.
+- **Your history is readable only by you.** ordo creates its state directory as
+  `0700` and its database files as `0600`, whatever the umask, and adjusts an
+  existing installation the next time it opens the history. A directory of your
+  own that you chose for `--state-dir` or `ORDO_STATE_DIR` keeps its permissions.
 - **Re-scanning a folder no longer records the same plan again.** Shadow mode
   exists to be run repeatedly, and each pass wrote a fresh row: four files
   scanned three times was twelve rows and four facts, which buried the history
