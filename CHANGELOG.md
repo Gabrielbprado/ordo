@@ -310,6 +310,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FileSystemError` now, which is what `errors.py` named them for all along.
   A partial copy is removed on the way out, so a failed move leaves nothing
   behind but the untouched source.
+- **A CNPJ with letters is removed like any other.** The Receita Federal now
+  issues company registrations with letters in the first twelve positions.
+  Before text or a file name goes to a remote model, they become `[CNPJ]` too,
+  with or without the punctuation, after the same check digit test. Registrations
+  with digits only are recognised exactly as before.
 - **`ordo run` applies the same guards as `ordo scan`.** It checked only that
   the path was a file, so `ignore_globs` and `max_file_size_mb` were never
   consulted and a half-written `filme.mkv.part` was hashed and moved. This

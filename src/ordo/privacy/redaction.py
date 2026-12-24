@@ -45,6 +45,7 @@ from dataclasses import dataclass, field
 from typing import Literal, get_args
 
 from ordo.privacy.validators import (
+    digits_of,
     is_assigned_ddd,
     is_valid_cnpj,
     is_valid_cpf,
@@ -142,6 +143,10 @@ class Detector:
     window of text immediately before the span.  A detector with neither is
     claiming its shape is sufficient on its own, which only e-mail and the
     prefixed secret formats get to claim.
+
+    A pattern may put the span in a group inside a lookahead.  Its proposals
+    can then overlap, so a run of words that merely has the right shape cannot
+    use up the first characters of the identifier that follows it.
     """
 
     name: str
@@ -184,10 +189,30 @@ def _cnpj_pattern() -> re.Pattern[str]:
     return re.compile(rf"(?<!\d)\d{{2}}{_SEP}\d{{3}}{_SEP}\d{{3}}{_SEP}\d{{4}}{_SEP}\d{{2}}(?!\d)")
 
 
-# The two verifiers that are not simply a validator live here, above the
+def _lettered_cnpj_pattern(
+    character: str, *, dot: str, slash: str, dash: str, after: str
+) -> re.Pattern[str]:
+    """A CNPJ that may hold letters, drawn from the class `character`.
+
+    A letter or digit right before it means the run is part of a longer code,
+    except for the label itself, which some PDFs glue to the number.
+    """
+    return re.compile(
+        r"(?:(?<![A-Za-z0-9])|(?<=[Cc][Nn][Pp][Jj]))"
+        rf"(?=({character}{{2}}{dot}{character}{{3}}{dot}{character}{{3}}"
+        rf"{slash}{character}{{4}}{dash}[0-9]{{2}}){after})"
+    )
+
+
+# The verifiers that are not simply a validator live here, above the
 # table rather than below it with the other private helpers: the table
 # names them at import time.  Wrapping them in lambdas to keep the usual
 # ordering would be arranging the code to hide a dependency it has.
+def _is_lettered_cnpj(matched: str) -> bool:
+    """A CNPJ with at least one letter.  All digits is the `cnpj` detector's."""
+    return digits_of(matched) is None and is_valid_cnpj(matched)
+
+
 def _is_brazilian_phone(matched: str) -> bool:
     """Ten or eleven national digits, behind an area code that exists."""
     digits = re.sub(r"\D", "", matched).removeprefix("55")
@@ -225,6 +250,35 @@ DEFAULT_DETECTORS: tuple[Detector, ...] = (
         kind="CNPJ",
         pattern=_cnpj_pattern(),
         verify=is_valid_cnpj,
+    ),
+    # Three ways to write a CNPJ with letters.  About one code in a hundred has
+    # check digits that agree by chance, which is cheap for codes of this exact
+    # length and not for prose: "de uma vez para 10" has the shape as well.  So
+    # loose spacing counts only in capitals, the way the number is issued.
+    Detector(
+        name="cnpj-letters-punctuated",
+        kind="CNPJ",
+        # A file name cannot hold the slash, so another mark may stand there.
+        pattern=_lettered_cnpj_pattern(
+            "[A-Za-z0-9]", dot=r"\.", slash=r"[/.\-]", dash="-", after=r"(?!\d)"
+        ),
+        verify=_is_lettered_cnpj,
+    ),
+    Detector(
+        name="cnpj-letters-bare",
+        kind="CNPJ",
+        pattern=_lettered_cnpj_pattern(
+            "[A-Za-z0-9]", dot="", slash="", dash="", after=r"(?![A-Za-z0-9])"
+        ),
+        verify=_is_lettered_cnpj,
+    ),
+    Detector(
+        name="cnpj-letters-spaced",
+        kind="CNPJ",
+        pattern=_lettered_cnpj_pattern(
+            "[A-Z0-9]", dot=_SEP, slash=_SEP, dash=_SEP, after=r"(?![A-Za-z0-9])"
+        ),
+        verify=_is_lettered_cnpj,
     ),
     Detector(
         name="card",
@@ -376,12 +430,13 @@ def find_spans(text: str, detectors: Iterable[Detector] = DEFAULT_DETECTORS) -> 
     found: list[Span] = []
     for detector in detectors:
         for match in detector.pattern.finditer(text):
-            matched = match.group()
+            whole = match.lastindex or 0
+            matched = match.group(whole)
             if detector.verify is not None and not detector.verify(matched):
                 continue
             if detector.anchor is not None and not _anchored(text, match.start(), detector.anchor):
                 continue
-            found.append(Span(start=match.start(), end=match.end(), kind=detector.kind))
+            found.append(Span(*match.span(whole), kind=detector.kind))
     return tuple(found)
 
 

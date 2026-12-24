@@ -70,7 +70,7 @@ trecho, no nome do arquivo e nos metadados.
 | Placeholder | O que era | Como é reconhecido |
 |---|---|---|
 | `[CPF]` | CPF | Dois dígitos verificadores mod 11 |
-| `[CNPJ]` | CNPJ | Dois dígitos verificadores mod 11 |
+| `[CNPJ]` | CNPJ, só com números ou com letras | Dois dígitos verificadores mod 11 |
 | `[CARD]` | Cartão de pagamento | Luhn |
 | `[IBAN]` | Conta bancária | Mod 97, ISO 13616 |
 | `[PHONE]` | Telefone brasileiro | DDD que existe, 10 ou 11 dígitos |

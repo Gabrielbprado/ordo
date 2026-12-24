@@ -58,11 +58,20 @@ _SEPARATORS = frozenset({".", "-", "/", " ", "\u00a0"})
 _CPF_LENGTH = 11
 _CNPJ_LENGTH = 14
 
+#: What a CNPJ is written with.  Since July 2026 the first twelve positions may
+#: hold letters; the two check digits are always digits.  Lower case is
+#: accepted because people type it, and is read as the capital it stands for.
+_CNPJ_CHARACTERS = frozenset("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+
 #: CNPJ weights run 2..9 twice from the right, which is conventionally written
 #: left to right as these two rows.  The second is the first shifted by one,
 #: because the second check digit is computed over the number plus the first.
 _CNPJ_WEIGHTS_FIRST = (5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2)
 _CNPJ_WEIGHTS_SECOND = (6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2)
+
+#: Every character counts as its ASCII code minus this, which leaves a digit
+#: worth itself and makes `A` 17.
+_CNPJ_VALUE_OFFSET = 48
 
 _IBAN_MIN_LENGTH = 15
 _IBAN_MAX_LENGTH = 34
@@ -127,12 +136,20 @@ def is_valid_cpf(candidate: str) -> bool:
 
 
 def is_valid_cnpj(candidate: str) -> bool:
-    """Whether `candidate` is a CNPJ, by its two mod-11 check digits."""
-    digits = digits_of(candidate)
-    if digits is None or len(digits) != _CNPJ_LENGTH or _is_repdigit(digits):
+    """Whether `candidate` is a CNPJ, by its two mod-11 check digits.
+
+    Covers both the all-digit form and the one with letters.  They share one
+    rule, published by the Receita Federal (question 14, with the worked
+    example `12.ABC.345/01DE-35`):
+    https://www.gov.br/receitafederal/pt-br/centrais-de-conteudo/publicacoes/perguntas-e-respostas/cnpj/cnpj-alfanumerico.pdf
+    """
+    kept = "".join(character for character in candidate if character not in _SEPARATORS)
+    if len(kept) != _CNPJ_LENGTH or not _CNPJ_CHARACTERS.issuperset(kept):
+        return False
+    if digits_of(kept[12:]) is None or _is_repdigit(kept):
         return False
 
-    numbers = [int(digit) for digit in digits]
+    numbers = [ord(character) - _CNPJ_VALUE_OFFSET for character in kept.upper()]
     first = _weighted_mod11(numbers[:12], _CNPJ_WEIGHTS_FIRST)
     second = _weighted_mod11(numbers[:13], _CNPJ_WEIGHTS_SECOND)
     return numbers[12] == first and numbers[13] == second

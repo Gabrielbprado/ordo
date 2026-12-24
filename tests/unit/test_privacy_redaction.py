@@ -23,6 +23,8 @@ from ordo.privacy.redaction import (
 #: Valid, and the canonical test values used across the suite.
 CPF = "529.982.247-25"
 CNPJ = "11.222.333/0001-81"
+#: The example the Receita Federal publishes for the form with letters.
+CNPJ_WITH_LETTERS = "12.ABC.345/01DE-35"
 CARD = "4111 1111 1111 1111"
 IBAN = "GB82 WEST 1234 5698 7654 32"
 
@@ -45,6 +47,7 @@ class TestWhatIsRemoved:
         [
             (f"CPF {CPF}", "CPF"),
             (f"CNPJ {CNPJ}", "CNPJ"),
+            (f"CNPJ {CNPJ_WITH_LETTERS}", "CNPJ"),
             (f"Cartão {CARD}", "CARD"),
             (f"Conta {IBAN}", "IBAN"),
             ("Contato ana.paula@example.com.br", "EMAIL"),
@@ -86,6 +89,34 @@ class TestWhatIsRemoved:
     def test_a_non_breaking_space_does_not_smuggle_a_cpf_through(self, redactor: Redactor) -> None:
         assert redactor.redact("CPF 529\u00a0982\u00a0247\u00a025").text == "CPF [CPF]"
 
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("Emitente 12.ABC.345/01DE-35, Curitiba", "Emitente [CNPJ], Curitiba"),
+            ("Emitente 12ABC34501DE35, Curitiba", "Emitente [CNPJ], Curitiba"),
+            ("Emitente 12 ABC 345 01DE 35", "Emitente [CNPJ]"),
+            ("Emitente 12\u00a0ABC\u00a0345\u00a001DE\u00a035", "Emitente [CNPJ]"),
+            ("Emitente 12ABC345/01DE-35", "Emitente [CNPJ]"),
+            ("Emitente 12.abc.345/01de-35", "Emitente [CNPJ]"),
+            ("Emitente 12abc34501de35", "Emitente [CNPJ]"),
+            ("CNPJ12.ABC.345/01DE-35Razão", "CNPJ[CNPJ]Razão"),
+            ("nota_12ABC34501DE35_v2.pdf", "nota_[CNPJ]_v2.pdf"),
+            ("12.abc.345-01de-35.pdf", "[CNPJ].pdf"),
+            ("12.ABC.345/01DE-35;12.ABC.345/01DE-35", "[CNPJ];[CNPJ]"),
+        ],
+    )
+    def test_a_cnpj_with_letters_goes_however_it_is_written(
+        self, redactor: Redactor, text: str, expected: str
+    ) -> None:
+        assert redactor.redact(text).text == expected
+
+    def test_words_of_the_same_shape_do_not_hide_the_cnpj_after_them(
+        self, redactor: Redactor
+    ) -> None:
+        """`NO DIA SEM NOTA 12` has the shape too, and takes the first digits."""
+        result = redactor.redact("NO DIA SEM NOTA 12 ABC 345 01DE 35")
+        assert result.text == "NO DIA SEM NOTA [CNPJ]"
+
 
 class TestWhatSurvives:
     """The false positives.  Each of these destroys meaning if redacted."""
@@ -116,6 +147,42 @@ class TestWhatSurvives:
     ) -> None:
         """It satisfies mod 11, so only the blacklist keeps it out."""
         assert redactor.redact("CPF 111.111.111-11").text == "CPF 111.111.111-11"
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "FECHAMENTO2024",
+            "fechamento2024",
+            "relatorio-2024",
+            "20241225T10300",
+            "NFE20240000123",
+            "PEDIDO00012345",
+            "SN4C2E0A17B930",
+            "a3f9c27be10d42",
+            "7891000ABCDE12",
+            "BR2024SP001199",
+            "12.ABC.345/01DE-36",
+            "12.ABC.345/01DE-3X",
+            "X12ABC34501DE35",
+            "12ABC34501DE350",
+            "12ABC34501DE35X",
+            "AS QUE NEM VALE 20",
+            "to add FOO25Q128",
+            "redshift-2012-12",
+        ],
+    )
+    def test_an_ordinary_code_is_not_a_cnpj_with_letters(
+        self, redactor: Redactor, code: str
+    ) -> None:
+        """Product, serial and order codes, dates, and words of that length."""
+        assert redactor.redact(f"ref {code} fim").text == f"ref {code} fim"
+
+    def test_few_serial_numbers_pass_as_a_cnpj_with_letters(self, redactor: Redactor) -> None:
+        """Two check digits let about one in a hundred through, and no more."""
+        middles = (index * 2654435761 % 16**10 for index in range(5000))
+        serials = [f"SN{middle:010X}{index % 100:02d}" for index, middle in enumerate(middles)]
+        taken = sum("[CNPJ]" in redactor.redact(serial).text for serial in serials)
+        assert 0 < taken < 100
 
     def test_prose_is_untouched(self, redactor: Redactor) -> None:
         text = "Contrato de prestação de serviços, assinado em três vias."

@@ -70,7 +70,7 @@ excerpt, in the filename and in the metadata.
 | Placeholder | What it was | How it is recognised |
 |---|---|---|
 | `[CPF]` | Brazilian taxpayer number | Two mod-11 check digits |
-| `[CNPJ]` | Company registration | Two mod-11 check digits |
+| `[CNPJ]` | Company registration, all digits or with letters | Two mod-11 check digits |
 | `[CARD]` | Payment card | Luhn |
 | `[IBAN]` | Bank account | Mod 97, ISO 13616 |
 | `[PHONE]` | Brazilian phone | Area code that exists, 10 or 11 digits |
