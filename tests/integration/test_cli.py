@@ -448,6 +448,73 @@ class TestFileAlreadyAtItsDestination:
         assert not filed.exists()
 
 
+class TestScanPlanOutcomes:
+    """The plan shows what `--apply` would actually do (#12)."""
+
+    def keep_original_names(self, home: Path) -> None:
+        config = home / ".config" / "ordo" / "config.toml"
+        text = config.read_text(encoding="utf-8")
+        assert "rename = true" in text
+        config.write_text(text.replace("rename = true", "rename = false"), encoding="utf-8")
+
+    def test_plan_suffixes_a_destination_that_already_exists(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        self.keep_original_names(home)
+        (home / "Downloads" / "foto.png").write_text("nova", encoding="utf-8")
+        (home / "Imagens" / "foto.png").write_text("antiga", encoding="utf-8")
+
+        output = invoke("scan", str(home / "Downloads"))
+
+        assert "foto-2.png" in output
+        assert "collision" in output
+        assert (home / "Downloads" / "foto.png").exists()
+
+    def test_plan_marks_identical_content_as_duplicate(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        self.keep_original_names(home)
+        (home / "Downloads" / "foto.png").write_text("igual", encoding="utf-8")
+        (home / "Imagens" / "foto.png").write_text("igual", encoding="utf-8")
+
+        output = invoke("scan", str(home / "Downloads"))
+
+        assert "duplicate" in output
+        assert "foto-2.png" not in output
+
+    def test_plan_marks_a_file_already_at_its_destination_in_place(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        self.keep_original_names(home)
+        filed = home / "Imagens" / "foto.png"
+        filed.write_text("imagem", encoding="utf-8")
+
+        output = invoke("scan", str(filed.parent))
+
+        assert "in_place" in output
+        assert "1 already in place" in output
+        assert filed.exists()
+
+    def test_plan_accounts_for_earlier_rows_in_the_same_scan(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        config = home / ".config" / "ordo" / "config.toml"
+        text = config.read_text(encoding="utf-8")
+        text = text.replace("rename = true", "rename = false")
+        text = text.replace(
+            'template = "{date}__{category}__{slug}{ext}"', 'template = "foto{ext}"'
+        )
+        config.write_text(text, encoding="utf-8")
+        (home / "Downloads" / "a.png").write_text("primeira", encoding="utf-8")
+        (home / "Downloads" / "b.png").write_text("segunda", encoding="utf-8")
+
+        output = invoke("scan", str(home / "Downloads"))
+
+        assert "foto.png" in output
+        assert "foto-2.png" in output
+        assert "collision" in output
+
+
 class TestHistoryExplainUndo:
     def test_history_is_empty_before_anything_happens(self, home: Path) -> None:
         initialized(home)

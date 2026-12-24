@@ -42,6 +42,8 @@ console = Console()
 _STATE_STYLES = {
     "applied": "green",
     "planned": "cyan",
+    "collision": "yellow",
+    "duplicate": "dim",
     "awaiting_approval": "yellow",
     "pending": "yellow",
     "failed": "red",
