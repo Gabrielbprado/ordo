@@ -65,6 +65,7 @@ CHILD = textwrap.dedent("""
             destination=claim.destination,
             deduplicated=claim.deduplicated,
             trash_path=claim.trash_path,
+            placed_inode=claim.placed_inode,
         )
 
     if crash_at == "after_pending":
@@ -73,8 +74,13 @@ CHILD = textwrap.dedent("""
     if crash_at == "after_copy":
         # The state a cross-device move is in between copying and removing
         # the source: the content exists twice.
-        journal.mark_claimed(record.id, destination=destination, deduplicated=False)
         shutil.copy2(source, destination)
+        journal.mark_claimed(
+            record.id,
+            destination=destination,
+            deduplicated=False,
+            placed_inode=destination.stat().st_ino,
+        )
         die()
 
     if crash_at == "after_partial_copy":

@@ -467,18 +467,28 @@ class TestMovesInFlight:
         destination = tmp_path / "Documentos" / "nota-2.pdf"
 
         journal.mark_claimed(
-            record.id, destination=destination, deduplicated=True, trash_path=tmp_path / "lixo"
+            record.id,
+            destination=destination,
+            deduplicated=True,
+            trash_path=tmp_path / "lixo",
+            # The largest there is, and more than SQLite's own integers hold.
+            placed_inode=2**64 - 1,
         )
 
         (noted,) = journal.pending()
         assert noted.applied_path == destination
         assert noted.deduplicated
         assert noted.trash_path == tmp_path / "lixo"
+        assert noted.placed_inode == 2**64 - 1
 
     def test_a_failed_move_keeps_none_of_it(self, journal: Journal, tmp_path: Path) -> None:
         record = journal.record(planned(tmp_path), state="pending")
         journal.mark_claimed(
-            record.id, destination=tmp_path / "x", deduplicated=True, trash_path=tmp_path / "y"
+            record.id,
+            destination=tmp_path / "x",
+            deduplicated=True,
+            trash_path=tmp_path / "y",
+            placed_inode=7,
         )
 
         journal.mark_failed(record.id, "disk full")
@@ -486,6 +496,7 @@ class TestMovesInFlight:
         stored = journal.get(record.id)
         assert stored is not None
         assert (stored.applied_path, stored.deduplicated, stored.trash_path) == (None, False, None)
+        assert stored.placed_inode is None
 
     def test_a_settled_operation_takes_no_more_notes(
         self, journal: Journal, tmp_path: Path

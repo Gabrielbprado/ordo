@@ -178,18 +178,35 @@ def _placed_copy(record: OperationRecord) -> tuple[Path, os.stat_result] | None:
     Only the journal can say.  `safe_move` announces a name before taking it,
     so a row that names none is one where nothing was placed, or one written by
     a version that did not record it.
+
+    Holding the right content is not enough, because somebody else may have
+    saved the same document under that name since.  It has to be the very file
+    that was announced.  A row that does not say which one that was, or a
+    filesystem that renumbers its files, proves nothing, and what is there is
+    then left alone, unless it is still one and the same file as the source.
     """
     if record.applied_path is None or record.deduplicated:
         return None
     found = _holds_content(record, record.applied_path)
-    return None if found is None else (record.applied_path, found)
+    if found is None:
+        return None
+    if found.st_ino != record.placed_inode and not _is_same_file(record.source_path, found):
+        return None
+    return record.applied_path, found
+
+
+def _is_same_file(path: Path, other: os.stat_result) -> bool:
+    try:
+        return os.path.samestat(path.lstat(), other)
+    except OSError:
+        return False
 
 
 def _original_copy(record: OperationRecord) -> Path | None:
     """A destination holding the content that ordo cannot claim to have placed."""
     if record.applied_path is not None:
         trashed = record.trash_path is not None and _holds_content(record, record.trash_path)
-        if record.deduplicated and (trashed or _holds_content(record, record.applied_path)):
+        if _holds_content(record, record.applied_path) or (record.deduplicated and trashed):
             return record.applied_path
         return None
 
@@ -228,8 +245,7 @@ def _is_only_name(source: Path, placed: os.stat_result) -> bool:
     paths, but as two hard links.  With a single link the paths are two routes
     to the same entry, so there is no leftover to clean up.
     """
-    info = source.lstat()
-    return info.st_nlink == 1 and os.path.samestat(info, placed)
+    return placed.st_nlink == 1 and _is_same_file(source, placed)
 
 
 def _dispose_leftover_source(

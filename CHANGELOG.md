@@ -283,6 +283,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replaced it in the meantime, what is there now stays there and the output
   says so. The version that was moved is at the destination as usual. The same
   goes for `ordo undo`, `ordo review` and `ordo doctor`.
+- **`ordo doctor` tells its own file from an identical one.** If a move is
+  interrupted and the same document is then saved under the destination's name
+  by you or another program, `ordo doctor` leaves both files where they are,
+  and undo does not touch the one ordo did not put there. Existing histories
+  are upgraded the next time ordo opens them.
 - **Undo after an interrupted run leaves your own files where they were.** The
   journal now records whether ordo placed a file or found an identical one
   already there, so a file that was in the destination before the run stays

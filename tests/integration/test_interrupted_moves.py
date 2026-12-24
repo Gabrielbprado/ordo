@@ -13,7 +13,7 @@ import signal
 import sys
 import traceback
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -226,6 +226,38 @@ def test_a_move_ordo_made_can_still_be_undone(
 
         assert scene.source.read_bytes() == CONTENT, label
         assert contents(scene.documents) == existing, label
+
+
+@pytest.mark.parametrize("disposal", ["trash", "unlink"])
+@pytest.mark.parametrize("saved_by", ["somebody else", "another move"])
+def test_an_identical_file_saved_after_the_interruption_stays(
+    tmp_path: Path, downloads_root: Path, disposal: Disposal, saved_by: str
+) -> None:
+    checked = 0
+    for label, scene in every_interruption(tmp_path, downloads_root, disposal, existing={}):
+        if scene.existing.exists():
+            continue  # the move had already got that far
+        checked += 1
+        with Journal(scene.journal_path) as journal:
+            if saved_by == "somebody else":
+                scene.existing.write_bytes(CONTENT)
+            else:
+                second = replace(scene, source=scene.source.with_name("second.pdf"))
+                second.source.write_bytes(CONTENT)
+                assert execute(second.plan(), journal=journal, config=second.config()).moved
+
+            interrupted = journal.pending()
+            reconcile(journal, duplicate_disposal=disposal)
+            assert scene.source.read_bytes() == CONTENT, f"{label}: the source is gone"
+            assert contents(scene.documents) == {"nota.pdf": CONTENT}, label
+
+            for row in interrupted:
+                record = journal.get(row.id)
+                assert record is not None
+                undo_operation(record, journal=journal)
+            assert scene.source.read_bytes() == CONTENT, f"{label}: after undo"
+            assert contents(scene.documents) == {"nota.pdf": CONTENT}, f"{label}: after undo"
+    assert checked > 3
 
 
 @pytest.mark.parametrize("disposal", ["trash", "unlink"])

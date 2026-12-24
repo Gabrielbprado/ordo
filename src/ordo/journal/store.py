@@ -113,6 +113,7 @@ class OperationRecord:
     deduplicated: bool
     cross_filesystem: bool
     trash_path: Path | None
+    placed_inode: int | None
     error: str | None
     created_at: str
     applied_at: str | None
@@ -147,6 +148,7 @@ def _to_record(row: sqlite3.Row) -> OperationRecord:
         deduplicated=bool(row["deduplicated"]),
         cross_filesystem=bool(row["cross_filesystem"]),
         trash_path=Path(row["trash_path"]) if row["trash_path"] else None,
+        placed_inode=int(row["placed_inode"]) if row["placed_inode"] else None,
         error=row["error"],
         created_at=row["created_at"],
         applied_at=row["applied_at"],
@@ -396,12 +398,13 @@ class Journal:
         destination: Path,
         deduplicated: bool,
         trash_path: Path | None = None,
+        placed_inode: int | None = None,
     ) -> None:
         """Note, just before it happens, what a move in flight is about to do.
 
         The row stays `pending`.  If the process stops here, this is how
         `reconcile` knows whether the file at `destination` is one ordo placed
-        or one that was already there.
+        or one that belongs to somebody else.
 
         Refuses a row that is no longer `pending`: something else settled it,
         and the move has to stop before it touches anything.
@@ -410,13 +413,15 @@ class Journal:
             cursor.execute(
                 """
                 UPDATE operations
-                   SET applied_path = ?, deduplicated = ?, trash_path = ?
+                   SET applied_path = ?, deduplicated = ?, trash_path = ?,
+                       placed_inode = ?
                  WHERE id = ? AND state = 'pending'
                 """,
                 (
                     str(destination),
                     int(deduplicated),
                     str(trash_path) if trash_path else None,
+                    None if placed_inode is None else str(placed_inode),
                     operation_id,
                 ),
             )
@@ -462,7 +467,7 @@ class Journal:
             """
             UPDATE operations
                SET state = 'failed', error = ?, applied_path = NULL,
-                   deduplicated = 0, trash_path = NULL
+                   deduplicated = 0, trash_path = NULL, placed_inode = NULL
              WHERE id = ?
             """,
             (error, operation_id),

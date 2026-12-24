@@ -387,7 +387,12 @@ def test_finishing_an_interrupted_move_leaves_a_source_that_changes_meanwhile(
             ),
             state="pending",
         )
-        journal.mark_claimed(row.id, destination=destination, deduplicated=False)
+        journal.mark_claimed(
+            row.id,
+            destination=destination,
+            deduplicated=False,
+            placed_inode=destination.stat().st_ino,
+        )
         with monkeypatch.context() as patch:
             patch.setattr(os, "lseek", lseek)
             report = reconcile(journal, duplicate_disposal=disposal)

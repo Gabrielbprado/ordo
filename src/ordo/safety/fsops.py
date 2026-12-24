@@ -125,6 +125,9 @@ class MoveClaim:
     deduplicated: bool
     #: Where the source is about to be trashed to, if it is.
     trash_path: Path | None = None
+    #: The inode number of the file ordo is about to put, or has put, at
+    #: `destination`.  Someone else's file there will show another one.
+    placed_inode: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -551,16 +554,13 @@ def safe_move(
                     continue
 
                 final = destination.parent / candidate
-                claim = MoveClaim(final, deduplicated=False)
-                if on_claim is not None:
-                    on_claim(claim)
                 created = _place(
                     source_fd=source_fd,
                     candidate=candidate,
                     dir_fd=dir_fd,
                     same_device=same_device,
-                    mode=source_info.st_mode,
-                    mtime_ns=source_info.st_mtime_ns,
+                    source_info=source_info,
+                    announce=partial(_announce, on_claim, final),
                 )
                 if created is None:
                     continue  # lost the race for this name; try the next one
@@ -595,7 +595,7 @@ def safe_move(
                     trashed = _dispose(
                         source,
                         "unlink" if linked else cross_fs_source_disposal,
-                        claim,
+                        MoveClaim(final, deduplicated=False, placed_inode=placed.st_ino),
                         on_claim,
                         partial(
                             confirm_removable,
@@ -634,22 +634,34 @@ def safe_move(
         os.close(source_fd)
 
 
+def _announce(
+    on_claim: Callable[[MoveClaim], None] | None, final: Path, about_to_place: os.stat_result
+) -> None:
+    if on_claim is not None:
+        on_claim(MoveClaim(final, deduplicated=False, placed_inode=about_to_place.st_ino))
+
+
 def _place(
     *,
     source_fd: int,
     candidate: str,
     dir_fd: int,
     same_device: bool,
-    mode: int,
-    mtime_ns: int,
+    source_info: os.stat_result,
+    announce: Callable[[os.stat_result], None],
 ) -> os.stat_result | None:
     """Put the source's content at `dir_fd/candidate`, and return the file used.
 
     Returns `None` if the name was taken between the check and the attempt,
     which means the caller should try the next candidate.  Raises on anything
     else.
+
+    `announce` is told which file is about to get the name, right before it
+    does.  A copy is therefore finished first: until it exists there is nothing
+    to tell it apart by, and a crash meanwhile leaves the name untouched.
     """
     if same_device:
+        announce(source_info)
         try:
             _link_from_fd(source_fd, candidate, dir_fd)
         except FileExistsError:
@@ -663,7 +675,14 @@ def _place(
         else:
             return os.fstat(source_fd)
 
-    temp_name, copied = _copy_to_temp(source_fd, dir_fd, mode, mtime_ns)
+    temp_name, copied = _copy_to_temp(
+        source_fd, dir_fd, source_info.st_mode, source_info.st_mtime_ns
+    )
+    try:
+        announce(copied)
+    except BaseException:
+        _discard_entry(temp_name, dir_fd)
+        raise
     try:
         os.link(temp_name, candidate, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
     except FileExistsError:

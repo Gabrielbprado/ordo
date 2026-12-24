@@ -147,6 +147,7 @@ def apply_operation(
             destination=claim.destination,
             deduplicated=claim.deduplicated,
             trash_path=claim.trash_path,
+            placed_inode=claim.placed_inode,
         )
 
     try:
