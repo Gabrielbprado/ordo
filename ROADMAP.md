@@ -15,7 +15,7 @@ ordo installs from this repository, and the tests pass on Python 3.11 to 3.14.
 ## Now: sorts documents without an LLM
 
 A fresh install should file common PDFs by reading them, with no model download.
-Today it sorts images and installers, and most documents go to triage.
+Today it sorts images and installers, and sends every document to triage.
 
 - Measure first: a benchmark that scores any classifier
   ([#3](https://github.com/Gabrielbprado/ordo/issues/3))
