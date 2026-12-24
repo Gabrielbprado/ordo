@@ -29,6 +29,7 @@ runner = CliRunner()
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     # Wide, so `doctor` does not wrap a detail out of reach of an assertion.
     monkeypatch.setenv("COLUMNS", "400")
+    monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / "Downloads").mkdir()
     (tmp_path / "Documentos" / "_triagem").mkdir(parents=True)
     (tmp_path / "Documentos" / "nf").mkdir(parents=True)

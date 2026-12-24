@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import os
-import shutil
 from datetime import datetime
 from pathlib import Path
 
 import pytest
-from tests.conftest import TMPFS
 
 from ordo.errors import TrashError
 from ordo.safety.paths import numbered_variants, split_extension
@@ -186,15 +184,12 @@ class TestTrashRootSelection:
         self, data_home: Path, other_fs: Path
     ) -> None:
         # $topdir/.Trash/$uid, the shared trash an administrator sets up.
-        admin = TMPFS / ".Trash"
-        admin.mkdir(mode=0o1777, exist_ok=True)
+        admin = other_fs / ".Trash"
+        admin.mkdir()
         admin.chmod(0o1777)
-        try:
-            source = make_file(other_fs, "nota.pdf")
-            root = trash_root_for(source, data_home=data_home)
-            assert root == admin / str(os.getuid())
-        finally:
-            shutil.rmtree(admin, ignore_errors=True)
+        source = make_file(other_fs, "nota.pdf")
+        root = trash_root_for(source, data_home=data_home)
+        assert root == admin / str(os.getuid())
 
     def test_administrator_trash_without_the_sticky_bit_is_refused(
         self, data_home: Path, other_fs: Path
@@ -202,26 +197,20 @@ class TestTrashRootSelection:
         # Without the sticky bit another user could have planted it, and could
         # move or replace files other people trashed there.  The spec says to
         # ignore it; falling through to .Trash-$uid keeps the file safe.
-        admin = TMPFS / ".Trash"
-        admin.mkdir(mode=0o777, exist_ok=True)
+        admin = other_fs / ".Trash"
+        admin.mkdir()
         admin.chmod(0o777)
-        try:
-            source = make_file(other_fs, "nota.pdf")
-            root = trash_root_for(source, data_home=data_home)
-            assert root == TMPFS / f".Trash-{os.getuid()}"
-        finally:
-            shutil.rmtree(admin, ignore_errors=True)
+        source = make_file(other_fs, "nota.pdf")
+        root = trash_root_for(source, data_home=data_home)
+        assert root == other_fs / f".Trash-{os.getuid()}"
 
     def test_administrator_trash_that_is_a_symlink_is_refused(
         self, data_home: Path, other_fs: Path
     ) -> None:
-        admin = TMPFS / ".Trash"
+        admin = other_fs / ".Trash"
         admin.symlink_to(other_fs, target_is_directory=True)
-        try:
-            source = make_file(other_fs, "nota.pdf")
-            assert trash_root_for(source, data_home=data_home) == TMPFS / f".Trash-{os.getuid()}"
-        finally:
-            admin.unlink()
+        source = make_file(other_fs, "nota.pdf")
+        assert trash_root_for(source, data_home=data_home) == other_fs / f".Trash-{os.getuid()}"
 
     def test_cross_filesystem_trashing_records_a_relative_path(
         self, data_home: Path, other_fs: Path
