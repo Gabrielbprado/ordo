@@ -293,6 +293,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   replaced it in the meantime, what is there now stays there and the output
   says so. The version that was moved is at the destination as usual. The same
   goes for `ordo undo`, `ordo review` and `ordo doctor`.
+- **Undo says where a duplicate is when it cannot come back.** A duplicate that
+  went to the trash is put back only under a free name. If the name is in use,
+  the file there stays as it is and the output shows where in the trash the
+  duplicate still is.
 - **`ordo doctor` tells its own file from an identical one.** If a move is
   interrupted and the same document is then saved under the destination's name
   by you or another program, `ordo doctor` leaves both files where they are,
