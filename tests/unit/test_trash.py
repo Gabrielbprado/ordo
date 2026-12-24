@@ -271,20 +271,20 @@ class TestRestoreKeepsWhatIsThere:
 
         trashed = make_file(other_fs, "nota.pdf", "antigo")
         destination = downloads / "nota.pdf"
-        still = trash._is_still
-        saved: list[str] = []
+        real_open = os.open
 
-        def save_first(path: Path, expected: os.stat_result, *, unedited: bool) -> bool:
-            if not saved:
-                saved.append(save)
+        # Between the claim and the look that follows it.
+        def claim_then_save(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+            fd = real_open(path, flags, *args, **kwargs)
+            if path == destination and flags & os.O_EXCL:
                 if save == "over":
                     make_file(downloads, "nota.pdf.part", "novo").replace(destination)
                 else:
                     destination.write_text("novo", encoding="utf-8")
-            return still(path, expected, unedited=unedited)
+            return fd
 
         monkeypatch.setattr(os, "link", refuse)
-        monkeypatch.setattr(trash, "_is_still", save_first)
+        monkeypatch.setattr(os, "open", claim_then_save)
         with pytest.raises(TrashError, match="already there"):
             restore_from_trash(trashed, destination=destination)
 
