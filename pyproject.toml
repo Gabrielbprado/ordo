@@ -58,6 +58,10 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/ordo"]
 
+# The benchmark is a tool for developing ordo, so neither published file carries it.
+[tool.hatch.build.targets.sdist]
+exclude = ["/bench", "/tests/unit/test_bench_*.py"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
@@ -100,14 +104,30 @@ ignore = [
 # environment and its own session. S404/S603 have nothing left to warn about,
 # and PLW1509 is answered at length in the module docstring.
 "src/ordo/extract/sandbox.py" = ["S404", "S603", "PLW1509"]
+# The benchmark is seeded on purpose: `random.Random(seed)` is what makes a
+# corpus repeatable, and nothing drawn from it is a secret.
+"bench/**" = ["S311"]
+# A template is a document written as code, and is judged as a document.
+"bench/corpus/templates/**" = [
+    "E501",     # a line of a document is as long as the document made it
+    "RUF001",   # typographic quotes, dashes and "×" are content there, not typos
+    "PLR2004",  # `rng.random() < 0.3` is a probability; naming each one hides the page
+    "PLR0912",  # every optional section is a branch, and a real document has many
+    "PLR0915",  # a render function writes a whole page, top to bottom
+]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "parents"
 
+[tool.ruff.lint.isort]
+# bench/ sits at the repository root, outside `src`, so isort cannot tell on
+# its own that it is ours and would sort it among the third-party imports.
+known-first-party = ["bench"]
+
 [tool.mypy]
 python_version = "3.11"
 strict = true
-files = ["src", "tests"]
+files = ["src", "tests", "bench"]
 warn_unreachable = true
 enable_error_code = ["redundant-expr", "possibly-undefined", "truthy-bool"]
 
