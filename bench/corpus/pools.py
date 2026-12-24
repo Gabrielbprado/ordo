@@ -13,10 +13,11 @@ Three rules hold for everything here.
 * **Nothing correlates with a category.**  There is no "bank" or "invoice" in this file.
   A writer who needs `Banco Lumiar S.A.` composes it from `brand`, so that the same brand
   can also sell broadband in somebody else's template.
-* **Everything is invented.**  People and companies are made up, the US and UK telephone
-  numbers sit in the ranges those countries reserve for fiction, and a CPF or CNPJ is a
-  random number that happens to pass the checksum.  It has to pass: ordo decides what an
-  eleven-digit run is by arithmetic, so an invalid one would be a different document to it.
+* **Everything is invented, and no number can be somebody's.**  People and companies are
+  made up.  The US and UK telephone numbers sit in the ranges those countries reserve for
+  fiction, and the Brazilian ones in area codes that do not exist.  A CPF or CNPJ has the
+  right shape and a check digit that is always wrong: a random one that passed the checksum
+  would often be a real person's.
 
 Money is whole cents, as an `int`, everywhere.  A total is then the sum of its lines to the
 cent, which no amount of care buys with floats.
@@ -51,7 +52,9 @@ __all__ = [
     "digits",
     "filename",
     "linha_digitavel",
+    "maybe",
     "money",
+    "page",
     "person",
     "phone",
     "reference",
@@ -168,23 +171,22 @@ _BARE_COMPANY = 0.3
 
 # --- places -------------------------------------------------------------------------------
 
-#: `(city, state, first three digits of its CEP, area code)`.  Real places, so that the four
-#: agree with each other; the area codes are checked against ordo's own table in the tests.
+#: `(city, state, first three digits of its CEP)`.  Real places, so that the three agree.
 _BR_CITIES: Final = (
-    ("São Paulo", "SP", "010", 11), ("Campinas", "SP", "130", 19), ("Santos", "SP", "110", 13),
-    ("São José dos Campos", "SP", "122", 12), ("Ribeirão Preto", "SP", "140", 16),
-    ("Sorocaba", "SP", "180", 15), ("Rio de Janeiro", "RJ", "220", 21),
-    ("Niterói", "RJ", "240", 21), ("Belo Horizonte", "MG", "301", 31),
-    ("Uberlândia", "MG", "384", 34), ("Juiz de Fora", "MG", "360", 32),
-    ("Vitória", "ES", "290", 27), ("Curitiba", "PR", "800", 41), ("Londrina", "PR", "860", 43),
-    ("Maringá", "PR", "870", 44), ("Florianópolis", "SC", "880", 48),
-    ("Joinville", "SC", "892", 47), ("Porto Alegre", "RS", "900", 51),
-    ("Caxias do Sul", "RS", "950", 54), ("Salvador", "BA", "400", 71),
-    ("Recife", "PE", "500", 81), ("Fortaleza", "CE", "600", 85), ("Natal", "RN", "590", 84),
-    ("João Pessoa", "PB", "580", 83), ("Maceió", "AL", "570", 82), ("Aracaju", "SE", "490", 79),
-    ("Teresina", "PI", "640", 86), ("São Luís", "MA", "650", 98), ("Belém", "PA", "660", 91),
-    ("Manaus", "AM", "690", 92), ("Brasília", "DF", "700", 61), ("Goiânia", "GO", "740", 62),
-    ("Cuiabá", "MT", "780", 65), ("Campo Grande", "MS", "790", 67),
+    ("São Paulo", "SP", "010"), ("Campinas", "SP", "130"), ("Santos", "SP", "110"),
+    ("São José dos Campos", "SP", "122"), ("Ribeirão Preto", "SP", "140"),
+    ("Sorocaba", "SP", "180"), ("Rio de Janeiro", "RJ", "220"),
+    ("Niterói", "RJ", "240"), ("Belo Horizonte", "MG", "301"),
+    ("Uberlândia", "MG", "384"), ("Juiz de Fora", "MG", "360"),
+    ("Vitória", "ES", "290"), ("Curitiba", "PR", "800"), ("Londrina", "PR", "860"),
+    ("Maringá", "PR", "870"), ("Florianópolis", "SC", "880"),
+    ("Joinville", "SC", "892"), ("Porto Alegre", "RS", "900"),
+    ("Caxias do Sul", "RS", "950"), ("Salvador", "BA", "400"),
+    ("Recife", "PE", "500"), ("Fortaleza", "CE", "600"), ("Natal", "RN", "590"),
+    ("João Pessoa", "PB", "580"), ("Maceió", "AL", "570"), ("Aracaju", "SE", "490"),
+    ("Teresina", "PI", "640"), ("São Luís", "MA", "650"), ("Belém", "PA", "660"),
+    ("Manaus", "AM", "690"), ("Brasília", "DF", "700"), ("Goiânia", "GO", "740"),
+    ("Cuiabá", "MT", "780"), ("Campo Grande", "MS", "790"),
 )  # fmt: skip
 _BR_STREET_KINDS: Final = ("Rua", "Rua", "Rua", "Rua", "Avenida", "Av.", "Alameda", "Travessa")
 _BR_STREETS: Final = (
@@ -253,6 +255,9 @@ _UK_POSTCODE_LETTERS: Final = "ABDEFGHJLNPQRSTUWXYZ"
 
 #: How often an address names a unit inside the building, and a Brazilian number is a mobile.
 _HAS_UNIT = 0.3
+#: Two-digit area codes Brazil has never assigned, so that no number here can ring anybody.
+#: The tests check them against ordo's own table of the ones that exist.
+_BR_AREA_CODES: Final = (20, 23, 25, 26, 29, 30, 36, 39, 40, 50, 52, 56, 57, 58, 59, 60, 70, 72)
 _BR_MOBILE = 0.6
 
 # --- money and dates ----------------------------------------------------------------------
@@ -388,7 +393,7 @@ class Address:
 def address(rng: random.Random, region: Region) -> Address:
     """A street address whose city, state and postcode belong together."""
     if region == "br":
-        city, state, cep, _ = rng.choice(_BR_CITIES)
+        city, state, cep = rng.choice(_BR_CITIES)
         street = f"{rng.choice(_BR_STREET_KINDS)} {rng.choice(_BR_STREETS)}, {rng.randint(1, 2999)}"
         if rng.random() < _HAS_UNIT:
             street += ", " + rng.choice(_BR_UNITS).format(n=rng.randint(1, 1204))
@@ -409,9 +414,9 @@ def address(rng: random.Random, region: Region) -> Address:
 
 
 def phone(rng: random.Random, region: Region) -> str:
-    """A telephone number: "(19) 99876-5432", "(217) 555-0142", "0113 496 0123"."""
+    """A telephone number: "(20) 99876-5432", "(217) 555-0142", "0113 496 0123"."""
     if region == "br":
-        ddd = rng.choice(_BR_CITIES)[3]
+        ddd = rng.choice(_BR_AREA_CODES)
         if rng.random() < _BR_MOBILE:
             return f"({ddd}) 9{digits(rng, 4)}-{digits(rng, 4)}"
         return f"({ddd}) {rng.choice('234')}{digits(rng, 3)}-{digits(rng, 4)}"
@@ -427,29 +432,31 @@ def digits(rng: random.Random, count: int) -> str:
 
 
 def cpf(rng: random.Random, *, formatted: bool = True) -> str:
-    """A CPF that passes ordo's checksum: "529.982.247-25", or its eleven bare digits."""
+    """Eleven digits in the shape of a CPF, with a check digit that is always wrong."""
     numbers = [rng.randrange(10) for _ in range(9)]
-    if len(set(numbers)) == 1:
-        # Nine equal digits get two more of the same, and ordo refuses a repdigit by name.
-        numbers[-1] = (numbers[-1] + 1) % 10
     for start in (10, 11):
         total = sum(number * (start - index) for index, number in enumerate(numbers))
         numbers.append(total * 10 % 11 % 10)
-    plain = "".join(map(str, numbers))
+    plain = _spoiled(numbers)
     return f"{plain[:3]}.{plain[3:6]}.{plain[6:9]}-{plain[9:]}" if formatted else plain
 
 
 def cnpj(rng: random.Random, *, formatted: bool = True) -> str:
-    """A CNPJ that passes ordo's checksum: "11.222.333/0001-81", or its fourteen digits."""
+    """Fourteen digits in the shape of a CNPJ, with a check digit that is always wrong."""
     # Eight digits of company, four of branch.  Almost every document names the head office.
     numbers = [rng.randrange(10) for _ in range(8)] + [0, 0, 0, rng.choice((1, 1, 1, 1, 2, 3))]
     for weights in ((5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2), (6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2)):
         remainder = sum(n * weight for n, weight in zip(numbers, weights, strict=True)) % 11
         numbers.append(0 if remainder < 2 else 11 - remainder)  # noqa: PLR2004 — the mod-11 rule
-    plain = "".join(map(str, numbers))
+    plain = _spoiled(numbers)
     if not formatted:
         return plain
     return f"{plain[:2]}.{plain[2:5]}.{plain[5:8]}/{plain[8:12]}-{plain[12:]}"
+
+
+def _spoiled(numbers: Sequence[int]) -> str:
+    """`numbers` as text with the last check digit moved by one, so it belongs to nobody."""
+    return "".join(map(str, [*numbers[:-1], (numbers[-1] + 1) % 10]))
 
 
 def bank_account(rng: random.Random, region: Region) -> tuple[str, str]:
@@ -554,6 +561,16 @@ def date_text(day: dt.date, region: Region, style: DateStyle = "numeric") -> str
             "month": f"{month} {day.year}",
         }
     return forms[style]
+
+
+def maybe(rng: random.Random, chance: float, text: str) -> str:
+    """`text` that often, and nothing the rest of the time: a section only some issuers print."""
+    return text if rng.random() < chance else ""
+
+
+def page(*blocks: str) -> str:
+    """The blocks that are there, with a blank line between them."""
+    return "\n\n".join(block for block in blocks if block)
 
 
 def columns(rows: Sequence[Sequence[str]], *, align: str = "", gap: int = 4) -> str:

@@ -139,6 +139,7 @@ def corpus_lines(templates: Sequence[Template], *, seed: int, renders: int) -> I
                     "lang": template.lang,
                     "category": template.category,
                     "hard": template.hard,
+                    "held_out": template.held_out,
                     "seed": number,
                     "filename": doc.filename,
                     "media_type": doc.media_type,
@@ -213,6 +214,11 @@ def _module_problems(name: str, templates: Sequence[Template], owners: dict[str,
             "generator alone, so take dates from pools.date"
         )
     for template in templates:
+        if template.held_out != name.startswith("held_out_"):
+            found.append(
+                f"{template.id}: held_out={template.held_out} in a module named {name}; held-out "
+                "templates live in held_out_* modules, and nothing else does"
+            )
         if template.id in owners:
             found.append(f"{template.id}: id already used in module {owners[template.id]}")
         owners.setdefault(template.id, name)
@@ -292,9 +298,8 @@ def _show(template_id: str, seed: int) -> int:
     doc = template.doc(seed)
     print(f"id:        {template.id}  (seed {seed})")
     print(f"imitates:  {template.imitates}")
-    print(
-        f"label:     {template.category}, {template.lang}, {'hard' if template.hard else 'plain'}"
-    )
+    kind = f"{'hard' if template.hard else 'plain'}{', held out' if template.held_out else ''}"
+    print(f"label:     {template.category}, {template.lang}, {kind}")
     print(f"filename:  {doc.filename}  ({doc.media_type})")
     print("-" * 80)
     print(doc.text)

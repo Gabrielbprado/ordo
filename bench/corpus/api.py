@@ -104,6 +104,9 @@ class Template:
     #: Writes one document.  Everything that varies must come from the generator it is
     #: given: no global `random`, no clock, no iteration over a set.
     render: Callable[[random.Random], Doc]
+    #: Kept for scoring alone.  Whoever tunes a classifier must not read the template or its
+    #: renders, so these live in modules named `held_out_*` and nowhere else.
+    held_out: bool = False
 
     def doc(self, seed: int) -> Doc:
         """The document this template yields for `seed`.  See the module docstring."""

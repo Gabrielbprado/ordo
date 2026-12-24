@@ -228,6 +228,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only when it was proposed — including in `ordo export`.
 - **Python 3.14.** Nothing had to change for it: the suite, `ruff` and
   `mypy --strict` pass under 3.14 as they stand, so the classifier now says so.
+- **A benchmark for sorting documents by content.** Eighty templates write invented
+  documents in Portuguese and English, and `python -m bench.score` prints how many a
+  classifier files correctly, files in the wrong folder and leaves in triage, each on its
+  own. Half the templates are held out, so a classifier is not tuned on what it is scored
+  on. Synthetic scores are not real-world accuracy. Development tooling: it is not part
+  of the installed package. ([#3](https://github.com/Gabrielbprado/ordo/issues/3))
 
 ### Changed
 

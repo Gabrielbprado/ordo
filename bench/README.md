@@ -8,8 +8,56 @@ number, how well a given classifier does that, and in particular how well it doe
 It is development tooling. It is not part of the `ordo` wheel (`pyproject.toml` ships
 `src/ordo` only) and nothing in `src/` imports it.
 
-What is here so far is the **corpus**: the documents and their labels. The harness that
-scores a classifier against them is built on top of it.
+There are two parts: the **corpus**, which is the documents and their labels, and the
+**scorer**, one command that scores any classifier against them. The scores are about
+synthetic documents. **They are not real-world accuracy**, and
+[the last section](#what-this-benchmark-cannot-tell-you) says why.
+
+## The criterion
+
+A document of one of the seven categories ends in exactly one of three ways:
+
+| Outcome | The classifier | Counted as |
+| --- | --- | --- |
+| **correct** | filed it in its own category | a success |
+| **wrong** | filed it in another category | an error |
+| **triage** | did not file it | neither: not a success, not a wrong folder |
+
+These three add up to all such documents, and that is what each share is a share of.
+**Filed** is correct plus wrong.
+
+A **distractor** belongs in no category. It is counted apart, as a share of the
+distractors: filing one is an error, and leaving it in triage never adds to "correct".
+
+**Errors among all filed** puts both errors together: wrong documents plus filed
+distractors, over everything that was filed. It is the strictest of the figures, because
+sending more to triage does not dilute it.
+
+What keeps the figures honest:
+
+- **The figures to quote are the held-out ones.** Half the templates of every category
+  live in modules named `held_out_*`. Do not read them, and do not choose a keyword or a
+  threshold by looking at their score. Tune on the others.
+- **No classifier is scored on a template it learned from.** The held-out templates are
+  scored by a classifier built from all the tuning ones; the tuning ones are scored in two
+  halves, each by a classifier built from the other half.
+- **It sees what ordo would show it**: the text normalized and cut at 4000 characters, the
+  file name and the media type. No label, no template id.
+- **Forty held-out templates are few.** 28 of them have a category, 14 per language, so
+  one template that always goes to the wrong folder is 3.6% of the total. Raising
+  `--renders` repeats the same templates; it does not add evidence.
+
+Where ordo starts from, without a language model (`python -m bench.score`, seed 0, five
+documents per template, held out):
+
+| | documents | correct | wrong | triage | distractors | distractors filed |
+| --- | --- | --- | --- | --- | --- | --- |
+| Portuguese | 70 | 0 (0.0%) | 0 (0.0%) | 70 (100.0%) | 30 | 0 (0.0%) |
+| English | 70 | 0 (0.0%) | 0 (0.0%) | 70 (100.0%) | 30 | 0 (0.0%) |
+| **total** | 140 | 0 (0.0%) | 0 (0.0%) | 140 (100.0%) | 60 | 0 (0.0%) |
+
+That is the default configuration doing what it says: its rules look at the file's type,
+and no document type has a rule, so every document waits in triage.
 
 ## What is in the corpus
 
@@ -24,16 +72,20 @@ number generator and writes one document, differently each time, with sections t
 and go, blocks that change places and wording that varies the way it does between two real
 issuers. Each template declares what real-world document it imitates and whether it is
 `hard`: atypical, noisy, short, or easy to confuse with another category, while still
-having exactly one right answer under the taxonomy.
+having exactly one right answer under the taxonomy. There are 80: per language, four for
+each category and twelve distractors, half of each held out.
 
 ```
 bench/
   TAXONOMY.md             the labelling policy; the authority on every label
+  score.py                the scorer
   corpus/
     api.py                Doc and Template: the whole contract
     pools.py              shared, category-neutral names, numbers, money, dates, layout, file names
     noise.py              OCR damage, and the cut ordo makes before it classifies
     templates/            one module per writer, found automatically
+      pt.py, en.py        the tuning templates
+      held_out_pt.py, held_out_en.py   the held-out ones: for scoring alone
       _example.py         two worked templates; not part of the corpus
     __main__.py           check, build, show
 ```
@@ -43,16 +95,35 @@ bench/
 From the repository root, with the project's virtualenv:
 
 ```sh
+python -m bench.score                              # score ordo as it is, with no language model
+python -m bench.score --classifier my.module:build --seed 0 --renders 5   # score another
 python -m bench.corpus check                       # every template, every rule; exit 1 on any problem
-python -m bench.corpus check --only pt_bills       # one module of bench/corpus/templates
+python -m bench.corpus check --only pt             # one module of bench/corpus/templates
 python -m bench.corpus show pt/bills/energy-bill --seed 3    # one document, to read
 python -m bench.corpus build --seed 0 --renders 5 --out /tmp/corpus   # writes corpus.jsonl
-pytest tests/unit/test_bench_corpus.py
+pytest tests/unit/test_bench_corpus.py tests/unit/test_bench_score.py
+```
+
+`--classifier` names a function that receives labelled documents and returns the
+classifier: a function from one document to a category of `bench.corpus.api.CATEGORIES` or
+`"triage"`. One that does not learn from examples ignores its argument:
+
+```python
+from collections.abc import Sequence
+
+from bench.score import Classifier, Labelled, Seen
+
+
+def build(documents: Sequence[Labelled]) -> Classifier:
+    def classify(seen: Seen) -> str:  # seen.text, seen.filename, seen.media_type
+        return "contracts" if "locatário" in seen.text.lower() else "triage"
+
+    return classify
 ```
 
 `build` writes `corpus.jsonl`, one document per line, with the keys `id` (the template's),
-`lang`, `category`, `hard`, `seed`, `filename`, `media_type` and `text`. Template `T` at
-seed `N` is always the same document, so a line can be reproduced with `show T --seed N`.
+`lang`, `category`, `hard`, `held_out`, `seed`, `filename`, `media_type` and `text`.
+Template `T` at seed `N` is always the same document, so a line can be reproduced with `show T --seed N`.
 From Python the same thing is two imports:
 
 ```python
@@ -65,17 +136,19 @@ for template in load_templates():
 `doc.text` is what an extractor hands over *before* ordo cleans it. What a classifier
 actually sees is that text normalized and cut at 4000 characters, and
 `bench.corpus.noise.truncate_like_extraction(doc.text)` returns exactly that, by calling
-the two functions ordo's own runner calls. A harness should score that, not `doc.text`.
+the two functions ordo's own runner calls. The scorer uses that, not `doc.text`.
 
 Renders of one template are siblings: the same skeleton with different contents. A
 classifier that learns from examples must never be scored on a document whose sibling it
-has seen. Split by template id, not by document.
+has seen. The scorer splits by template id, not by document.
 
 ## Writing a template
 
 Start from [corpus/templates/_example.py](corpus/templates/_example.py). Add a module to
 `bench/corpus/templates/` with a module-level `TEMPLATES` list; there is no registry to
-edit. A module whose name starts with `_` is left out of the corpus.
+edit. A module whose name starts with `_` is left out of the corpus. A template in a
+`held_out_*` module also says `held_out=True`; `check` refuses one that is in the wrong
+place.
 
 ```python
 import random
@@ -125,6 +198,10 @@ from `pools.brand`: `f"Banco {pools.brand(rng, 'br')} S.A."`. Money is whole cen
 total is the sum of its lines. Give `pools.filename` a hint, so that every category has
 the same share of files that name themselves.
 
+**No number may be somebody's.** `pools.cpf` and `pools.cnpj` have the right shape and a
+wrong check digit, and phone numbers use area codes nobody has. Never write a real one, and
+never a payment line copied from a real bill.
+
 **Nothing may give away that the document was made up.** No "sample", "test", "example",
 "lorem", "synthetic", "fictitious", nor "amostra", "teste", "exemplo", "sintético",
 "fictício", in the text or in the file name. The checker refuses them as whole words.
@@ -154,8 +231,8 @@ than none.
   vocabulary the benchmark does not test.
 - **Templates make documents that resemble their siblings.** A method that works by
   resemblance looks better than it is unless it is scored on templates it has never seen.
-  The split is the harness's job; the corpus only makes it possible, by carrying the
-  template id on every document.
+  The scorer does that. Even so, two templates by one writer are more alike than two real
+  issuers.
 - **Ambiguity is excluded by rule.** The taxonomy leaves out any document it cannot
   decide, so the corpus says nothing about how often real documents are undecidable, and
   that is exactly where a classifier should answer triage.
@@ -167,9 +244,12 @@ than none.
   not tesseract. No file is ever created, extracted or probed.
 - **File names are a guess.** About half carry a hint of what the file is; that share is
   an assumption, not a measurement, and it is the same in every category by construction.
-- **No brand is real.** People, companies and identifiers are invented (CPF and CNPJ
-  numbers pass their checksums, as ordo requires, but are random). A real classifier may
+- **No brand is real.** People, companies and identifiers are invented. A real classifier may
   lean on issuers it recognises; here there are none to recognise.
+- **No identifier checks out.** CPF and CNPJ numbers fail their check digits on purpose, so
+  that none can be a real person's, and the check digits of a boleto line are random. A
+  classifier that verifies them finds nothing to verify here, and scores lower than it
+  would on real paperwork.
 - **Two languages, three countries.** Brazilian Portuguese and US/UK English. Nothing is
   claimed about any other.
 - **Reproducible, within limits.** The same seed gives the same corpus for the same code.

@@ -4,7 +4,7 @@ Nothing here judges whether a document is a good imitation of a bill.  That is f
 person reading `python -m bench.corpus show`.  These tests hold the scaffolding to the
 promises the benchmark's honesty rests on: a seed always gives the same document, the
 shared pools favour no category and call on no global state, the identifiers they invent
-really pass the arithmetic ordo applies, and the checker refuses each thing it claims to
+cannot belong to anybody, and the checker refuses each thing it claims to
 refuse.
 """
 
@@ -135,36 +135,25 @@ class TestRegistry:
 
 
 class TestPools:
-    def test_a_cpf_passes_the_checksum_ordo_applies(self) -> None:
+    def test_a_cpf_or_cnpj_has_the_shape_and_can_be_nobodys(self) -> None:
+        """A random number that passed the checksum would often be a real person's."""
         rng = random.Random(1)
         for _ in range(500):
-            assert is_valid_cpf(pools.cpf(rng))
-            assert is_valid_cpf(pools.cpf(rng, formatted=False))
+            assert not is_valid_cpf(pools.cpf(rng))
+            assert not is_valid_cpf(pools.cpf(rng, formatted=False))
+            assert not is_valid_cnpj(pools.cnpj(rng))
+            assert not is_valid_cnpj(pools.cnpj(rng, formatted=False))
         assert re.fullmatch(r"\d{3}\.\d{3}\.\d{3}-\d{2}", pools.cpf(rng))
         assert re.fullmatch(r"\d{11}", pools.cpf(rng, formatted=False))
-
-    def test_a_cnpj_passes_the_checksum_ordo_applies(self) -> None:
-        rng = random.Random(2)
-        for _ in range(500):
-            assert is_valid_cnpj(pools.cnpj(rng))
-            assert is_valid_cnpj(pools.cnpj(rng, formatted=False))
         assert re.fullmatch(r"\d{2}\.\d{3}\.\d{3}/000\d-\d{2}", pools.cnpj(rng))
+        assert re.fullmatch(r"\d{14}", pools.cnpj(rng, formatted=False))
 
-    def test_a_cpf_drawn_as_nine_equal_digits_is_still_valid(self) -> None:
-        """Nine equal digits would complete to a repdigit, which ordo refuses by name."""
-
-        class Sevens(random.Random):
-            def randrange(self, *_args: int) -> int:  # type: ignore[override]
-                return 7
-
-        assert is_valid_cpf(pools.cpf(Sevens()))
-
-    def test_telephone_numbers_cannot_ring_anybody_they_should_not(self) -> None:
+    def test_telephone_numbers_cannot_ring_anybody(self) -> None:
         rng = random.Random(3)
         for _ in range(300):
             brazilian = pools.phone(rng, "br")
             assert re.fullmatch(r"\(\d{2}\) 9?\d{4}-\d{4}", brazilian)
-            assert is_assigned_ddd(brazilian[1:3])
+            assert not is_assigned_ddd(brazilian[1:3])
             # The blocks the US and the UK set aside for fiction.
             assert re.fullmatch(r"\(\d{3}\) 555-01\d{2}", pools.phone(rng, "us"))
             assert re.fullmatch(r"0\d{2,3} \d{3,4} 0\d{3}", pools.phone(rng, "uk"))
@@ -514,6 +503,14 @@ class TestChecker:
         found = _module_problems("_example", [one, one], {})
         assert found == ["pt/triage/meeting-minutes: id already used in module _example"]
 
+    def test_a_held_out_template_outside_its_module_is_reported(self) -> None:
+        """The module's name is the only warning a keyword writer gets before reading it."""
+        found = _module_problems("_example", [a_template(fine, held_out=True)], {})
+        assert len(found) == 1
+        assert "held-out templates live in held_out_* modules" in found[0]
+        templates.templates_in("held_out_pt")
+        assert _module_problems("held_out_pt", [a_template(fine)], {}) != []
+
     @pytest.mark.parametrize(
         "source",
         ["day = dt.date.today()", "stamp = datetime.now(tz)", "datetime.utcnow()", "time.time()"],
@@ -589,6 +586,7 @@ class TestCommands:
                 "lang": template.lang,
                 "category": template.category,
                 "hard": template.hard,
+                "held_out": False,
                 "seed": row["seed"],
                 "filename": doc.filename,
                 "media_type": "application/pdf",
