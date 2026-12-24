@@ -2,15 +2,25 @@
 
 from __future__ import annotations
 
+import errno
 import os
+import shutil
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from ordo import trash
 from ordo.errors import TrashError
 from ordo.safety.paths import numbered_variants, split_extension
-from ordo.trash import read_trash_info, restore_from_trash, trash_file, trash_root_for
+from ordo.trash import (
+    info_path_for,
+    read_trash_info,
+    restore_from_trash,
+    trash_file,
+    trash_root_for,
+)
 
 
 @pytest.fixture
@@ -163,6 +173,206 @@ class TestRestore:
 
         assert restore_from_trash(entry.trashed_path, destination=elsewhere) == elsewhere
         assert elsewhere.read_text(encoding="utf-8") == "conteudo"
+
+
+class TestRestoreKeepsWhatIsThere:
+    """Whichever way the file comes back, it only ever takes a free name."""
+
+    @pytest.fixture(params=["same filesystem", "another filesystem"])
+    def trashed(self, request: pytest.FixtureRequest, tmp_path: Path, other_fs: Path) -> Path:
+        root = (tmp_path if request.param == "same filesystem" else other_fs) / "Trash"
+        (root / "files").mkdir(parents=True)
+        (root / "info").mkdir()
+        (root / "info" / "nota.pdf.trashinfo").write_text("[Trash Info]\n", encoding="utf-8")
+        path = make_file(root / "files", "nota.pdf", "antigo")
+        path.chmod(0o640)
+        os.utime(path, (1_700_000_000, 1_700_000_000))
+        return path
+
+    @pytest.fixture(params=["hard links", "no hard links"])
+    def _links(self, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+        if request.param == "no hard links":  # as on a FAT-formatted USB stick
+
+            def refuse(*_args: object, **_kwargs: object) -> None:
+                raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+
+            monkeypatch.setattr(os, "link", refuse)
+
+    @pytest.mark.usefixtures("_links")
+    def test_a_file_saved_there_meanwhile_is_kept(
+        self, trashed: Path, downloads: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        destination = downloads / "nota.pdf"
+        mkdir = Path.mkdir
+
+        # The last thing that happens before the file is put back.
+        def save_another(path: Path, *args: Any, **kwargs: Any) -> None:
+            mkdir(path, *args, **kwargs)
+            destination.write_text("novo", encoding="utf-8")
+
+        monkeypatch.setattr(Path, "mkdir", save_another)
+        with pytest.raises(TrashError, match="already there") as refusal:
+            restore_from_trash(trashed, destination=destination)
+
+        assert destination.read_text(encoding="utf-8") == "novo"
+        assert trashed.read_text(encoding="utf-8") == "antigo"
+        assert info_path_for(trashed).exists()
+        assert str(trashed) in str(refusal.value), "the message says where the old file is"
+        assert list(downloads.iterdir()) == [destination]
+
+    @pytest.mark.usefixtures("_links")
+    def test_a_file_saved_over_the_restored_one_leaves_the_old_in_the_trash(
+        self, trashed: Path, downloads: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        destination = downloads / "nota.pdf"
+        sync = trash._sync_directory
+
+        # As browsers and editors save: written aside, then renamed over.
+        def save_over(directory: Path) -> None:
+            make_file(downloads, "nota.pdf.part", "novo").replace(destination)
+            sync(directory)
+
+        monkeypatch.setattr(trash, "_sync_directory", save_over)
+        with pytest.raises(TrashError, match="already there") as refusal:
+            restore_from_trash(trashed, destination=destination)
+
+        assert destination.read_text(encoding="utf-8") == "novo"
+        assert trashed.read_text(encoding="utf-8") == "antigo"
+        assert info_path_for(trashed).exists()
+        assert str(trashed) in str(refusal.value)
+        assert list(downloads.iterdir()) == [destination]
+
+    @pytest.mark.usefixtures("_links")
+    def test_a_file_written_during_the_copy_is_not_mixed_with_the_old_one(
+        self, downloads: Path, other_fs: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        trashed = make_file(other_fs, "nota.pdf", "antigo")
+        destination = downloads / "nota.pdf"
+        copy = shutil.copyfileobj
+
+        def write_meanwhile(reader: Any, writer: Any) -> None:
+            destination.write_text("novo, e mais comprido", encoding="utf-8")
+            copy(reader, writer)
+
+        monkeypatch.setattr("shutil.copyfileobj", write_meanwhile)
+        with pytest.raises(TrashError, match="already there"):
+            restore_from_trash(trashed, destination=destination)
+
+        assert destination.read_text(encoding="utf-8") == "novo, e mais comprido"
+        assert trashed.read_text(encoding="utf-8") == "antigo"
+        assert list(downloads.iterdir()) == [destination]
+
+    @pytest.mark.parametrize("save", ["over", "in place"])
+    def test_a_file_saved_once_the_name_is_claimed_is_kept(
+        self, save: str, downloads: Path, other_fs: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def refuse(*_args: object, **_kwargs: object) -> None:
+            raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+
+        trashed = make_file(other_fs, "nota.pdf", "antigo")
+        destination = downloads / "nota.pdf"
+        still = trash._is_still
+        saved: list[str] = []
+
+        def save_first(path: Path, expected: os.stat_result, *, unedited: bool) -> bool:
+            if not saved:
+                saved.append(save)
+                if save == "over":
+                    make_file(downloads, "nota.pdf.part", "novo").replace(destination)
+                else:
+                    destination.write_text("novo", encoding="utf-8")
+            return still(path, expected, unedited=unedited)
+
+        monkeypatch.setattr(os, "link", refuse)
+        monkeypatch.setattr(trash, "_is_still", save_first)
+        with pytest.raises(TrashError, match="already there"):
+            restore_from_trash(trashed, destination=destination)
+
+        assert destination.read_text(encoding="utf-8") == "novo"
+        assert trashed.read_text(encoding="utf-8") == "antigo"
+        assert list(downloads.iterdir()) == [destination]
+
+    def test_a_claimed_name_is_given_up_when_the_file_cannot_take_it(
+        self, downloads: Path, other_fs: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def refuse(*_args: object, **_kwargs: object) -> None:
+            raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+
+        trashed = make_file(other_fs, "nota.pdf", "antigo")
+        monkeypatch.setattr(os, "link", refuse)
+        monkeypatch.setattr(Path, "replace", refuse)
+        with pytest.raises(TrashError, match="cannot restore"):
+            restore_from_trash(trashed, destination=downloads / "nota.pdf")
+
+        assert trashed.read_text(encoding="utf-8") == "antigo"
+        assert list(downloads.iterdir()) == []
+
+    @pytest.mark.usefixtures("_links")
+    def test_another_file_under_the_name_in_the_trash_is_not_removed(
+        self, trashed: Path, downloads: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sync = trash._sync_directory
+
+        def trash_another(directory: Path) -> None:
+            make_file(trashed.parent, "outro", "outro").replace(trashed)
+            sync(directory)
+
+        monkeypatch.setattr(trash, "_sync_directory", trash_another)
+        destination = restore_from_trash(trashed, destination=downloads / "nota.pdf")
+
+        assert destination.read_text(encoding="utf-8") == "antigo"
+        assert trashed.read_text(encoding="utf-8") == "outro"
+        assert info_path_for(trashed).exists()
+
+    @pytest.mark.usefixtures("_links")
+    def test_the_file_comes_back_whole(self, trashed: Path, downloads: Path) -> None:
+        destination = restore_from_trash(trashed, destination=downloads / "nota.pdf")
+
+        assert destination.read_text(encoding="utf-8") == "antigo"
+        assert destination.stat().st_mode & 0o777 == 0o640
+        assert destination.stat().st_mtime == 1_700_000_000
+        assert not trashed.exists()
+        assert not info_path_for(trashed).exists()
+        assert list(downloads.iterdir()) == [destination]
+
+    @pytest.mark.usefixtures("_links")
+    def test_a_symlink_comes_back_as_a_symlink(self, trashed: Path, downloads: Path) -> None:
+        trashed.unlink()
+        trashed.symlink_to("alvo.pdf")
+
+        destination = restore_from_trash(trashed, destination=downloads / "nota.pdf")
+
+        assert destination.readlink() == Path("alvo.pdf")
+        assert not trashed.is_symlink()
+
+    @pytest.mark.usefixtures("_links")
+    def test_a_failed_copy_leaves_the_trash_as_it_was(
+        self, downloads: Path, other_fs: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        trashed = make_file(other_fs, "nota.pdf", "antigo")
+
+        def disk_full(*_args: object) -> None:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+        monkeypatch.setattr("shutil.copyfileobj", disk_full)
+        with pytest.raises(TrashError, match="cannot restore"):
+            restore_from_trash(trashed, destination=downloads / "nota.pdf")
+
+        assert trashed.read_text(encoding="utf-8") == "antigo"
+        assert list(downloads.iterdir()) == []
+
+    def test_a_trash_that_cannot_be_written_to_keeps_its_entry(
+        self, trashed: Path, downloads: Path
+    ) -> None:
+        trashed.parent.chmod(0o500)
+        try:
+            destination = restore_from_trash(trashed, destination=downloads / "nota.pdf")
+        finally:
+            trashed.parent.chmod(0o700)
+
+        assert destination.read_text(encoding="utf-8") == "antigo"
+        assert trashed.exists()
+        assert info_path_for(trashed).exists()
 
 
 class TestTrashRootSelection:
