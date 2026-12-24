@@ -20,7 +20,7 @@ import typer
 from rich.text import Text
 
 from ordo.cli.context import AppContext
-from ordo.cli.render import console, error, extraction_panel
+from ordo.cli.render import console, error, extraction_panel, printable
 from ordo.errors import OrdoError
 from ordo.extract.base import ExtractLimits
 from ordo.extract.registry import build_registry
@@ -132,7 +132,7 @@ def _as_json(outcome: ExtractionOutcome, redaction: Redaction | None) -> dict[st
     """One flat object, with the same keys whether or not it worked."""
     probe = outcome.probe
     payload: dict[str, object] = {
-        "path": str(probe.path),
+        "path": printable(str(probe.path)),
         "size_bytes": probe.size_bytes,
         "media_type": probe.media_type,
         "declared_media_type": probe.declared_media_type,

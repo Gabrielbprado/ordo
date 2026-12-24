@@ -8,6 +8,8 @@ tests on the individual layers cannot see.
 
 from __future__ import annotations
 
+import json
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -15,7 +17,7 @@ import pytest
 from typer.testing import CliRunner
 
 from ordo import __version__
-from ordo.cli.main import app
+from ordo.cli.main import app, main
 from ordo.config.models import WatchFolder
 from ordo.journal.store import Journal
 from ordo.pipeline.router import SkipReason, should_consider
@@ -309,6 +311,95 @@ class TestRunAndScan:
         assert len(list((home / "Documents" / "imagens").iterdir())) == 2
         assert not (downloads / "a.png").exists()
         assert not (downloads / "c.png").exists()
+
+
+class TestNameThatIsNotUtf8:
+    """Linux allows any bytes in a name; the journal stores only UTF-8."""
+
+    @pytest.fixture
+    def odd(self, home: Path) -> Path:
+        """`caf\xe9.png`, as an old archive leaves it, between two ordinary photos."""
+        initialized(home)
+        set_mode(home, "auto")
+        downloads = home / "Downloads"
+        odd = downloads / os.fsdecode(b"caf\xe9.png")
+        for path in (downloads / "a.png", odd, downloads / "z.png"):
+            path.write_bytes(os.fsencode(path.name))
+        return odd
+
+    @pytest.mark.parametrize("mode", ["auto", "assisted", "shadow"])
+    def test_scan_names_it_and_carries_on(self, home: Path, odd: Path, mode: str) -> None:
+        config = home / ".config" / "ordo" / "config.toml"
+        text = config.read_text(encoding="utf-8")
+        config.write_text(text.replace('mode = "auto"', f'mode = "{mode}"'), encoding="utf-8")
+
+        output = invoke("scan", str(odd.parent), "--apply")
+
+        assert r"caf\xe9.png" in output
+        assert "not valid UTF-8" in output
+        assert "1 failed" in output
+        assert odd.read_bytes() == b"caf\xe9.png"
+        filed = {path.read_bytes() for path in (home / "Documents" / "imagens").iterdir()}
+        assert filed == ({b"a.png", b"z.png"} if mode == "auto" else set())
+        with Journal(home / ".local" / "share" / "ordo" / "journal.sqlite3") as journal:
+            recorded = {record.source_path.name for record in journal.recent()}
+        assert recorded == {"a.png", "z.png"}
+
+    def test_scan_without_apply_shows_the_whole_plan(self, odd: Path) -> None:
+        output = invoke("scan", str(odd.parent))
+
+        assert r"caf\xe9.png" in output
+        assert "z.png" in output
+        assert len(list(odd.parent.iterdir())) == 3
+
+    def test_a_folder_with_such_a_name_is_reported_file_by_file(
+        self, home: Path, odd: Path
+    ) -> None:
+        folder = home / os.fsdecode(b"m\xfasica")
+        odd.parent.rename(folder)
+
+        output = invoke("scan", str(folder), "--apply")
+
+        assert r"m\xfasica" in output
+        assert "3 failed" in output
+        assert len(list(folder.iterdir())) == 3
+
+    def test_the_commands_that_only_read_still_work(self, home: Path, odd: Path) -> None:
+        invoke("scan", str(odd.parent), "--apply")
+
+        for command in (["history"], ["export"], ["doctor"], ["review", "--list"], ["stats"]):
+            assert os.fsdecode(b"caf\xe9") not in invoke(*command)
+        assert odd.exists()
+
+    @pytest.mark.parametrize("flags", [[], ["--force"], ["--dry-run"]])
+    def test_run_refuses_it_in_a_sentence(
+        self,
+        odd: Path,
+        flags: list[str],
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # Through `main`, which is what turns an `OrdoError` into a message.
+        monkeypatch.setattr("sys.argv", ["ordo", "run", str(odd), *flags])
+        capsys.readouterr()
+
+        with pytest.raises(SystemExit) as exit_info:
+            main()
+
+        assert exit_info.value.code == 1
+        assert "error: the path is not valid UTF-8" in capsys.readouterr().out
+        assert odd.exists()
+
+    def test_run_on_a_missing_one_says_which(self, odd: Path) -> None:
+        odd.unlink()
+        assert r"caf\xe9.png is not a file" in invoke_failing("run", str(odd))
+
+    def test_extract_reads_it(self, odd: Path) -> None:
+        note = odd.with_suffix(".txt")
+        note.write_text("ata da assembleia", encoding="utf-8")
+
+        assert r"caf\xe9.txt" in invoke("extract", str(note))
+        assert json.loads(invoke("extract", str(note), "--json"))["path"].endswith(r"caf\xe9.txt")
 
 
 class TestFileAlreadyAtItsDestination:

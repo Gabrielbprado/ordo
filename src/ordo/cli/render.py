@@ -28,6 +28,7 @@ __all__ = [
     "error",
     "extraction_panel",
     "operations_table",
+    "printable",
     "queue_table",
     "shorten",
     "source_label",
@@ -58,13 +59,25 @@ _SOURCE_LABELS = {
     "fallback": "nothing was confident",
 }
 
+#: Bytes of a file name that are not valid UTF-8, as Python carries them, and
+#: how they are shown.
+_UNDECODABLE = {0xDC00 + byte: f"\\x{byte:02x}" for byte in range(0x80, 0x100)}
+
+
+def printable(text: str) -> str:
+    """Show the bytes of a name that are not valid UTF-8 as `\\xe9`.
+
+    Printing them as they are raises `UnicodeEncodeError`.
+    """
+    return text.translate(_UNDECODABLE)
+
 
 def error(message: str) -> None:
-    console.print(f"[bold red]error:[/bold red] {message}")
+    console.print(f"[bold red]error:[/bold red] {printable(message)}")
 
 
 def warn(message: str) -> None:
-    console.print(f"[bold yellow]warning:[/bold yellow] {message}")
+    console.print(f"[bold yellow]warning:[/bold yellow] {printable(message)}")
 
 
 def warn_source_left(path: Path) -> None:
@@ -85,9 +98,9 @@ def shorten(path: Path, *, home: Path | None = None) -> str:
     """Render a path with `~` for the home directory, as the user would write it."""
     home = home or Path.home()
     try:
-        return f"~/{path.relative_to(home)}"
+        return printable(f"~/{path.relative_to(home)}")
     except ValueError:
-        return str(path)
+        return printable(str(path))
 
 
 def state_style(state: str) -> str:
