@@ -1,0 +1,178 @@
+# The classification benchmark
+
+ordo's classifier does one thing: it reads an excerpt of a document and picks a category
+from a closed list, or sends the file to triage. This directory exists to say, with a
+number, how well a given classifier does that, and in particular how well it does it
+**without a language model**: keywords plus resemblance to documents already filed.
+
+It is development tooling. It is not part of the `ordo` wheel (`pyproject.toml` ships
+`src/ordo` only) and nothing in `src/` imports it.
+
+What is here so far is the **corpus**: the documents and their labels. The harness that
+scores a classifier against them is built on top of it.
+
+## What is in the corpus
+
+Synthetic documents, in Portuguese (Brazil) and English (United States and United
+Kingdom), each labelled with one of the seven categories of [TAXONOMY.md](TAXONOMY.md) or
+with `triage`. A triage document is a *distractor*: a CV, a recipe, a boarding pass,
+something that belongs in no category. Filing one anyway is the worst error the benchmark
+counts, because it is the one a user does not see happen.
+
+A document is not stored. It is produced by a **template**: a function that takes a random
+number generator and writes one document, differently each time, with sections that come
+and go, blocks that change places and wording that varies the way it does between two real
+issuers. Each template declares what real-world document it imitates and whether it is
+`hard`: atypical, noisy, short, or easy to confuse with another category, while still
+having exactly one right answer under the taxonomy.
+
+```
+bench/
+  TAXONOMY.md             the labelling policy; the authority on every label
+  corpus/
+    api.py                Doc and Template: the whole contract
+    pools.py              shared, category-neutral names, numbers, money, dates, layout, file names
+    noise.py              OCR damage, and the cut ordo makes before it classifies
+    templates/            one module per writer, found automatically
+      _example.py         two worked templates; not part of the corpus
+    __main__.py           check, build, show
+```
+
+## Running it
+
+From the repository root, with the project's virtualenv:
+
+```sh
+python -m bench.corpus check                       # every template, every rule; exit 1 on any problem
+python -m bench.corpus check --only pt_bills       # one module of bench/corpus/templates
+python -m bench.corpus show pt/bills/energy-bill --seed 3    # one document, to read
+python -m bench.corpus build --seed 0 --renders 5 --out /tmp/corpus   # writes corpus.jsonl
+pytest tests/unit/test_bench_corpus.py
+```
+
+`build` writes `corpus.jsonl`, one document per line, with the keys `id` (the template's),
+`lang`, `category`, `hard`, `seed`, `filename`, `media_type` and `text`. Template `T` at
+seed `N` is always the same document, so a line can be reproduced with `show T --seed N`.
+From Python the same thing is two imports:
+
+```python
+from bench.corpus.templates import load_templates
+
+for template in load_templates():
+    doc = template.doc(seed)  # doc.text, doc.filename, doc.media_type
+```
+
+`doc.text` is what an extractor hands over *before* ordo cleans it. What a classifier
+actually sees is that text normalized and cut at 4000 characters, and
+`bench.corpus.noise.truncate_like_extraction(doc.text)` returns exactly that, by calling
+the two functions ordo's own runner calls. A harness should score that, not `doc.text`.
+
+Renders of one template are siblings: the same skeleton with different contents. A
+classifier that learns from examples must never be scored on a document whose sibling it
+has seen. Split by template id, not by document.
+
+## Writing a template
+
+Start from [corpus/templates/_example.py](corpus/templates/_example.py). Add a module to
+`bench/corpus/templates/` with a module-level `TEMPLATES` list; there is no registry to
+edit. A module whose name starts with `_` is left out of the corpus.
+
+```python
+import random
+
+from bench.corpus import noise, pools
+from bench.corpus.api import Doc, Template
+
+
+def _energy_bill(rng: random.Random) -> Doc:
+    ...
+    return Doc(text, pools.filename(rng, "pt", "conta de luz"))
+
+
+TEMPLATES = [
+    Template(
+        id="pt/bills/energy-bill",  # lang/category/name, unique
+        lang="pt",  # "pt" or "en"
+        category="bills",  # one of the seven, or "triage"
+        imitates="conta de energia de distribuidora, PDF digital",
+        hard=False,
+        render=_energy_bill,
+    ),
+]
+```
+
+**Write what the extractor hands over, not what the page looks like.**
+
+| The file is | ordo reads it with | So the text is |
+| --- | --- | --- |
+| a digital PDF | `pdftotext -layout`, first two pages | columns padded with spaces, side-by-side blocks sharing lines: `pools.columns`, `pools.side_by_side` |
+| a scanned PDF | tesseract | plain lines in reading order, no columns, with mistakes: `noise.ocr_noise` |
+| `.docx`, `.odt` | the office reader | one paragraph per line; a table is one cell per line |
+| `.xlsx`, `.ods` | the office reader | the distinct text cells, one per line; no numbers, no grid |
+| `.pptx`, `.odp` | the office reader | slide text, one paragraph per line |
+| `.txt`, `.md`, `.csv`, `.html` | read as text | the file itself (HTML with its tags removed) |
+
+Only the first two pages of a PDF are read. A forty-page contract shows its title, its
+parties and its first clauses, and never its signatures.
+
+**Everything that varies comes from the generator.** No global `random`, no clock
+(`pools.date` instead of `date.today()`), no iteration over a `set`, no `hash`. Month names
+come from `pools.date_text`, not from `%B`, which follows the machine's locale.
+
+**Names, numbers, money, dates and file names come from `pools`.** That is what keeps "who
+is mentioned" from identifying the category. A bank, a utility or a publisher is composed
+from `pools.brand`: `f"Banco {pools.brand(rng, 'br')} S.A."`. Money is whole cents, so a
+total is the sum of its lines. Give `pools.filename` a hint, so that every category has
+the same share of files that name themselves.
+
+**Nothing may give away that the document was made up.** No "sample", "test", "example",
+"lorem", "synthetic", "fictitious", nor "amostra", "teste", "exemplo", "sintético",
+"fictício", in the text or in the file name. The checker refuses them as whole words.
+
+**The label must follow from the page**, by the rules in TAXONOMY.md. A document those
+rules cannot decide does not belong in the benchmark.
+
+`check` fails on: an exception; the same seed giving two different documents, within one
+process or across two; text under 80 or over 12000 characters once normalized; a marker
+word; an unknown category or language; an id that is not `lang/category/name` or is used
+twice; two seeds giving identical text; a file name that is a path, has no extension, or
+has one ordo does not read by content; a module that reads the clock.
+
+## What this benchmark cannot tell you
+
+It is worth being exact about this, because a benchmark that overstates itself is worse
+than none.
+
+- **The documents are synthetic, and a language model wrote them.** Each template imitates
+  the layout and wording of a real kind of document from the model's knowledge of such
+  documents, not from a sample of real ones. That is a weaker test than real documents.
+  Real paperwork is stranger than anyone's idea of it: unexpected issuers, broken
+  extractions, three languages on one page. A score here is closer to an upper bound than
+  to a prediction of what happens in somebody's downloads folder.
+- **The same kind of author wrote both sides.** A classifier tuned against this corpus is
+  tuned against one writer's notion of a bill. Vocabulary the writer did not think of is
+  vocabulary the benchmark does not test.
+- **Templates make documents that resemble their siblings.** A method that works by
+  resemblance looks better than it is unless it is scored on templates it has never seen.
+  The split is the harness's job; the corpus only makes it possible, by carrying the
+  template id on every document.
+- **Ambiguity is excluded by rule.** The taxonomy leaves out any document it cannot
+  decide, so the corpus says nothing about how often real documents are undecidable, and
+  that is exactly where a classifier should answer triage.
+- **The mix is not the real mix.** How many bills there are against how many contracts,
+  and how many distractors against all of them, reflects how many templates were written.
+  Per-category figures mean something; a single overall accuracy means much less.
+- **Extraction is imitated, not run.** The text is what `pdftotext -layout`, tesseract or
+  the office reader would plausibly produce, and `ocr_noise` is a model of OCR mistakes,
+  not tesseract. No file is ever created, extracted or probed.
+- **File names are a guess.** About half carry a hint of what the file is; that share is
+  an assumption, not a measurement, and it is the same in every category by construction.
+- **No brand is real.** People, companies and identifiers are invented (CPF and CNPJ
+  numbers pass their checksums, as ordo requires, but are random). A real classifier may
+  lean on issuers it recognises; here there are none to recognise.
+- **Two languages, three countries.** Brazilian Portuguese and US/UK English. Nothing is
+  claimed about any other.
+- **Reproducible, within limits.** The same seed gives the same corpus for the same code.
+  Across Python versions that is an observation, not a promise: the worked examples build
+  byte for byte the same under 3.11, 3.12 and 3.14, but Python guarantees only
+  `random.random()` from one version to the next, not `choice` or `shuffle`.
