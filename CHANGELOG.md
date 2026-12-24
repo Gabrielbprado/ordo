@@ -278,6 +278,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Several ordo processes can start at once on a new journal, or right after an
+  upgrade.** Some of them used to stop with `database is locked`, `table
+  operations already exists` or `duplicate column name`. A journal that really
+  cannot be opened is now reported in a sentence that names it.
+  ([#17](https://github.com/Gabrielbprado/ordo/issues/17))
 - **A file that changes while it is being moved is kept.** ordo looks at the
   original again right before removing it. If another program has changed or
   replaced it in the meantime, what is there now stays there and the output
