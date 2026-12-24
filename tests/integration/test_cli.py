@@ -435,6 +435,24 @@ class TestHistoryExplainUndo:
         assert "has changed" in output
         assert moved.read_text(encoding="utf-8") == "editado depois"
 
+    def test_undo_says_where_a_duplicate_stays_when_its_name_is_taken(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        target = home / "Downloads" / "foto.png"
+        for _ in range(2):
+            target.write_text("imagem", encoding="utf-8")
+            invoke("run", str(target))
+        target.write_text("outra", encoding="utf-8")
+
+        # On one line again: the two paths together are wider than the terminal.
+        output = " ".join(invoke("undo", "--last").split())
+
+        trashed = home / ".local" / "share" / "Trash" / "files" / "foto.png"
+        assert "not undone" in output
+        assert f"still in the trash, at {trashed}" in output
+        assert trashed.read_text(encoding="utf-8") == "imagem"
+        assert target.read_text(encoding="utf-8") == "outra"
+
     def test_undo_needs_to_be_told_what_to_undo(self, home: Path) -> None:
         initialized(home)
         assert "say what to undo" in invoke_failing("undo")
