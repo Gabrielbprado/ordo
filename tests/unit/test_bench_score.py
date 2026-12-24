@@ -20,6 +20,7 @@ from bench.corpus.api import CATEGORIES, TRIAGE, Doc, Template
 from bench.corpus.noise import truncate_like_extraction
 from bench.corpus.templates import load_templates
 from bench.score import Labelled, Result, Seen, Tally, halves, main, ordo_today, report, score
+from ordo.classify.keywords import SLUGS
 from ordo.privacy.validators import is_valid_cnpj, is_valid_cpf
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -194,11 +195,19 @@ class TestCorpus:
 
 
 class TestToday:
-    def test_ordo_without_a_model_sends_every_document_to_triage(self) -> None:
-        """The starting line.  It changes the day ordo reads documents by itself."""
-        tally = Tally.of(score(ordo_today, CORPUS, renders=1))
-        assert tally == Tally(triage=tally.documents, distractors_left=tally.distractors)
-        assert (tally.documents, tally.distractors) == (56, 24)
+    def test_without_a_model_nothing_is_filed_in_a_wrong_folder(self) -> None:
+        """Only on the templates the keywords were chosen from, so this is no measurement.
+
+        The held-out ones are scored by hand, by someone else, and counted: a test that
+        scored them on every run would turn them into tuning templates.
+        """
+        tuning = [one for one in CORPUS if not one.held_out]
+        tally = Tally.of(score(ordo_today, tuning, renders=1))
+        assert (tally.wrong, tally.distractors_filed) == (0, 0)
+        assert tally.correct >= 0.7 * tally.documents
+
+    def test_the_keywords_know_the_categories_of_the_corpus(self) -> None:
+        assert SLUGS == CATEGORIES
 
     def test_it_is_the_real_cascade_that_answers(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """With a rule that takes PDFs, the answer is that rule's category, in English."""
@@ -220,10 +229,9 @@ class TestCommand:
     def test_the_default_is_ordo_today_and_says_the_documents_are_synthetic(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        assert main(["--renders", "1", "--held-out"]) == 0
+        assert main(["--renders", "1"]) == 0
         out = capsys.readouterr().out
         assert out.startswith("classifier bench.score:ordo_today, seed 0, 1 documents per")
-        assert "HELD OUT: the figures to quote (40 templates)" in out
         assert "not real-world accuracy" in out
 
     def test_the_held_out_templates_are_scored_only_when_asked(
@@ -233,6 +241,10 @@ class TestCommand:
         out = capsys.readouterr().out
         assert "TUNING" in out
         assert "HELD OUT" not in out
+        # With a classifier that reads nothing: these templates are not for a test to score.
+        arguments = ["--renders", "1", "--held-out", "--classifier", f"{__name__}:by_length"]
+        assert main(arguments) == 0
+        assert "HELD OUT: the figures to quote (" in capsys.readouterr().out
 
     @pytest.mark.parametrize(
         ("arguments", "complaint"),

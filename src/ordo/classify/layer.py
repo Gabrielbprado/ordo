@@ -6,7 +6,12 @@ models, and the engine, which knows how to ask a model and nothing about where
 it sits.  Keeping the join in its own module is what lets `ordo.pipeline` stay
 free of any import from `ordo.classify`.
 
-The order inside is the only interesting thing here.  The cache is consulted
+Two layers live here.  `KeywordLayer` reads the document and files it when its
+words settle the matter.  It needs nothing installed, so it is there from the
+first run.  `ContentClassifier` asks a model, and is there only once somebody
+turned `[classify]` on; it gets what the words could not settle.
+
+Inside the second, the order is the interesting thing.  The cache is consulted
 before the model, because a remembered answer costs a hash and a row lookup
 where a fresh one costs a second of inference and cannot differ — the provider
 runs at temperature zero, so asking again about identical bytes under an
@@ -19,11 +24,13 @@ The file is hashed once, here, and the digest travels back out in the
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ordo.classify.embed import Embedder
 from ordo.classify.engine import Engine
+from ordo.classify.keywords import declared_slugs, read_words
 from ordo.classify.neighbours import NeighbourLayer
 from ordo.classify.prompt import effective_prompt_version
 from ordo.classify.providers import (
@@ -35,8 +42,8 @@ from ordo.classify.providers import (
 from ordo.classify.schema import build_taxonomy
 from ordo.config.models import Config
 from ordo.errors import ConsentError
-from ordo.extract.registry import build_registry
-from ordo.extract.runner import limits_from_config
+from ordo.extract.registry import Registry, build_registry
+from ordo.extract.runner import ExtractionOutcome, extract_text, limits_from_config
 from ordo.journal.cache import ClassificationCache
 from ordo.journal.embeddings import EmbeddingStore
 from ordo.journal.store import Journal
@@ -51,7 +58,7 @@ from ordo.privacy.consent import (
 from ordo.privacy.redaction import Redactor
 from ordo.safety.fsops import hash_file
 
-__all__ = ["ContentClassifier", "build_content_layer", "consent_terms"]
+__all__ = ["ContentClassifier", "KeywordLayer", "build_content_layer", "consent_terms"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,8 +87,13 @@ class ContentClassifier:
         """
         return effective_prompt_version(redacted=self.engine.redactor is not None)
 
-    def decide(self, candidate: FileCandidate) -> RouteOutcome | None:
+    def decide(
+        self, candidate: FileCandidate, *, extraction: ExtractionOutcome | None = None
+    ) -> RouteOutcome | None:
         """Classify `candidate`, or `None` if this layer has nothing to offer.
+
+        `extraction` is what an earlier layer already read out of the file, so
+        that a scanned page does not go through OCR twice.
 
         Never returns `None` in practice today: the engine always produces a
         decision, falling back to triage with a reason.  The option exists
@@ -95,7 +107,7 @@ class ContentClassifier:
         if remembered is not None:
             return RouteOutcome(decision=remembered, content_hash=digest)
 
-        outcome = self.engine.classify(candidate.path, content_hash=digest)
+        outcome = self.engine.classify(candidate.path, content_hash=digest, extraction=extraction)
 
         # Stored whatever the answer was, and stored even when resemblance had
         # none: a document nothing could place today is exactly the example
@@ -137,6 +149,43 @@ class ContentClassifier:
         return None if hit is None else hit.as_decision()
 
 
+#: Extractors whose text describes a file rather than being what it says: the
+#: names inside an archive, the camera that took a photo.  No document is
+#: written there, so there are no words to file it by.
+_NOT_A_DOCUMENT = frozenset({"archive", "image"})
+
+
+@dataclass(frozen=True, slots=True)
+class KeywordLayer:
+    """Files a document by the words in it, and passes on what they do not settle."""
+
+    #: Each category the configuration has, with the slug it goes by there.
+    slugs: Mapping[str, str]
+    read: Callable[[Path], ExtractionOutcome]
+    #: What to ask next.  `None` while `[classify]` is off, and then what the
+    #: words do not settle goes to triage.
+    model: ContentClassifier | None = None
+
+    def decide(self, candidate: FileCandidate) -> RouteOutcome | None:
+        extraction = self.read(candidate.path)
+        text = extraction.text
+        if text is not None and text.extractor not in _NOT_A_DOCUMENT:
+            verdict = read_words(text.text)
+            # A category this configuration does not have has no folder.  The
+            # model may still know a better one among those it does have.
+            if verdict is not None and verdict.category in self.slugs:
+                return RouteOutcome(
+                    decision=Decision(
+                        category=self.slugs[verdict.category],
+                        decided_by="keywords",
+                        detail=verdict.detail,
+                    )
+                )
+        if self.model is None:
+            return None
+        return self.model.decide(candidate, extraction=extraction)
+
+
 def consent_terms(config: Config) -> ConsentTerms:
     """What a remote classification under this configuration would send.
 
@@ -159,13 +208,13 @@ def build_content_layer(
     journal: Journal,
     *,
     state_dir: Path | None = None,
-) -> ContentClassifier | None:
-    """Assemble the content layer from configuration, or `None` if it is off.
+) -> KeywordLayer | ContentClassifier | None:
+    """Assemble what looks inside files, or `None` when nothing may.
 
-    Returning `None` rather than a disabled object is deliberate: the cascade's
-    "is there a content layer" question then has one answer rather than two,
-    and a reader of `route` can see that nothing looks inside files without
-    following a flag into another module.
+    The words come first and the model, if there is one, gets the rest.  With
+    `[extract] enabled = false` no file is read for its words, and `None` is
+    what says so: the cascade's "is there a content layer" question has one
+    answer rather than two.
 
     **This is where a remote provider is refused for want of consent**, and the
     refusal is a raise rather than a decision.  Wiring happens once, before any
@@ -173,9 +222,27 @@ def build_content_layer(
     naming what to do — where the same check inside the per-file loop would
     become two hundred triage decisions and a folder that looks organized.
     """
-    if not config.classify.enabled:
-        return None
+    model = _model_layer(config, journal, state_dir) if config.classify.enabled else None
+    if not config.extract.enabled:
+        return model
+    registry = _registry_for(config)
+    limits = limits_from_config(config)
+    return KeywordLayer(
+        slugs=declared_slugs(config),
+        read=lambda path: extract_text(path, registry=registry, limits=limits),
+        model=model,
+    )
 
+
+def _registry_for(config: Config) -> Registry:
+    return build_registry(
+        allow_plugins=config.extract.allow_plugins,
+        disabled=config.extract.disabled_extractors,
+    )
+
+
+def _model_layer(config: Config, journal: Journal, state_dir: Path | None) -> ContentClassifier:
+    """The layer that asks a model, for a configuration that turned it on."""
     breaker = CircuitBreaker(
         failure_threshold=config.classify.failure_threshold,
         cooldown_seconds=config.classify.cooldown_seconds,
@@ -201,10 +268,7 @@ def build_content_layer(
         provider=provider,
         taxonomy=build_taxonomy(config),
         config=config,
-        registry=build_registry(
-            allow_plugins=config.extract.allow_plugins,
-            disabled=config.extract.disabled_extractors,
-        ),
+        registry=_registry_for(config),
         limits=limits_from_config(config),
         confidence_threshold=config.classify.confidence_threshold,
         timeout_seconds=config.classify.timeout_seconds,

@@ -49,6 +49,7 @@ _UNITS = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}
 
 _SOURCE_EXPLANATIONS = {
     "rule": "a deterministic rule from your configuration",
+    "keywords": "words found in the document",
     "cache": "an identical decision already made for this exact content",
     "neighbours": "how you filed the documents most like this one",
     "llm_local": "the local classifier",

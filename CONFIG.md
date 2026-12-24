@@ -125,6 +125,30 @@ and a bank slip are both a page with an amount and a company on it. Naming the
 axis does settle it, which is why the pair above leads with *already paid* and
 *still owed* rather than with the nouns.
 
+### Which categories work without a model
+
+When no rule matches, ordo reads the document and files it if its words settle what
+it is. It does that in Portuguese and English, on this machine, with nothing to
+download or configure, and it goes by the slug. Either name works:
+
+| Slug | Or | Filed there |
+|---|---|---|
+| `nf` | `receipts` | Proof of something already paid: invoice, receipt, till slip |
+| `boletos` | `bills` | A charge still to be paid |
+| `extratos` | `statements` | Bank and card statements |
+| `contratos` | `contracts` | Contracts, terms and signed proposals |
+| `documentos` | `identity` | Identity documents and certificates |
+| `manuais` | `manuals` | Manuals, guides and product documentation |
+| `leitura` | `reading` | Books, articles and papers. `ordo init` does not suggest it |
+
+A category under any other slug is filled by your rules, or by a model. A document
+whose words point two ways, or not clearly enough, goes to triage, or to the model if
+you turned one on. `ordo explain <id>` names the words that decided.
+
+The words are looked for in the first `[extract] max_chars` characters. A scanned PDF
+has none until it goes through OCR, which can take up to `[extract] timeout_seconds`
+for a file. To file by rules alone, set `[extract] enabled = false`.
+
 Rejected destinations:
 
 - anything inside a forbidden zone (see below);
@@ -139,7 +163,8 @@ never from a classifier's answer.
 
 Deterministic rules: the cheapest layer of the cascade, evaluated in declaration
 order. The first match wins, so put specific rules above general ones. Whatever
-a rule settles, the classifier never has to look at.
+a rule settles, ordo never has to open the file for. When none matches, [the words
+in the document](#which-categories-work-without-a-model) come next.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -252,11 +277,12 @@ and running third-party code is a larger grant than moving one file. Set
 
 ## `[classify]`
 
-Asking a local model where a file belongs, when no rule matched.
+Asking a model where a file belongs, when neither a rule nor [the words in the
+document](#which-categories-work-without-a-model) settled it.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `enabled` | bool | `false` | Whether anything reads your documents at all. |
+| `enabled` | bool | `false` | Whether a model is asked. |
 | `provider` | `"local"` \| `"remote"` | `"local"` | Ollama on this machine, or an OpenAI-compatible API. See below. |
 | `model` | str | `"qwen2.5:7b"` | The model to ask. |
 | `host` | str | `"http://127.0.0.1:11434"` | Where it is listening. |
@@ -272,10 +298,10 @@ Asking a local model where a file belongs, when no rule matched.
 | `neighbour_threshold` | float | `0.75` | How close the nearest has to be before any of it counts. |
 | `neighbour_agreement` | float | `0.6` | What share of the weighted vote the winner needs. |
 
-**Off by default, on purpose.** A feature that reads your documents should be
-switched on deliberately rather than inherited from an installer — the same
-reason shadow mode is the default. With it off, ordo behaves exactly as it did
-before it could classify anything: rules, then triage.
+**Off by default, on purpose.** Handing the text of your documents to another
+program should be switched on deliberately rather than inherited from an
+installer, the same reason shadow mode is the default. With it off, ordo goes by
+your rules, then by the words in the document, then to triage.
 
 **The model never names a destination.** It picks one value from an enum
 generated from your `[[categories]]`, so a folder you did not declare is a

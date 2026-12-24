@@ -10,8 +10,9 @@ comando está escrito.
 
 ## O que sai desta máquina
 
-**Por padrão: nada.** A classificação fica desligada até você ligar, e com ela
-desligada o ordo não abre socket nenhum.
+**Por padrão: nada.** O ordo lê o documento nesta máquina para separá-lo pelas
+palavras que estão nele. Nenhum modelo é consultado até você ligar o `[classify]`, e
+com ele desligado o ordo não abre socket nenhum.
 
 | Configuração | O que sai |
 |---|---|
@@ -19,7 +20,8 @@ desligada o ordo não abre socket nenhum.
 | `provider = "local"` | Nada sai da máquina. O Ollama escuta em loopback, e um provedor `local` apontado para outro lugar é erro de configuração. |
 | `provider = "remote"` | Os quatro campos abaixo, redigidos, para o host que você nomeou — e só depois de você ter rodado `ordo consent`. |
 
-Para um provedor remoto, uma requisição por arquivo que nenhuma regra casou:
+Para um provedor remoto, uma requisição por arquivo que nem uma regra nem as
+palavras dele decidiram:
 
 | Enviado | Não enviado |
 |---|---|

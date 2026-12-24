@@ -1,7 +1,7 @@
 """The cascade: cheapest layer first, triage as the floor.
 
-Guards, then rules, then — if one is configured — content, then triage.  Each
-layer either answers or declines, and the last word always belongs to triage.
+Guards, then rules, then content, then triage.  Each layer either answers or
+declines, and the last word always belongs to triage.
 
 The guards come first because they are about whether a file should be
 *considered at all*, which is a different question from where it belongs.  A
@@ -9,9 +9,9 @@ half-finished download has no correct destination; the answer is to leave it
 alone until it stops changing.
 
 Rules come before content for a reason that is about cost rather than quality:
-a rule is a regular expression against a name, and content classification reads
-the file, runs a parser and asks a model.  When the cheap layer is certain,
-paying for the expensive one buys nothing.
+a rule is a regular expression against a name, and the content layer reads the
+file, runs a parser and, if one is configured, asks a model.  When the cheap
+layer is certain, paying for the expensive one buys nothing.
 
 **This module knows nothing about classification.**  The content layer arrives
 through the `ContentLayer` protocol below, which is why `ordo.pipeline` does

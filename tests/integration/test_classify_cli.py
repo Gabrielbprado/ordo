@@ -110,6 +110,53 @@ class TestStats:
         assert invoke("history") == before
 
 
+class TestWordsRightAfterInit:
+    """No rule written, no option set, nothing downloaded."""
+
+    LEASE = (
+        "CONTRATO DE LOCAÇÃO RESIDENCIAL\nLOCADOR: A\nLOCATÁRIO: B\n"
+        "CLÁUSULA PRIMEIRA - DO OBJETO\nFica eleito o foro da comarca.\n"
+    )
+
+    def test_a_document_is_filed_and_explain_says_which_words_did_it(self, home: Path) -> None:
+        initialized(home)
+        config = home / ".config" / "ordo" / "config.toml"
+        body = config.read_text(encoding="utf-8")
+        config.write_text(body.replace('mode = "shadow"', 'mode = "auto"'), encoding="utf-8")
+        source = downloads(home, "scan0001.txt", self.LEASE)
+
+        invoke("run", str(source))
+
+        assert not source.exists()
+        filed = [one for one in home.rglob("*scan0001.txt") if one.is_file()]
+        assert [one.parent.name for one in filed] == ["contratos"]
+        explained = " ".join(invoke("explain", "1").split())
+        assert "words found in the document" in explained
+        assert "Contrato de locação" in explained
+
+    def test_a_document_nothing_settles_waits_in_triage(self, home: Path) -> None:
+        initialized(home)
+        invoke("run", str(downloads(home, "carta.txt", "Oi, tudo bem? Até semana que vem.\n")))
+        assert "nothing could be decided from the content" in " ".join(
+            invoke("explain", "1").split()
+        )
+
+    @pytest.mark.parametrize("classify", [False, True])
+    def test_a_link_is_refused_with_a_message(self, home: Path, classify: bool) -> None:
+        """`--force` skips the guard, so reading the file is what refuses it."""
+        initialized(home, classify=classify)
+        target = home / "contrato.txt"
+        target.write_text(self.LEASE, encoding="utf-8")
+        link = home / "Downloads" / "link.txt"
+        link.symlink_to(target)
+
+        result = runner.invoke(app, ["run", str(link), "--force"])
+
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert (link.is_symlink(), target.exists()) == (True, True)
+
+
 class TestClassificationInDoctor:
     def test_it_says_classification_is_off_and_how_to_turn_it_on(self, home: Path) -> None:
         initialized(home)

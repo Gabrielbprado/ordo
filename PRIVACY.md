@@ -10,8 +10,9 @@ command is given.
 
 ## What leaves this machine
 
-**By default: nothing.** Classification is off until you turn it on, and with
-it off ordo never opens a socket.
+**By default: nothing.** ordo reads a document on this machine to file it by the
+words in it. No model is asked until you turn `[classify]` on, and with it off ordo
+never opens a socket.
 
 | Configuration | What leaves |
 |---|---|
@@ -19,7 +20,8 @@ it off ordo never opens a socket.
 | `provider = "local"` | Nothing leaves the machine. Ollama listens on loopback, and a `local` provider pointed anywhere else is a configuration error. |
 | `provider = "remote"` | The four fields below, redacted, to the host you named — and only after you have run `ordo consent`. |
 
-For a remote provider, one request per file that no rule matched:
+For a remote provider, one request per file that neither a rule nor the words
+in it settled:
 
 | Sent | Not sent |
 |---|---|

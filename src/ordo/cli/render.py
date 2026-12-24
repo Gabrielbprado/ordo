@@ -51,6 +51,7 @@ _STATE_STYLES = {
 
 _SOURCE_LABELS = {
     "rule": "rule",
+    "keywords": "words in the document",
     "cache": "cache",
     "neighbours": "resemblance",
     "llm_local": "local model",

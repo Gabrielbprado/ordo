@@ -93,8 +93,9 @@ def render_config(
     if rules:
         lines += [
             "# Deterministic rules: the cheapest layer of the cascade. Whatever a rule",
-            "# settles, the classifier never has to look at. They are evaluated in the",
-            "# order they appear, and the first one that matches decides.",
+            "# settles, ordo never has to open the file for. They are evaluated in the",
+            "# order they appear, and the first one that matches decides. When none",
+            "# does, ordo reads the document and files it if its words settle it.",
             "",
         ]
         for name, category, extensions in rules:
@@ -148,11 +149,12 @@ def render_config(
         "# off until you say otherwise. `ordo doctor` lists what is installed.",
         "allow_plugins = false",
         "",
-        "# Asking a local model where a file belongs, when no rule matched.",
+        "# Asking a local model where a file belongs, when neither a rule nor the",
+        "# words in the document settled it.",
         "#",
-        "# Off by default, on purpose: a feature that reads your documents",
-        "# should be switched on deliberately. With this off, ordo behaves",
-        "# exactly as it did before it could classify anything — rules, then",
+        "# Off by default. ordo already files the common documents by the words",
+        "# in them, on this machine and with nothing installed; a model gets only",
+        "# what those words did not settle, and with this off that goes to",
         "# triage. Turning it on needs Ollama running and the model pulled.",
         "[classify]",
         "",

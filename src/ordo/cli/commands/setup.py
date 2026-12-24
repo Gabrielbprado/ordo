@@ -160,10 +160,10 @@ def _report_classifier_availability() -> None:
         )
     else:
         console.print(
-            "[yellow]•[/yellow] Ollama not found. The deterministic rules already work, "
-            "and anything they cannot place goes to triage. Install Ollama and set "
-            "[bold]enabled = true[/bold] under [bold]\\[classify][/bold] to have a local "
-            "model read those files instead."
+            "[yellow]•[/yellow] Ollama not found, and not needed: ordo files by your rules "
+            "and by the words in common documents, and what they do not settle goes to "
+            "triage. Install Ollama and set [bold]enabled = true[/bold] under "
+            "[bold]\\[classify][/bold] to have a local model read those files instead."
         )
 
 
@@ -324,20 +324,21 @@ def _check_extraction(config: Config) -> list[Check]:
 def _check_classification(config: Config) -> list[Check]:
     """Report whether a model is configured, and whether it can be reached.
 
-    Never fatal.  With classification off, ordo works exactly as it did before
-    it existed; with it on and the daemon down, every file goes to triage with
-    a reason recorded.  Neither is a broken installation, and `doctor` should
-    not say a thing is wrong when the answer is "then rules do the work".
+    Never fatal.  With it off, ordo files by rule and by the words in the
+    document; with it on and the daemon down, what those leave goes to triage
+    with a reason recorded.  Neither is a broken installation, and `doctor`
+    should not say a thing is wrong when the rest of the cascade does the work.
     """
     section = config.classify
     if not section.enabled:
+        words = "then by the words in the document, " if config.extract.enabled else ""
         return [
             Check(
                 "classification",
                 ok=True,
                 detail=(
-                    "off; files are routed by rule, then triage. "
-                    "Set enabled = true under [classify] to have a local model read them."
+                    f"off; files are routed by rule, {words}then triage. "
+                    "Set enabled = true under [classify] to have a local model read the rest."
                 ),
                 fatal=False,
             )

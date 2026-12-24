@@ -1,7 +1,7 @@
 """The values that flow through the pipeline.
 
-A `Decision` is deliberately *not* a path.  Every layer of the cascade — rules
-today, a cache and a classifier later — produces the same shape: a category
+A `Decision` is deliberately *not* a path.  Every layer of the cascade — rules,
+keywords, a cache, a classifier — produces the same shape: a category
 slug drawn from a closed set, plus the fields needed to name the file.  Turning
 that into a filesystem path is the planner's job, and only the planner's, which
 is what keeps a future LLM layer from being able to name a destination.
@@ -19,7 +19,9 @@ __all__ = ["Decision", "DecisionSource", "FileCandidate"]
 #: Which layer of the cascade produced a decision.  Recorded in the journal so
 #: `ordo explain` can say why a file went where it did, and `ordo stats` can
 #: show how often the expensive layers are needed at all.
-DecisionSource = Literal["rule", "cache", "neighbours", "llm_local", "llm_remote", "fallback"]
+DecisionSource = Literal[
+    "rule", "keywords", "cache", "neighbours", "llm_local", "llm_remote", "fallback"
+]
 
 
 @dataclass(frozen=True, slots=True)

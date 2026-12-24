@@ -66,13 +66,13 @@ def run_command(context: AppContext, path: Path, *, dry_run: bool, force: bool =
     _apply_retention(context, config)
     candidate = FileCandidate.from_path(path)
     content = build_content_layer(config, context.journal, state_dir=context.state_dir)
-    outcome = route(candidate, config, content=content)
-    decision = outcome.decision
 
     try:
+        outcome = route(candidate, config, content=content)
+        decision = outcome.decision
         operation = plan_operation(candidate, decision, config, content_hash=outcome.content_hash)
     except OrdoError as exc:
-        # `OrdoError` rather than `SafetyError`: planning hashes the file, so an
+        # `OrdoError` rather than `SafetyError`: both steps read the file, so an
         # unreadable source raises `FileSystemError`, which is not a
         # `SafetyError` and used to escape to `main()` instead of exiting here.
         error(str(exc))

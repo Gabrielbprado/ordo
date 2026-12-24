@@ -234,6 +234,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   own. Half the templates are held out, so a classifier is not tuned on what it is scored
   on. Synthetic scores are not real-world accuracy. Development tooling: it is not part
   of the installed package. ([#3](https://github.com/Gabrielbprado/ordo/issues/3))
+- **Common documents are filed by the words in them, with no model.** Receipts,
+  bills, statements, contracts, identity documents and manuals, in Portuguese and
+  English, right after `ordo init`. Your rules still come first, and what the
+  words do not settle goes to triage, or to the model if you turned one on.
+  `ordo explain` names the words that decided. In `auto` mode this moves files
+  that used to wait in triage. ordo now also reads documents while
+  `[classify] enabled = false`, on this machine only, and a scanned PDF goes
+  through OCR, which can take up to `[extract] timeout_seconds`. Set
+  `[extract] enabled = false` to go by rules alone.
+  ([#4](https://github.com/Gabrielbprado/ordo/issues/4))
 
 ### Changed
 

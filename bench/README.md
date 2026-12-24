@@ -54,8 +54,8 @@ What keeps the figures honest:
 - **Read each language, not only the total.** A classifier that files everything in one
   language and almost nothing in the other still has a fair total.
 
-Where ordo starts from, without a language model (`python -m bench.score --held-out`, seed
-0, five documents per template, held-out templates only):
+Where ordo started from, before it filed documents by their words (held-out templates,
+seed 0, five documents per template):
 
 | | documents | correct | wrong | triage | distractors | distractors filed |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -63,8 +63,14 @@ Where ordo starts from, without a language model (`python -m bench.score --held-
 | English | 70 | 0 (0.0%) | 0 (0.0%) | 70 (100.0%) | 30 | 0 (0.0%) |
 | **total** | 140 | 0 (0.0%) | 0 (0.0%) | 140 (100.0%) | 60 | 0 (0.0%) |
 
-That is the default configuration doing what it says: its rules look at the file's type,
-and no document type has a rule, so every document waits in triage.
+Its rules look at the file's type, and no document type has a rule, so every document
+waited in triage.
+
+The default classifier, `ordo_today`, is the code `ordo run` goes through, with the
+configuration `ordo init` writes and no model: the rules, then the keywords of
+`src/ordo/classify/keywords.py`. Those were chosen by reading the tuning templates and
+no held-out one, so a score on the tuning part is optimistic and is not one to quote.
+`reading` always scores zero there, because `ordo init` suggests no category for it.
 
 ## What is in the corpus
 
