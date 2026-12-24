@@ -11,6 +11,7 @@ journal before the move happened — not to somewhere a caller chose now.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,8 +30,8 @@ class UndoResult:
     operation_id: int
     reversed_: bool
     restored_to: Path | None = None
-    #: Where a file is still sitting because another program put it there
-    #: while the original was being restored.
+    #: Where a file is still sitting because another program changed it while
+    #: the original was being restored, or may still be writing to it.
     left_at: Path | None = None
     refusal: str | None = None
 
@@ -82,6 +83,9 @@ def _undo_move(record: OperationRecord, *, journal: Journal) -> UndoResult:
             current,
             record.source_path,
             allowed_roots=[destination_root],
+            # Some disks cannot say whether a file is in use, and undo has to
+            # work there too.  The file goes back, and the other one stays.
+            copy_if_in_use=True,
         )
     except (SafetyError, OrdoError) as exc:
         return UndoResult(record.id, reversed_=False, refusal=str(exc))
@@ -119,4 +123,9 @@ def _undo_deduplication(record: OperationRecord, *, journal: Journal) -> UndoRes
         return UndoResult(record.id, reversed_=False, refusal=str(exc))
 
     journal.mark_undone(record.id)
-    return UndoResult(record.id, reversed_=True, restored_to=restored)
+    return UndoResult(
+        record.id,
+        reversed_=True,
+        restored_to=restored,
+        left_at=record.trash_path if os.path.lexists(record.trash_path) else None,
+    )

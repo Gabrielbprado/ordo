@@ -655,7 +655,11 @@ def _check_journal(context: AppContext, config: Config) -> list[Check]:
                     f"{len(report.completed)} completed, "
                     f"{len(report.rolled_back)} rolled back, "
                     f"{len(report.unresolved)} unresolved"
-                    + (f". Changed since, so left alone: {', '.join(left)}" if left else "")
+                    + (
+                        f". Changed since, or maybe still in use, so left alone: {', '.join(left)}"
+                        if left
+                        else ""
+                    )
                 ),
             )
         )

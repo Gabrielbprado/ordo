@@ -51,8 +51,8 @@ class ExecutionResult:
     moved: bool
     final_path: Path | None
     deduplicated: bool = False
-    #: The move succeeded, but another program had replaced the original by
-    #: then, so what is at the old path was left there.
+    #: The move succeeded, but another program had changed the original by
+    #: then, or may still write to it, so what is at the old path was left there.
     source_left: bool = False
     error: str | None = None
 

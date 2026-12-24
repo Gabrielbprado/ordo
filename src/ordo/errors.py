@@ -62,6 +62,13 @@ class SourceChangedError(FileSystemError):
     """
 
 
+class SourceInUseError(SourceChangedError):
+    """Another program may still be writing to the file, or ordo cannot tell.
+
+    Raised instead of removing it, because what is written next would be lost.
+    """
+
+
 class TrashError(OrdoError):
     """A file could not be moved to the XDG trash."""
 

@@ -263,7 +263,9 @@ def _scan_file(
         path.name,
         decision.category,
         Text(state, style=state_style(state)),
-        shorten(destination),
+        # A failure has no destination to show, so this says why instead,
+        # like a file that could not be planned above.
+        result.error or shorten(destination),
     )
 
 
