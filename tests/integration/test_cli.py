@@ -106,9 +106,7 @@ class TestInit:
         assert "[classify]" in without_ollama
         assert "enabled = true" in without_ollama
 
-        monkeypatch.setattr(
-            "ordo.cli.commands.setup.shutil.which", lambda _name: "/usr/bin/ollama"
-        )
+        monkeypatch.setattr("ordo.cli.commands.setup.shutil.which", lambda _name: "/usr/bin/ollama")
         with_ollama = invoke("init", "--yes", "--force")
         assert "[classify]" in with_ollama
         assert "enabled = true" in with_ollama
