@@ -299,6 +299,6 @@ def test_doctor_follows_the_configured_disposal(
     assert result.exit_code == 0, result.output
     assert not source.exists()
     assert (documents / "nota.pdf").read_bytes() == CONTENT
-    trash = other_fs.parent / f".Trash-{os.getuid()}" / "files"
+    trash = other_fs / f".Trash-{os.getuid()}" / "files"
     kept = [path.read_bytes() for path in trash.glob("scan*.pdf")]
     assert kept == ([CONTENT] if disposal == "trash" else [])

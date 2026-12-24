@@ -1,55 +1,83 @@
 """Shared fixtures.
 
-The one that matters here is `other_fs`: several guarantees in ordo only hold
-if the cross-filesystem code path is exercised for real, and mocking `st_dev`
-would test the mock rather than the kernel.  `/dev/shm` is a tmpfs on every
-Linux system we target, including GitHub's runners, so it gives us a genuine
-second device without needing privileges to mount anything.
+Two matter here.  `other_fs`: several guarantees in ordo only hold if the
+cross-filesystem code path is exercised for real, and mocking `st_dev` would
+test the mock rather than the kernel.  `/dev/shm` is a tmpfs on every Linux
+system we target, including GitHub's runners, so it gives us a genuine second
+device without needing privileges to mount anything.
+
+And `trash_mounts`, which every test gets: the trash code under test is the
+real one, and whoever runs the tests has a real trash too.  It keeps the two
+apart.
 """
 
 from __future__ import annotations
 
 import os
-import shutil
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
+
+from ordo import trash
 
 TMPFS = Path("/dev/shm")
 
 
+@pytest.fixture(autouse=True)
+def trash_mounts(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> Iterator[list[Path]]:
+    """Fail a test that would use a trash outside its temporary folders.
+
+    The home trash is under `tmp_path` unless the test says otherwise.  The
+    directories in the list this yields stand for the top of a mount, which is
+    where the trash of another filesystem goes.  Anything else fails before a
+    file or a directory is created, so there is never anything to clean up in
+    a trash that the tests did not make.
+    """
+    mounts: list[Path] = []
+    top_directory, reserve = trash._top_directory, trash._reserve
+
+    def refuse(where: Path) -> NoReturn:
+        pytest.fail(
+            f"this test would use the trash in {where}, outside its temporary folders; "
+            "keep its files under `tmp_path` or `other_fs`, and XDG_DATA_HOME under `tmp_path`"
+        )
+
+    def top_of_a_test_mount(path: Path) -> Path:
+        for mount in mounts:
+            if path.resolve().is_relative_to(mount):
+                return mount
+        refuse(top_directory(path))
+
+    def reserve_in_a_test_trash(trash_root: Path, name: str) -> tuple[Path, Path]:
+        temporary = [tmp_path_factory.getbasetemp().resolve(), *mounts]
+        if not any(trash_root.resolve().is_relative_to(folder) for folder in temporary):
+            refuse(trash_root)
+        return reserve(trash_root, name)
+
+    # Its own patcher, so that a test undoing its patches keeps these.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data-home"))
+        patch.setattr(trash, "_top_directory", top_of_a_test_mount)
+        patch.setattr(trash, "_reserve", reserve_in_a_test_trash)
+        yield mounts
+
+
 @pytest.fixture
-def other_fs() -> Iterator[Path]:
+def other_fs(trash_mounts: list[Path]) -> Iterator[Path]:
     """Yield a directory on a different filesystem than pytest's `tmp_path`.
 
-    Cleans up after itself, including the `.Trash-$uid` directory the trash
-    code may create at the mount root — tests must not leave debris on a
-    shared mount.
+    For the trash code it is the top of that filesystem, so a trash made there
+    is inside it and goes away with it.
     """
     if not TMPFS.is_dir() or not os.access(TMPFS, os.W_OK):
         pytest.skip("no writable tmpfs at /dev/shm to act as a second filesystem")
 
-    media_trash = TMPFS / f".Trash-{os.getuid()}"
-    pre_existing = media_trash.exists()
-    before: set[Path] = set()
-    if pre_existing:
-        before = set(media_trash.rglob("*"))
-
     with tempfile.TemporaryDirectory(dir=TMPFS, prefix="ordo-test-") as raw:
-        directory = Path(raw)
+        directory = Path(raw).resolve()
         if directory.stat().st_dev == Path(tempfile.gettempdir()).stat().st_dev:
             pytest.skip("/dev/shm is on the same device as the temp directory")
-        try:
-            yield directory
-        finally:
-            if not pre_existing:
-                shutil.rmtree(media_trash, ignore_errors=True)
-            elif media_trash.exists():
-                for path in sorted(media_trash.rglob("*"), reverse=True):
-                    if path not in before:
-                        if path.is_dir() and not path.is_symlink():
-                            path.rmdir()
-                        else:
-                            path.unlink(missing_ok=True)
+        trash_mounts.append(directory)
+        yield directory
