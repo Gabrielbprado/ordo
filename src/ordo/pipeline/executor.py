@@ -51,6 +51,9 @@ class ExecutionResult:
     moved: bool
     final_path: Path | None
     deduplicated: bool = False
+    #: The move succeeded, but another program had replaced the original by
+    #: then, so what is at the old path was left there.
+    source_left: bool = False
     error: str | None = None
 
     @property
@@ -183,4 +186,5 @@ def apply_operation(
         moved=True,
         final_path=outcome.destination,
         deduplicated=outcome.deduplicated,
+        source_left=outcome.source_left,
     )

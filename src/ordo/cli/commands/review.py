@@ -17,7 +17,14 @@ from rich.table import Table
 from rich.text import Text
 
 from ordo.cli.context import AppContext
-from ordo.cli.render import console, error, operations_table, queue_table, shorten
+from ordo.cli.render import (
+    console,
+    error,
+    operations_table,
+    queue_table,
+    shorten,
+    warn_source_left,
+)
 from ordo.errors import OrdoError
 from ordo.journal.store import OperationRecord, OperationState
 from ordo.pipeline.approval import (
@@ -192,6 +199,8 @@ def undo_command(
             console.print(
                 f"[green]✓[/green] #{record.id} restored to {shorten(result.restored_to)}"  # type: ignore[arg-type]
             )
+            if result.left_at is not None:
+                warn_source_left(result.left_at)
         else:
             console.print(f"[yellow]•[/yellow] #{record.id} not undone: {result.refusal}")
 
@@ -407,6 +416,8 @@ def _report(result: ApprovalResult) -> int:
         console.print(
             f"[green]✓[/green] #{result.operation_id} {verb} → {shorten(result.final_path)}"  # type: ignore[arg-type]
         )
+        if result.left_at is not None:
+            warn_source_left(result.left_at)
     elif result.outcome == "in_place":
         console.print(
             f"[dim]•[/dim] #{result.operation_id} already in place at "

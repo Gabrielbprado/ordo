@@ -19,6 +19,10 @@ The guarantees implemented here:
   A crash at any point leaves the content readable in at least one location.
 * **Never delete without proof.**  The source of a cross-device move is
   removed only after the destination's hash has been verified to match.
+* **Never remove somebody else's file.**  Just before the source is removed its
+  name is looked up again, and it is removed only if it still leads to the file
+  that was opened and hashed.  See `confirm_removable` for what that check can
+  and cannot see.
 * **Never mistake a file for its own duplicate.**  Matching content is only a
   duplicate when it is a second file.  Two names for one file are recognised by
   device and inode, and neither name is removed.
@@ -34,10 +38,17 @@ import uuid
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Literal, Protocol
 
-from ordo.errors import FileSystemError, PathEscapeError, SafetyError, SymlinkError
+from ordo.errors import (
+    FileSystemError,
+    PathEscapeError,
+    SafetyError,
+    SourceChangedError,
+    SymlinkError,
+)
 from ordo.safety.forbidden import forbidden_reason
 from ordo.safety.paths import numbered_variants
 from ordo.trash import trash_file
@@ -47,6 +58,7 @@ __all__ = [
     "MoveClaim",
     "MoveOutcome",
     "SourceDisposal",
+    "confirm_removable",
     "ensure_directory",
     "fd_path",
     "hash_bytes",
@@ -134,6 +146,9 @@ class MoveOutcome:
     #: The destination already *is* the source, so nothing was moved, removed
     #: or trashed.  `destination` is the name it was found under.
     already_in_place: bool = False
+    #: The file is at `destination`, and something else is at `source`: another
+    #: program changed or replaced it during the move, so it was not removed.
+    source_left: bool = False
 
 
 def open_regular_file(path: Path) -> int:
@@ -258,11 +273,69 @@ def _open_destination_directory(directory: Path, allowed_roots: Sequence[Path]) 
     return dir_fd
 
 
-def _existing_entry(name: str, dir_fd: int) -> os.stat_result | None:
+def _existing_entry(name: str, dir_fd: int | None) -> os.stat_result | None:
     try:
         return os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
     except FileNotFoundError:
         return None
+
+
+def confirm_removable(
+    source: Path,
+    source_info: os.stat_result,
+    kept_at: Path,
+    kept: os.stat_result,
+    *,
+    dir_fd: int | None = None,
+) -> None:
+    """Raise unless `source` can go without losing anything.
+
+    To be called right before the source is removed.  `source_info` is the
+    `fstat` of a descriptor the caller keeps open meanwhile, so that its inode
+    number cannot be handed to a new file.  `kept` is the file at `kept_at`,
+    which was verified to hold the same content; `dir_fd` is its directory, for
+    a caller that has it open.
+
+    Raises `SourceChangedError` if the source is another file by now, or was
+    written to, and `FileSystemError` if what changed is the file being kept.
+    When both names lead to one file, a write through either is there under the
+    other, so only its identity matters.
+
+    Linux has no call that removes a name only if it still leads to a given
+    file.  A replacement that lands between this check and the `unlink` or
+    `rename` right after it is therefore not seen, which is why the source is
+    looked at last.  Writes are noticed by size and timestamps, so one made
+    through a memory mapping that the kernel has not timestamped yet is not
+    seen either.
+    """
+    linked = os.path.samestat(kept, source_info)
+    try:
+        found = _existing_entry(str(kept_at) if dir_fd is None else kept_at.name, dir_fd)
+        current = source.lstat()
+    except FileNotFoundError as exc:
+        msg = f"{source} is no longer there"
+        raise SourceChangedError(msg) from exc
+    except OSError as exc:
+        msg = f"cannot check {source} before removing it: {exc.strerror}"
+        raise FileSystemError(msg) from exc
+
+    if found is None or not _is_same_file(found, kept, unedited=not linked):
+        msg = f"{kept_at} was changed by another program; {source} was left in place"
+        raise FileSystemError(msg)
+    if not _is_same_file(current, source_info, unedited=not linked) or (
+        # Catches a write that put the old mtime back.  Only here, because the
+        # copy's own ctime moves when its temporary name is dropped.
+        not linked and current.st_ctime_ns != source_info.st_ctime_ns
+    ):
+        msg = f"{source} was changed by another program during the move and was left in place"
+        raise SourceChangedError(msg)
+
+
+def _is_same_file(found: os.stat_result, expected: os.stat_result, *, unedited: bool) -> bool:
+    return os.path.samestat(found, expected) and (
+        not unedited
+        or (found.st_size, found.st_mtime_ns) == (expected.st_size, expected.st_mtime_ns)
+    )
 
 
 def _hash_existing(name: str, dir_fd: int) -> str | None:
@@ -285,8 +358,12 @@ def _link_from_fd(source_fd: int, name: str, dir_fd: int) -> None:
     os.link(fd_path(source_fd), name, dst_dir_fd=dir_fd, follow_symlinks=True)
 
 
-def _copy_to_temp(source_fd: int, dir_fd: int, mode: int, mtime_ns: int) -> str:
-    """Copy the source into a temporary file in `dir_fd` and return its name.
+def _copy_to_temp(
+    source_fd: int, dir_fd: int, mode: int, mtime_ns: int
+) -> tuple[str, os.stat_result]:
+    """Copy the source into a temporary file in `dir_fd`.
+
+    Returns its name, and what it is, so it can be recognised later.
 
     This is the cross-device path, and it is where a full destination shows up:
     `ENOSPC` lands on one of the writes below, and `EDQUOT` on a quota'd home
@@ -317,16 +394,17 @@ def _copy_to_temp(source_fd: int, dir_fd: int, mode: int, mtime_ns: int) -> str:
         os.fchmod(fd, mode & 0o777)
         os.utime(fd, ns=(mtime_ns, mtime_ns))
         os.fsync(fd)
+        info = os.fstat(fd)
     except OSError as exc:
         os.close(fd)
         _discard_entry(temp_name, dir_fd)
         msg = f"cannot copy to the destination filesystem: {exc.strerror}"
         raise FileSystemError(msg) from exc
     os.close(fd)
-    return temp_name
+    return temp_name, info
 
 
-def _discard_entry(name: str, dir_fd: int) -> None:
+def _discard_entry(name: str, dir_fd: int, placed: os.stat_result | None = None) -> None:
     """Roll back an entry we created, without letting the cleanup hide the cause.
 
     Only ever called while the source is still intact and an error is about to
@@ -335,8 +413,16 @@ def _discard_entry(name: str, dir_fd: int) -> None:
     reported — but reporting *that* would replace a precise cause ("no space
     left on device") with a confusing one, and `reconcile` sweeps leftovers
     anyway.
+
+    A name the user can see may have been taken over since, so for those
+    `placed` says what ordo put there, and anything else is left alone.  Only
+    the temporary names, which nobody else uses, go without it.
     """
     with suppress(OSError):
+        if placed is not None:
+            found = _existing_entry(name, dir_fd)
+            if found is None or not _is_same_file(found, placed, unedited=True):
+                return
         os.unlink(name, dir_fd=dir_fd)
 
 
@@ -390,6 +476,11 @@ def safe_move(
     name that could be removed without losing the content, but somebody chose to
     have both, and the file is already where it was going.
 
+    If another program changes or replaces the source meanwhile, what is there
+    now is left alone.  A move that already placed the file still succeeds,
+    with `source_left` set; a de-duplication, which places nothing, raises
+    `SourceChangedError`.
+
     `on_claim` is called with each step just before it is taken, so the caller
     can record it.  If it raises, that step is not taken.
 
@@ -430,14 +521,20 @@ def safe_move(
                         and existing.st_size == size
                         and _hash_existing(candidate, dir_fd) == digest
                     ):
-                        os.close(source_fd)
-                        source_fd = -1
                         final = destination.parent / candidate
                         trashed = _dispose(
                             source,
                             on_duplicate_disposal,
                             MoveClaim(final, deduplicated=True),
                             on_claim,
+                            partial(
+                                confirm_removable,
+                                source,
+                                source_info,
+                                final,
+                                existing,
+                                dir_fd=dir_fd,
+                            ),
                         )
                         return MoveOutcome(
                             source=source,
@@ -457,7 +554,7 @@ def safe_move(
                 claim = MoveClaim(final, deduplicated=False)
                 if on_claim is not None:
                     on_claim(claim)
-                placed = _place(
+                created = _place(
                     source_fd=source_fd,
                     candidate=candidate,
                     dir_fd=dir_fd,
@@ -465,8 +562,15 @@ def safe_move(
                     mode=source_info.st_mode,
                     mtime_ns=source_info.st_mtime_ns,
                 )
-                if not placed:
+                if created is None:
                     continue  # lost the race for this name; try the next one
+
+                # Asked of the files rather than of `same_device`: two mounts of
+                # one filesystem share a device number and still need a copy, and
+                # some network filesystems number a file by its name, so that a
+                # link does not look like one.  Those are verified like copies.
+                placed = _existing_entry(candidate, dir_fd) or created
+                linked = os.path.samestat(placed, source_info)
 
                 # Durability of the *name*, not the content: the entry is what
                 # a crash from here on must find.  It can still fail — EIO, or
@@ -474,22 +578,39 @@ def safe_move(
                 try:
                     os.fsync(dir_fd)
                 except OSError as exc:
-                    _discard_entry(candidate, dir_fd)
+                    _discard_entry(candidate, dir_fd, created)
                     msg = f"cannot flush the destination directory: {exc.strerror}"
                     raise FileSystemError(msg) from exc
 
-                if not same_device:
+                if not linked:
                     verified = _hash_existing(candidate, dir_fd)
                     if verified != digest:
-                        _discard_entry(candidate, dir_fd)
+                        _discard_entry(candidate, dir_fd, created)
                         msg = f"copy of {source} to {final} did not verify; source left in place"
                         raise FileSystemError(msg)
 
-                os.close(source_fd)
-                source_fd = -1
-                trashed = _dispose(
-                    source, "unlink" if same_device else cross_fs_source_disposal, claim, on_claim
-                )
+                source_left = False
+                trashed = None
+                try:
+                    trashed = _dispose(
+                        source,
+                        "unlink" if linked else cross_fs_source_disposal,
+                        claim,
+                        on_claim,
+                        partial(
+                            confirm_removable,
+                            source,
+                            # Linking changed the source's own ctime.
+                            created if os.path.samestat(created, source_info) else source_info,
+                            final,
+                            placed,
+                            dir_fd=dir_fd,
+                        ),
+                    )
+                except SourceChangedError:
+                    # The file that was asked for is at the destination, and
+                    # may exist nowhere else by now, so the move stands.
+                    source_left = os.path.lexists(source)
 
                 return MoveOutcome(
                     source=source,
@@ -498,10 +619,11 @@ def safe_move(
                     hash_algorithm=HASH_ALGORITHM,
                     size_bytes=size,
                     mtime_ns=source_info.st_mtime_ns,
-                    cross_filesystem=not same_device,
+                    cross_filesystem=not linked,
                     deduplicated=False,
                     renamed_to_avoid_collision=attempt > 0,
                     trash_path=trashed,
+                    source_left=source_left,
                 )
 
             msg = f"no free name for {destination} after {max_collisions} attempts"
@@ -509,8 +631,7 @@ def safe_move(
         finally:
             os.close(dir_fd)
     finally:
-        if source_fd >= 0:
-            os.close(source_fd)
+        os.close(source_fd)
 
 
 def _place(
@@ -521,10 +642,10 @@ def _place(
     same_device: bool,
     mode: int,
     mtime_ns: int,
-) -> bool:
-    """Put the source's content at `dir_fd/candidate`.
+) -> os.stat_result | None:
+    """Put the source's content at `dir_fd/candidate`, and return the file used.
 
-    Returns `False` if the name was taken between the check and the attempt,
+    Returns `None` if the name was taken between the check and the attempt,
     which means the caller should try the next candidate.  Raises on anything
     else.
     """
@@ -532,7 +653,7 @@ def _place(
         try:
             _link_from_fd(source_fd, candidate, dir_fd)
         except FileExistsError:
-            return False
+            return None
         except OSError as exc:
             # EXDEV here would mean st_dev lied; fall through to the copy path
             # rather than trusting the stat over the kernel's own answer.
@@ -540,14 +661,14 @@ def _place(
                 msg = f"cannot link into place: {exc.strerror}"
                 raise FileSystemError(msg) from exc
         else:
-            return True
+            return os.fstat(source_fd)
 
-    temp_name = _copy_to_temp(source_fd, dir_fd, mode, mtime_ns)
+    temp_name, copied = _copy_to_temp(source_fd, dir_fd, mode, mtime_ns)
     try:
         os.link(temp_name, candidate, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
     except FileExistsError:
         _discard_entry(temp_name, dir_fd)
-        return False
+        return None
     except OSError as exc:
         _discard_entry(temp_name, dir_fd)
         msg = f"cannot link temporary copy into place: {exc.strerror}"
@@ -556,7 +677,7 @@ def _place(
     # it and nothing more.  Failing to drop it would fail a move that already
     # succeeded, so it is left to `reconcile`'s sweep instead.
     _discard_entry(temp_name, dir_fd)
-    return True
+    return copied
 
 
 def _dispose(
@@ -564,10 +685,13 @@ def _dispose(
     disposal: SourceDisposal,
     claim: MoveClaim,
     on_claim: Callable[[MoveClaim], None] | None,
+    confirm: Callable[[], None],
 ) -> Path | None:
     """Remove the source once its content is safe at the destination.
 
     Returns where it went if it was trashed, so undo can find it again.
+    `confirm` raises if the source is no longer the file that was checked.  It
+    is called last, after anything that takes time.
     """
 
     def announce(trashed_path: Path | None = None) -> None:
@@ -575,9 +699,11 @@ def _dispose(
             on_claim(replace(claim, trash_path=trashed_path))
 
     if disposal == "trash":
-        return trash_file(source, before_move=announce).trashed_path
+        confirm()  # before anything looks at the name to pick a trash for it
+        return trash_file(source, before_move=announce, confirm=confirm).trashed_path
     if claim.deduplicated:
         announce()
+    confirm()
     try:
         source.unlink()
     except OSError as exc:

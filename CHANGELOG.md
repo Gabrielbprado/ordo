@@ -278,6 +278,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A file that changes while it is being moved is kept.** ordo looks at the
+  original again right before removing it. If another program has changed or
+  replaced it in the meantime, what is there now stays there and the output
+  says so. The version that was moved is at the destination as usual. The same
+  goes for `ordo undo`, `ordo review` and `ordo doctor`.
 - **Undo after an interrupted run leaves your own files where they were.** The
   journal now records whether ordo placed a file or found an identical one
   already there, so a file that was in the destination before the run stays

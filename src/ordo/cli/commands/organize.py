@@ -10,7 +10,15 @@ from rich.text import Text
 
 from ordo.classify.layer import build_content_layer
 from ordo.cli.context import AppContext
-from ordo.cli.render import console, decision_panel, error, shorten, state_style, warn
+from ordo.cli.render import (
+    console,
+    decision_panel,
+    error,
+    shorten,
+    state_style,
+    warn,
+    warn_source_left,
+)
 from ordo.config.models import Config, WatchFolder
 from ordo.errors import OrdoError
 from ordo.pipeline.decision import FileCandidate
@@ -81,6 +89,8 @@ def run_command(context: AppContext, path: Path, *, dry_run: bool, force: bool =
     if result.moved:
         verb = "de-duplicated" if result.deduplicated else "moved"
         console.print(f"[green]✓[/green] {verb} → {shorten(result.record.final_path)}")
+        if result.source_left:
+            warn_source_left(result.record.source_path)
     elif result.already_in_place:
         console.print(
             f"[dim]already in place[/dim] {shorten(result.record.final_path)}; nothing was moved."
@@ -133,8 +143,8 @@ def scan_command(
 
     rows: list[tuple[str, str, Text, str]] = []
     skipped: dict[str, int] = {}
-    applied = 0
-    failures = 0
+    left: list[Path] = []
+    applied = failures = 0
     queued = declined = in_place = 0
 
     for path in sorted(directory.iterdir()):
@@ -168,6 +178,7 @@ def scan_command(
         elif result.moved:
             applied += 1
             status = Text("moved", style="green")
+            left += [path] if result.source_left else []
         else:
             # The state the journal actually holds, rather than a hardcoded
             # word: `planned` in shadow, `awaiting_approval` in assisted,
@@ -196,6 +207,7 @@ def scan_command(
         in_place=in_place,
         failures=failures,
         skipped=skipped,
+        left=left,
     )
     if rows:
         _print_next_step(context, config, directory, apply=apply, queued=queued, declined=declined)
@@ -279,6 +291,7 @@ def _print_scan(
     in_place: int,
     failures: int,
     skipped: dict[str, int],
+    left: list[Path],
 ) -> None:
     """The plan, one row per file.
 
@@ -307,6 +320,8 @@ def _print_scan(
         console.print(f"[dim]{in_place} already in place[/dim]")
     if failures:
         console.print(f"[red]{failures} failed[/red]")
+    for path in left:
+        warn_source_left(path)
 
 
 def _apply_retention(context: AppContext, config: Config) -> None:

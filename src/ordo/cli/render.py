@@ -33,6 +33,7 @@ __all__ = [
     "source_label",
     "state_style",
     "warn",
+    "warn_source_left",
 ]
 
 console = Console()
@@ -64,6 +65,20 @@ def error(message: str) -> None:
 
 def warn(message: str) -> None:
     console.print(f"[bold yellow]warning:[/bold yellow] {message}")
+
+
+def warn_source_left(path: Path) -> None:
+    """Say that a file is still at the path one was just moved away from.
+
+    `Text` for the path, which is a name somebody else chose.
+    """
+    console.print(
+        Text.assemble(
+            ("warning: ", "bold yellow"),
+            f"{shorten(path)} was changed by another program during the move, "
+            "so what is there now was left alone.",
+        )
+    )
 
 
 def shorten(path: Path, *, home: Path | None = None) -> str:
