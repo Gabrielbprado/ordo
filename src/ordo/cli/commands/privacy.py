@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +56,7 @@ from ordo.privacy.redaction import Redactor, placeholder_for
 from ordo.privacy.retention import (
     UNTOUCHED,
     PurgeRefusedError,
+    PurgeReport,
     purge_everything,
     purge_older_than,
 )
@@ -121,16 +124,25 @@ def purge_command(
     yes: bool = False,
 ) -> None:
     """Erase what ordo has recorded about your documents."""
-    journal = context.journal
-    config = context.config
+    if older_than is not None and older_than < 1:
+        error(
+            f"--older-than needs a number of days, 1 or more, not {older_than}. "
+            "Nothing was erased. To erase everything, run `ordo purge --all`."
+        )
+        raise typer.Exit(code=1)
 
-    if not everything and older_than is None:
+    journal = context.journal
+    erase: Callable[[], PurgeReport]
+    if everything:
+        scope = "everything ordo has recorded"
+        erase = partial(purge_everything, journal)
+    elif older_than is not None:
+        scope = f"anything older than {older_than} days"
+        erase = partial(purge_older_than, journal, older_than)
+    else:
         _describe_what_exists(context)
         return
 
-    scope = (
-        "everything ordo has recorded" if everything else f"anything older than {older_than} days"
-    )
     if not yes and not Confirm.ask(
         f"Erase {scope}? This cannot be undone", default=False, console=console
     ):
@@ -138,11 +150,7 @@ def purge_command(
         return
 
     try:
-        report = (
-            purge_everything(journal)
-            if everything
-            else purge_older_than(journal, older_than or config.journal.retention_days)
-        )
+        report = erase()
     except PurgeRefusedError as exc:
         error(str(exc))
         raise typer.Exit(code=1) from exc

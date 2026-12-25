@@ -517,7 +517,7 @@ def _check_retention(context: AppContext, config: Config) -> Check:
         ok=True,
         detail=(
             f"kept for {section.retention_days} days"
-            + (f"; {due} finished operation(s) will be removed on the next run" if due else "")
+            + (f"; {due} expired operation(s) will be removed on the next run" if due else "")
         ),
         fatal=False,
     )

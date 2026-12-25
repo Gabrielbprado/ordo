@@ -154,7 +154,7 @@ and they are what lets your file manager restore it.
 
 ```bash
 ordo purge                       # reports what exists; erases nothing
-ordo purge --older-than 180      # apply your retention window now
+ordo purge --older-than 180      # apply your retention window now; 1 day or more
 ordo purge --all                 # erase every operation and every remembered answer
 ```
 
@@ -175,10 +175,12 @@ reconcile, then purge.
 | `config.toml` | Your categories and destinations, which you wrote |
 
 Retention runs on its own: operations that finished more than `[journal]
-retention_days` (180) ago are removed by `ordo run`, `ordo scan` and `ordo
+retention_days` (180) days ago are removed by `ordo run`, `ordo scan` and `ordo
 doctor`. Never by a command that only reads. The days count from when the file
 was moved, or from when you undid or rejected the move. Without such a date,
-they count from when the operation was recorded.
+they count from when the operation was recorded. That includes the plans `ordo
+scan` records without moving anything. An operation waiting for your approval
+is never removed this way.
 
 ## Taking a copy
 

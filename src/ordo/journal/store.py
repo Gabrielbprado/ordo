@@ -60,7 +60,9 @@ OperationState = Literal[
 ]
 
 #: The states nothing will move on from, which are the ones retention deletes.
-TERMINAL_STATES = frozenset({"applied", "failed", "undone", "rejected", "in_place"})
+#: A plan is one of them: nothing carries it out later, and the next scan of the
+#: same file records it again.
+TERMINAL_STATES = frozenset({"planned", "applied", "failed", "undone", "rejected", "in_place"})
 
 #: When an operation reached the state it is in, as SQL.  A move approved today
 #: may have been recorded long ago, and undo needs its row from today on.  Not
@@ -773,11 +775,12 @@ class Journal:
     # -- maintenance -----------------------------------------------------
 
     def purge_older_than(self, days: int, *, now: datetime | None = None) -> int:
-        """Delete operations that finished more than `days` ago, returning how many.
+        """Delete finished operations and plans older than `days`, returning how many.
 
         Only terminal states are eligible: an operation still in `pending`
         describes a file whose fate is unresolved, and dropping it would strand
-        that file with nothing to reconcile against.
+        that file with nothing to reconcile against.  One waiting for approval
+        is a question nobody has answered yet.
         """
         expired, parameters = self._expired(days, now)
         with self.transaction() as cursor:

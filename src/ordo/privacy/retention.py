@@ -112,7 +112,7 @@ def purge_older_than(
     *,
     now: datetime | None = None,
 ) -> PurgeReport:
-    """Remove finished operations, and remembered answers, older than `days`."""
+    """Remove finished operations, plans and remembered answers older than `days`."""
     _refuse_if_pending(journal)
     operations = journal.purge_older_than(days, now=now)
     classifications = ClassificationCache(journal).purge_older_than(days, now=now)

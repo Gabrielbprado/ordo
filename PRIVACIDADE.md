@@ -147,7 +147,7 @@ restaurar.
 
 ```bash
 ordo purge                       # relata o que existe; não apaga nada
-ordo purge --older-than 180      # aplica a sua janela de retenção agora
+ordo purge --older-than 180      # aplica a sua janela de retenção agora; 1 dia ou mais
 ordo purge --all                 # apaga toda operação e toda resposta lembrada
 ```
 
@@ -171,7 +171,9 @@ A retenção roda sozinha: operações que terminaram há mais de `[journal]
 retention_days` (180) dias são removidas pelo `ordo run`, pelo `ordo scan` e
 pelo `ordo doctor`. Nunca por um comando que só lê. Os dias contam de quando o
 arquivo foi movido, ou de quando você desfez ou recusou a movimentação. Sem essa
-data, contam de quando a operação foi registrada.
+data, contam de quando a operação foi registrada. Isso inclui os planos que o
+`ordo scan` registra sem mover nada. Uma operação que espera a sua aprovação
+nunca é removida assim.
 
 ## Levando uma cópia
 

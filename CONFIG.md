@@ -493,16 +493,21 @@ de-duplicated source: there is nothing left to restore.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `retention_days` | int | `180` | How long an operation is kept after it finished. |
+| `retention_days` | int | `180` | How long an operation is kept after it finished, and a plan after it was recorded. |
 | `enforce_retention` | bool | `true` | Whether that happens on its own. |
 
 The days count from when the operation finished: when the file was moved, when
 you undid the move, or when you rejected it. A file that waited in the queue and
 was approved today can be undone for the whole period. An operation without such
 a date, such as one that failed, counts from when it was recorded. `ordo purge
---older-than` and `ordo doctor` go by the same date.
+--older-than` and `ordo doctor` go by the same date. `--older-than` takes 1 day
+or more; to erase everything, use `ordo purge --all`.
 
-Only finished operations are purged. One still in flight describes a file whose
+**A plan expires too**, counted from when it was recorded. `ordo scan` without
+`--apply` moves nothing, but it records each move it shows, with the file's name
+and path. The next scan after that records the plan again.
+
+Only finished operations and plans are purged. One still in flight describes a file whose
 fate is unresolved, and dropping it would strand that file with nothing to
 reconcile against. **An operation waiting for your approval is never purged
 either** — a question nobody answered is not stale, it is unanswered, and a
