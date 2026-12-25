@@ -11,14 +11,33 @@ router, not smuggled in here as a default.
 
 from __future__ import annotations
 
+import os
+import stat
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
 from ordo.config.models import Config
+from ordo.errors import FileSystemError, OrdoError, SourceInUseError
 from ordo.journal.store import PlannedOperation
 from ordo.pipeline.decision import Decision, FileCandidate
 from ordo.pipeline.naming import build_filename
-from ordo.safety.fsops import HASH_ALGORITHM, hash_file
-from ordo.safety.paths import resolve_safe_destination
+from ordo.safety.fsops import HASH_ALGORITHM, hash_file, open_regular_file
+from ordo.safety.paths import numbered_variants, resolve_safe_destination
+from ordo.safety.writers import no_writers
 
-__all__ = ["plan_operation"]
+__all__ = ["PreviewOutcome", "plan_operation", "preview_operation"]
+
+
+@dataclass(frozen=True, slots=True)
+class PreviewOutcome:
+    """Where an operation would land, for display before it moves."""
+
+    final_path: Path
+    state: Literal["planned", "collision", "duplicate", "in_place", "in_use"]
+    #: Why the move would leave the file where it is, when the state is `in_use`.
+    reason: str | None = None
 
 
 def plan_operation(
@@ -67,3 +86,94 @@ def plan_operation(
         reasoning=decision.reasoning if config.privacy.keep_reasoning else "",
         mode=config.mode,
     )
+
+
+def preview_operation(
+    operation: PlannedOperation,
+    *,
+    occupied: Mapping[Path, tuple[int, str]] | None = None,
+    max_collisions: int = 1000,
+) -> PreviewOutcome:
+    """Predict the final path and outcome without touching the filesystem.
+
+    Mirrors `safe_move`'s choice of numbered variant, duplicate, in-place and
+    in-use outcomes for display.  The real move still decides the name
+    atomically; this is information, not a reservation.
+
+    A disk without hard links also needs a file that nobody is writing to, and
+    only trying shows which disks those are, so there it says `planned`.
+    """
+    outcome = _preview_name(operation, occupied or {}, max_collisions)
+    if outcome.state != "in_place" and (
+        outcome.state == "duplicate" or _is_on_another_disk(operation, outcome.final_path)
+    ):
+        reason = _in_use(operation.source_path)
+        if reason is not None:
+            return PreviewOutcome(outcome.final_path, "in_use", reason)
+    return outcome
+
+
+def _is_on_another_disk(operation: PlannedOperation, final_path: Path) -> bool:
+    """Whether the move would leave the disk the source is on.
+
+    A folder that does not exist yet will be on the disk of the nearest one
+    above it that does.
+    """
+    folder = final_path.parent
+    try:
+        while not folder.exists():
+            folder = folder.parent
+        return operation.source_path.stat().st_dev != folder.stat().st_dev
+    except OSError:
+        return False
+
+
+def _in_use(source: Path) -> str | None:
+    fd = open_regular_file(source)
+    try:
+        with no_writers(fd, source):
+            return None
+    except SourceInUseError as exc:
+        return str(exc)
+    finally:
+        os.close(fd)
+
+
+def _preview_name(
+    operation: PlannedOperation, reserved: Mapping[Path, tuple[int, str]], max_collisions: int
+) -> PreviewOutcome:
+    try:
+        source_stat = operation.source_path.stat()
+    except OSError:
+        source_stat = None
+
+    for attempt, name in enumerate(
+        numbered_variants(operation.planned_path.name, limit=max_collisions)
+    ):
+        candidate = operation.planned_path.parent / name
+        try:
+            existing = candidate.lstat()
+        except OSError:
+            existing = None
+
+        if existing and source_stat and os.path.samestat(existing, source_stat):
+            return PreviewOutcome(candidate, "in_place")
+
+        taken = reserved.get(candidate)
+        if taken is not None:
+            if taken == (operation.size_bytes, operation.content_hash):
+                return PreviewOutcome(candidate, "duplicate")
+            continue
+
+        if existing is None:
+            return PreviewOutcome(candidate, "collision" if attempt > 0 else "planned")
+        if stat.S_ISREG(existing.st_mode) and existing.st_size == operation.size_bytes:
+            try:
+                digest, _ = hash_file(candidate)
+            except (OrdoError, OSError):
+                digest = ""
+            if digest == operation.content_hash:
+                return PreviewOutcome(candidate, "duplicate")
+
+    msg = f"no free name for {operation.planned_path} after {max_collisions} attempts"
+    raise FileSystemError(msg)

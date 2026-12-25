@@ -15,8 +15,10 @@ that happens one instruction later.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
+import time
 import uuid as uuid_module
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -26,7 +28,8 @@ from pathlib import Path
 from types import TracebackType
 from typing import Literal, Self
 
-from ordo.errors import JournalError
+from ordo.errors import HandledElsewhereError, JournalError
+from ordo.journal.in_flight import OperationLocks
 from ordo.journal.schema import MIGRATIONS, SCHEMA_VERSION
 from ordo.state import prepare_database, prepare_state_dir
 
@@ -57,11 +60,29 @@ OperationState = Literal[
     "in_place",
 ]
 
-#: The states nothing will move on from.  Public because retention deletes
-#: exactly these and `ordo doctor` counts exactly these: two copies of the list
-#: would let doctor's "will be removed on the next run" drift away from what is
-#: actually removed the moment a new state is added.
-TERMINAL_STATES = frozenset({"applied", "failed", "undone", "rejected", "in_place"})
+#: The states nothing will move on from, which are the ones retention deletes.
+#: A plan is one of them: nothing carries it out later, and the next scan of the
+#: same file records it again.
+TERMINAL_STATES = frozenset({"planned", "applied", "failed", "undone", "rejected", "in_place"})
+
+#: When an operation reached the state it is in, as SQL.  A move approved today
+#: may have been recorded long ago, and undo needs its row from today on.  Not
+#: every state notes a date, and a row without one goes by when it was recorded,
+#: so that nothing is kept forever.
+_FINISHED_AT = """
+    COALESCE(
+        CASE state
+            WHEN 'applied' THEN applied_at
+            WHEN 'undone' THEN undone_at
+            WHEN 'rejected' THEN rejected_at
+        END,
+        created_at
+    )
+"""
+
+
+#: How long to wait for another ordo that is using the journal.
+_BUSY_SECONDS = 15.0
 
 
 def _now() -> str:
@@ -158,56 +179,102 @@ def _to_record(row: sqlite3.Row) -> OperationRecord:
     )
 
 
+def _statements(script: str) -> Iterator[str]:
+    """Each statement of a migration.
+
+    `executescript` would take the script whole, but it commits whatever is open
+    before it starts, and with that it gives up the lock the migration runs under.
+    """
+    statement = ""
+    for line in script.splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            yield statement
+            statement = ""
+    if statement.strip():
+        yield statement
+
+
 class Journal:
     """A SQLite-backed record of every operation, open for the process's life."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        prepare_state_dir(path.parent)
-        prepare_database(path)
+        self._opened_at = _now()
+        self._lock = threading.RLock()
+        self._in_flight = OperationLocks(path)
         try:
+            prepare_state_dir(path.parent)
+            prepare_database(path)
             self._connection = sqlite3.connect(
                 path,
                 check_same_thread=False,
                 isolation_level=None,
-                timeout=15.0,
+                timeout=_BUSY_SECONDS,
             )
-        except sqlite3.Error as exc:
+            try:
+                self._connection.row_factory = sqlite3.Row
+                self._configure()
+                self._migrate()
+            except BaseException:
+                self._connection.close()
+                raise
+        except (OSError, sqlite3.Error) as exc:
             msg = f"cannot open the journal at {path}: {exc}"
             raise JournalError(msg) from exc
 
-        self._connection.row_factory = sqlite3.Row
-        self._lock = threading.RLock()
-        self._configure()
-        self._migrate()
-
     def _configure(self) -> None:
         cursor = self._connection.cursor()
-        cursor.execute("PRAGMA journal_mode = WAL")
+        self._use_wal(cursor)
         cursor.execute("PRAGMA synchronous = FULL")
         cursor.execute("PRAGMA foreign_keys = ON")
-        cursor.execute("PRAGMA busy_timeout = 15000")
+
+    @staticmethod
+    def _use_wal(cursor: sqlite3.Cursor) -> None:
+        """Switch to write-ahead logging, waiting for whoever is in the way.
+
+        The connection's timeout does not cover this one.  When two processes
+        switch a new database at the same time, SQLite tells one of them that it
+        is locked straight away, because waiting could leave both stuck.
+        """
+        deadline = time.monotonic() + _BUSY_SECONDS
+        while True:
+            try:
+                cursor.execute("PRAGMA journal_mode = WAL")
+            except sqlite3.OperationalError as exc:
+                # The low byte is the error; the rest only says which kind of it.
+                busy = exc.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY
+                if not busy or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
+            else:
+                return
 
     def _migrate(self) -> None:
-        """Apply pending migrations, each as a single atomic script.
+        """Apply pending migrations, each in a transaction of its own.
 
-        `executescript` commits any open transaction before it runs, so the
-        BEGIN/COMMIT has to live inside the script itself rather than around
-        it — otherwise a half-applied migration could survive a crash.
+        The version is read again once the write lock is held: another process
+        may have applied the same migration while this one waited for it.
         """
-        with self._lock:
-            cursor = self._connection.cursor()
-            current: int = cursor.execute("PRAGMA user_version").fetchone()[0]
-            if current > SCHEMA_VERSION:
-                msg = (
-                    f"the journal at {self.path} was written by a newer ordo "
-                    f"(schema {current}, this build understands {SCHEMA_VERSION})"
-                )
-                raise JournalError(msg)
-            for version in range(current, SCHEMA_VERSION):
-                cursor.executescript(
-                    f"BEGIN;\n{MIGRATIONS[version]}\nPRAGMA user_version = {version + 1};\nCOMMIT;"
-                )
+        while self._pending_version(self._connection.cursor()) is not None:
+            with self.transaction() as cursor:
+                version = self._pending_version(cursor)
+                if version is None:
+                    return
+                for statement in _statements(MIGRATIONS[version]):
+                    cursor.execute(statement)
+                cursor.execute(f"PRAGMA user_version = {version + 1}")
+
+    def _pending_version(self, cursor: sqlite3.Cursor) -> int | None:
+        """The version the journal is at, or `None` when it is up to date."""
+        current: int = cursor.execute("PRAGMA user_version").fetchone()[0]
+        if current > SCHEMA_VERSION:
+            msg = (
+                f"the journal at {self.path} was written by a newer ordo "
+                f"(schema {current}, this build understands {SCHEMA_VERSION})"
+            )
+            raise JournalError(msg)
+        return current if current < SCHEMA_VERSION else None
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Cursor]:
@@ -232,6 +299,7 @@ class Journal:
     def close(self) -> None:
         with self._lock:
             self._connection.close()
+            self._in_flight.close()
 
     def __enter__(self) -> Self:
         return self
@@ -252,10 +320,17 @@ class Journal:
         Called with `state="pending"` this is the write-ahead half of the
         two-phase protocol: it must be committed before the filesystem is
         touched, or a crash would leave a move with no record of it.
+
+        Raises `HandledElsewhereError` for a `pending` operation if another
+        process got to the file first.
         """
         row_uuid = str(uuid_module.uuid4())
         created = _now()
         with self.transaction() as cursor:
+            # Under the write lock, so that of two processes that get here with
+            # the same file, the second one sees the row of the first.
+            if state == "pending":
+                self.ensure_not_handled_elsewhere(operation.source_path)
             cursor.execute(
                 """
                 INSERT INTO operations (
@@ -285,6 +360,11 @@ class Journal:
                 ),
             )
             new_id = cursor.lastrowid
+            # Before the commit, so no other process ever sees this row
+            # `pending` without somebody behind it.
+            if state == "pending" and new_id is not None and not self.hold(new_id):
+                msg = f"operation {new_id} is already being carried out by another process"
+                raise JournalError(msg)
 
         if new_id is None:  # pragma: no cover — sqlite always reports it
             msg = "the journal did not report an id for the inserted operation"
@@ -375,13 +455,16 @@ class Journal:
 
         Conditional on purpose.  Two `ordo review` processes — or one person
         and the daemon that is coming — can both read the same queued row and
-        both decide to approve it; a plain `set_state` would let both proceed
+        both decide to approve it; a plain update would let both proceed
         and the second would find the source already gone.  One statement, one
         row, exactly one winner, and the loser is told the operation is no
         longer queued rather than being handed a move that cannot happen.
 
-        Returns whether this caller is the one that claimed it.
+        Returns whether this caller is the one that claimed it.  If it is, the
+        operation is held until `release`.
         """
+        if not self.hold(operation_id):
+            return False
         with self.transaction() as cursor:
             cursor.execute(
                 """
@@ -391,7 +474,10 @@ class Journal:
                 """,
                 (operation_id,),
             )
-            return cursor.rowcount == 1
+            claimed = cursor.rowcount == 1
+        if not claimed:
+            self.release(operation_id)
+        return claimed
 
     def mark_claimed(
         self,
@@ -498,38 +584,31 @@ class Journal:
             (_now(), operation_id),
         )
 
-    def mark_rejected(self, operation_id: int) -> None:
-        """Record that the user declined this move in `ordo review`."""
-        self._update(
-            operation_id,
-            "UPDATE operations SET state = 'rejected', rejected_at = ? WHERE id = ?",
-            (_now(), operation_id),
-        )
+    def mark_rejected(self, operation_id: int) -> bool:
+        """Decline a move only if it is still queued; report whether it changed."""
+        with self.transaction() as cursor:
+            cursor.execute(
+                """
+                UPDATE operations
+                   SET state = 'rejected', rejected_at = ?
+                 WHERE id = ? AND state = 'awaiting_approval'
+                """,
+                (_now(), operation_id),
+            )
+            return cursor.rowcount == 1
 
-    def mark_requeued(self, operation_id: int) -> None:
-        """Undo a rejection: back in the queue, and no longer rejected.
-
-        `rejected_at` is cleared rather than kept as history, the same way
-        `mark_applied` clears `error`.  A row holds one state, and one that
-        said `awaiting_approval` while also reporting when it was rejected
-        would be describing two situations at once.
-        """
-        self._update(
-            operation_id,
-            """
-            UPDATE operations
-               SET state = 'awaiting_approval', rejected_at = NULL
-             WHERE id = ?
-            """,
-            (operation_id,),
-        )
-
-    def set_state(self, operation_id: int, state: OperationState) -> None:
-        self._update(
-            operation_id,
-            "UPDATE operations SET state = ? WHERE id = ?",
-            (state, operation_id),
-        )
+    def mark_requeued(self, operation_id: int) -> bool:
+        """Put a still-rejected move back in the queue; report whether it changed."""
+        with self.transaction() as cursor:
+            cursor.execute(
+                """
+                UPDATE operations
+                   SET state = 'awaiting_approval', rejected_at = NULL
+                 WHERE id = ? AND state = 'rejected'
+                """,
+                (operation_id,),
+            )
+            return cursor.rowcount == 1
 
     def _update(self, operation_id: int, sql: str, parameters: tuple[object, ...]) -> None:
         with self.transaction() as cursor:
@@ -537,6 +616,18 @@ class Journal:
             if cursor.rowcount == 0:
                 msg = f"no operation with id {operation_id}"
                 raise JournalError(msg)
+
+    def hold(self, operation_id: int) -> bool:
+        """Show other processes that this one is working on an operation.
+
+        Returns `False` if another process already is.  See
+        `ordo.journal.in_flight`.
+        """
+        return self._in_flight.take(operation_id)
+
+    def release(self, operation_id: int) -> None:
+        """Stop holding an operation, whatever state it was left in."""
+        self._in_flight.release(operation_id)
 
     # -- reading ---------------------------------------------------------
 
@@ -572,17 +663,97 @@ class Journal:
             ).fetchall()
         return [_to_record(row) for row in rows]
 
+    def ensure_not_handled_elsewhere(self, source: Path) -> None:
+        """Raise `HandledElsewhereError` if another ordo has `source` in hand.
+
+        It is moving the file right now, or has done so since this journal was
+        opened.  The second only counts if the file is gone: one that is there
+        is a new file, or one the other move had to leave.  A move that was
+        interrupted has nobody behind it, so it does not count either.
+        """
+        try:
+            path = str(source).encode().decode()
+        except UnicodeEncodeError:
+            return  # no operation can have a name that is not valid UTF-8
+        with self._lock:
+            rows = self._connection.execute(
+                """
+                SELECT * FROM operations
+                 WHERE source_path = ?
+                   AND (state = 'pending' OR (state = 'applied' AND applied_at >= ?))
+                 ORDER BY id DESC
+                """,
+                (path, self._opened_at),
+            ).fetchall()
+        for found in map(_to_record, rows):
+            in_hand = found.state == "pending" and self._in_flight.held_elsewhere(found.id)
+            # Read again, because it may have finished in the meantime.
+            latest = found if in_hand else self.get(found.id)
+            moved = latest is not None and latest.state == "applied"
+            if in_hand or (moved and not os.path.lexists(source)):
+                msg = f"another ordo run is taking care of {source}"
+                raise HandledElsewhereError(msg)
+
     def last_applied(self) -> OperationRecord | None:
-        found = self.recent(limit=1, states=["applied"])
-        return found[0] if found else None
+        """The move finished last and not undone, in the order of `applied_since`."""
+        with self._lock:
+            row = self._connection.execute(
+                """
+                SELECT * FROM operations
+                 WHERE state = 'applied'
+                 ORDER BY applied_at DESC, id DESC
+                 LIMIT 1
+                """
+            ).fetchone()
+        return _to_record(row) if row else None
+
+    def applied_since(self, moment: datetime) -> list[OperationRecord]:
+        """Every move finished since then and not undone, the last one first.
+
+        Without a limit, because undo has to reach all of them.  By when the
+        file moved: one approved with `ordo review` may have been recorded long
+        before that.
+        """
+        with self._lock:
+            rows = self._connection.execute(
+                """
+                SELECT * FROM operations
+                 WHERE state = 'applied' AND applied_at >= ?
+                 ORDER BY applied_at DESC, id DESC
+                """,
+                (moment.astimezone(UTC).isoformat(),),
+            ).fetchall()
+        return [_to_record(row) for row in rows]
 
     def pending(self) -> list[OperationRecord]:
-        """Operations that were in flight when the process last stopped."""
+        """Operations in flight, or that were when their process stopped."""
         with self._lock:
             rows = self._connection.execute(
                 "SELECT * FROM operations WHERE state = 'pending' ORDER BY id"
             ).fetchall()
         return [_to_record(row) for row in rows]
+
+    def with_content(self, digest: str, *, size: int, algorithm: str) -> list[OperationRecord]:
+        """Operations on a file with this content, in any state.
+
+        One hashed with another algorithm cannot be compared.  It counts if the
+        size is the same, because it may be about this content.
+        """
+        with self._lock:
+            rows = self._connection.execute(
+                """
+                SELECT * FROM operations
+                 WHERE size_bytes = ? AND (content_hash = ? OR hash_algorithm != ?)
+                """,
+                (size, digest, algorithm),
+            ).fetchall()
+        return [_to_record(row) for row in rows]
+
+    def destinations(self) -> set[Path]:
+        """Every folder an operation was going to file something into."""
+        with self._lock:
+            rows = self._connection.execute("SELECT planned_path FROM operations").fetchall()
+        return {Path(row["planned_path"]).parent for row in rows}
 
     def awaiting_approval(self) -> list[OperationRecord]:
         """The queue assisted mode fills, oldest first.
@@ -644,20 +815,37 @@ class Journal:
     # -- maintenance -----------------------------------------------------
 
     def purge_older_than(self, days: int, *, now: datetime | None = None) -> int:
-        """Delete terminal operations older than `days`, returning how many.
+        """Delete finished operations and plans older than `days`, returning how many.
 
         Only terminal states are eligible: an operation still in `pending`
         describes a file whose fate is unresolved, and dropping it would strand
-        that file with nothing to reconcile against.
+        that file with nothing to reconcile against.  One waiting for approval
+        is a question nobody has answered yet.
         """
+        expired, parameters = self._expired(days, now)
+        with self.transaction() as cursor:
+            cursor.execute(f"DELETE FROM operations WHERE {expired}", parameters)  # noqa: S608
+            return cursor.rowcount
+
+    def count_older_than(self, days: int, *, now: datetime | None = None) -> int:
+        """How many operations `purge_older_than` would delete."""
+        expired, parameters = self._expired(days, now)
+        with self._lock:
+            row = self._connection.execute(
+                f"SELECT COUNT(*) AS total FROM operations WHERE {expired}",  # noqa: S608
+                parameters,
+            ).fetchone()
+        return int(row["total"])
+
+    @staticmethod
+    def _expired(days: int, now: datetime | None) -> tuple[str, tuple[str, ...]]:
+        """The one rule for what retention deletes, as a condition and its values."""
         cutoff = ((now or datetime.now(UTC)) - timedelta(days=days)).astimezone(UTC).isoformat()
         placeholders = ",".join("?" * len(TERMINAL_STATES))
-        with self.transaction() as cursor:
-            cursor.execute(
-                f"DELETE FROM operations WHERE created_at < ? AND state IN ({placeholders})",  # noqa: S608
-                (cutoff, *sorted(TERMINAL_STATES)),
-            )
-            return cursor.rowcount
+        return (
+            f"state IN ({placeholders}) AND {_FINISHED_AT} < ?",
+            (*sorted(TERMINAL_STATES), cutoff),
+        )
 
     def purge_everything(self) -> tuple[int, int]:
         """Erase every operation, every remembered classification and every vector.

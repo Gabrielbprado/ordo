@@ -244,12 +244,26 @@ class TestCommand:
         # With a classifier that reads nothing: these templates are not for a test to score.
         arguments = ["--renders", "1", "--held-out", "--classifier", f"{__name__}:by_length"]
         assert main(arguments) == 0
-        assert "HELD OUT: the figures to quote (" in capsys.readouterr().out
+        assert "HELD OUT: the figures to quote (80 templates)" in capsys.readouterr().out
+
+    def test_one_held_out_set_can_be_scored_alone(self, capsys: pytest.CaptureFixture[str]) -> None:
+        # Again with the classifier that reads nothing, and for the same reason.
+        arguments = ["--renders", "1", "--classifier", f"{__name__}:by_length"]
+        assert main(arguments) == 0
+        tuning = capsys.readouterr().out.split("TUNING")[1]
+        assert main([*arguments, "--held-out", "held_out_2"]) == 0
+        out = capsys.readouterr().out
+        assert "held-out templates only from the modules held_out_2*" in out
+        assert "HELD OUT: the figures to quote (20 templates)" in out
+        # What it learns from, and is scored on besides, stays the same.
+        assert out.split("TUNING")[1] == tuning
 
     @pytest.mark.parametrize(
         ("arguments", "complaint"),
         [
             (["--renders", "0"], "at least 1"),
+            (["--held-out", "held_out_9"], "no held-out module starts with 'held_out_9'"),
+            (["--held-out", "pt"], "no held-out module starts with 'pt'"),
             (["--classifier", "bench.score"], "cannot load 'bench.score'"),
             (["--classifier", "no_such_module:f"], "cannot load 'no_such_module:f'"),
             (["--classifier", ":f"], "cannot load ':f'"),

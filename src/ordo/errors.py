@@ -50,6 +50,13 @@ class JournalError(OrdoError):
     """The operation journal could not be read or written."""
 
 
+class HandledElsewhereError(JournalError):
+    """Another ordo is moving this file, or has just done it.
+
+    Raised instead of moving it a second time.  Nothing went wrong.
+    """
+
+
 class FileSystemError(OrdoError):
     """A filesystem operation failed for an ordinary reason (EIO, ENOSPC...)."""
 
@@ -59,6 +66,13 @@ class SourceChangedError(FileSystemError):
 
     Raised instead of removing it.  Whatever is at that name now belongs to
     whoever put it there.
+    """
+
+
+class SourceInUseError(SourceChangedError):
+    """Another program may still be writing to the file, or ordo cannot tell.
+
+    Raised instead of removing it, because what is written next would be lost.
     """
 
 

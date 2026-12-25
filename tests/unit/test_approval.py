@@ -25,6 +25,7 @@ from ordo.pipeline.decision import FileCandidate
 from ordo.pipeline.executor import execute
 from ordo.pipeline.planner import plan_operation
 from ordo.pipeline.router import route
+from ordo.pipeline.undo import undo_operation
 
 CONFIG = """
 version = 1
@@ -333,6 +334,26 @@ class TestRejecting:
         assert settled.state == "rejected"
         assert settled.rejected_at is not None
 
+    def test_late_rejection_leaves_the_other_reviewers_move_undoable(
+        self, home: Path, journal: Journal
+    ) -> None:
+        config = build_config(home)
+        record = queued(home, journal, config)
+        with Journal(journal.path) as other:
+            assert approve_operation(record, journal=other, config=config).outcome == "applied"
+        applied = journal.get(record.id)
+        assert applied is not None and applied.state == "applied"
+
+        result = reject_operation(record, journal=journal)
+
+        assert result.outcome == "refused"
+        assert result.refusal is not None and "no longer queued" in result.refusal
+        current = journal.get(record.id)
+        assert current == applied
+        assert undo_operation(current, journal=journal).reversed_
+        assert record.source_path.read_text(encoding="utf-8") == "conteudo"
+        assert not applied.final_path.exists()
+
     def test_rejecting_something_already_settled_is_refused(
         self, home: Path, journal: Journal
     ) -> None:
@@ -366,6 +387,27 @@ class TestRequeueing:
         back = journal.get(record.id)
         assert back is not None
         assert back.rejected_at is None, "a row that is queued again is no longer rejected"
+
+    def test_late_requeue_cannot_put_an_applied_move_back_in_the_queue(
+        self, home: Path, journal: Journal
+    ) -> None:
+        config = build_config(home)
+        record = queued(home, journal, config)
+        assert reject_operation(record, journal=journal).outcome == "rejected"
+        rejected = journal.get(record.id)
+        assert rejected is not None
+
+        with Journal(journal.path) as other:
+            assert requeue_operation(rejected, journal=other).outcome == "requeued"
+            assert approve_operation(record, journal=other, config=config).outcome == "applied"
+        applied = journal.get(record.id)
+        assert applied is not None and applied.state == "applied"
+
+        result = requeue_operation(rejected, journal=journal)
+
+        assert result.outcome == "refused"
+        assert result.refusal is not None and "no longer rejected" in result.refusal
+        assert journal.get(record.id) == applied
 
     def test_requeueing_something_that_was_never_rejected_is_refused(
         self, home: Path, journal: Journal

@@ -2,7 +2,8 @@
 
 A row left in `pending` means the process wrote its intent, and then stopped
 before recording the outcome.  The filesystem holds the answer, and this
-module reads it.
+module reads it.  A row whose process is still running is not left over, and is
+skipped.
 
 The invariant being restored is the one the whole design rests on: **the
 content exists in exactly one live place**.  Never zero (lost), never two
@@ -21,11 +22,20 @@ import time
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
+from typing import Literal
 
 from ordo.errors import OrdoError, SourceChangedError
 from ordo.journal.store import Journal, OperationRecord
-from ordo.safety.fsops import confirm_removable, hash_fd, open_regular_file
+from ordo.safety.fsops import (
+    HASH_ALGORITHM,
+    confirm_removable,
+    hash_fd,
+    hash_file,
+    open_regular_file,
+)
+from ordo.safety.naming import flush_name
 from ordo.safety.paths import numbered_variants
+from ordo.safety.writers import no_writers
 from ordo.trash import trash_file
 
 __all__ = ["ReconcileReport", "ReconcileResult", "reconcile"]
@@ -39,7 +49,16 @@ _VARIANT_SEARCH_DEPTH = 32
 #: in another process, so reconciliation leaves them alone.
 _TEMP_GRACE_SECONDS = 3600
 
+#: How much of two files is compared at a time.
+_CHUNK = 1024 * 1024
+
 _TEMP_PREFIX = ".ordo-tmp-"
+
+#: The filesystems that number their files anew each time the disk is plugged in.
+_FAT_TYPES = frozenset({"vfat", "msdos", "exfat"})
+
+#: The steps in which they keep modification times, rounded down.
+_FAT_MTIME_STEPS_NS = (2_000_000_000, 10_000_000)
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,8 +68,8 @@ class ReconcileResult:
     operation_id: int
     outcome: str
     detail: str
-    #: The operation is settled, and a file another program changed is still at
-    #: the old path.
+    #: The operation is settled, and a file another program changed, or may
+    #: still be writing to, is still at the old path.
     left_at: Path | None = None
 
 
@@ -61,7 +80,16 @@ class ReconcileReport:
     completed: list[ReconcileResult] = field(default_factory=list)
     rolled_back: list[ReconcileResult] = field(default_factory=list)
     unresolved: list[ReconcileResult] = field(default_factory=list)
+    #: Not interrupted: another process is carrying these out, so nothing was
+    #: done about them and they are not part of `total`.
+    running: list[ReconcileResult] = field(default_factory=list)
     removed_temp_files: list[Path] = field(default_factory=list)
+    #: Temporary files left where they are, because the journal knows what they
+    #: hold and it was found nowhere else.
+    only_copies: list[Path] = field(default_factory=list)
+    #: Old temporary files left where they are, because the journal does not know
+    #: what they hold.
+    unknown_files: list[Path] = field(default_factory=list)
 
     @property
     def total(self) -> int:
@@ -69,7 +97,9 @@ class ReconcileReport:
 
     @property
     def is_clean(self) -> bool:
-        return self.total == 0 and not self.removed_temp_files
+        return self.total == 0 and not (
+            self.removed_temp_files or self.only_copies or self.unknown_files
+        )
 
 
 def reconcile(
@@ -78,22 +108,41 @@ def reconcile(
     duplicate_disposal: str = "unlink",
     now: float | None = None,
 ) -> ReconcileReport:
-    """Resolve every `pending` operation against the filesystem.
+    """Resolve every interrupted operation against the filesystem.
 
     `duplicate_disposal` decides what happens to a source that survived a
     crash even though its content is already safe at the destination: unlink
     it (the default, since the bytes are provably preserved) or send it to the
     trash.
+
+    Every folder the journal has filed something into is also looked at for a
+    copy that never got its name, so that one is reported until it is dealt with.
     """
     report = ReconcileReport()
-    directories: set[Path] = set()
+    #: The operations that were interrupted, by the folder they were filing into.
+    interrupted: dict[Path, list[OperationRecord]] = {}
+    in_progress: set[Path] = set()
 
-    for record in journal.pending():
-        directories.add(record.planned_path.parent)
-        _resolve_one(journal, record, report, duplicate_disposal=duplicate_disposal)
+    for listed in journal.pending():
+        if not journal.hold(listed.id):
+            in_progress.add(listed.planned_path.parent)
+            report.running.append(
+                ReconcileResult(listed.id, "running", f"{listed.source_path} is being moved")
+            )
+            continue
+        try:
+            # It may have finished between being listed and being held.
+            record = journal.get(listed.id)
+            if record is not None and record.state == "pending":
+                interrupted.setdefault(record.planned_path.parent, []).append(record)
+                _resolve_one(journal, record, report, duplicate_disposal=duplicate_disposal)
+        finally:
+            journal.release(listed.id)
 
-    for directory in directories:
-        report.removed_temp_files.extend(_sweep_temp_files(directory, now=now))
+    # On FAT a finished copy looks as old as the original in every way, so a
+    # directory that something is being moved into has to wait.
+    for directory in sorted((journal.destinations() | interrupted.keys()) - in_progress):
+        _sweep_temp_files(journal, directory, report, interrupted.get(directory, []), now=now)
 
     return report
 
@@ -126,8 +175,8 @@ def _resolve_one(
             detail, trashed = _dispose_leftover_source(record, *placed, duplicate_disposal)
             left_at = None
         except SourceChangedError as exc:
-            # It is no longer the file this record describes, so it is not
-            # ours to remove, and the move itself is over.
+            # It is no longer the file this record describes, or may not be for
+            # long, so it is not ours to remove, and the move itself is over.
             detail, trashed, left_at = str(exc), None, record.source_path
         except (OSError, OrdoError) as exc:
             # Both copies are intact.  The row stays `pending`, so the next
@@ -160,6 +209,13 @@ def _resolve_one(
         report.completed.append(ReconcileResult(record.id, "completed", f"already at {original}"))
         return
 
+    unnamed = _unnamed_copy(record, record.final_path.parent)
+    if unnamed is not None:
+        message = f"{record.source_path} is gone; its content is in {unnamed}"
+        journal.mark_failed(record.id, message)
+        report.unresolved.append(ReconcileResult(record.id, "unresolved", message))
+        return
+
     # Neither location holds the content.  ordo never removes a source before
     # verifying the destination, so something outside ordo moved it.  Say so
     # plainly rather than guessing.
@@ -183,16 +239,64 @@ def _placed_copy(record: OperationRecord) -> tuple[Path, os.stat_result] | None:
     saved the same document under that name since.  It has to be the very file
     that was announced.  A row that does not say which one that was, or a
     filesystem that renumbers its files, proves nothing, and what is there is
-    then left alone, unless it is still one and the same file as the source.
+    then left alone, unless it is still one and the same file as the source or
+    can only be the source, moved.
     """
     if record.applied_path is None or record.deduplicated:
         return None
     found = _holds_content(record, record.applied_path)
     if found is None:
         return None
-    if found.st_ino != record.placed_inode and not _is_same_file(record.source_path, found):
+    if (
+        found.st_ino != record.placed_inode
+        and not _is_same_file(record.source_path, found)
+        and not _is_moved_source(record, found)
+    ):
         return None
     return record.applied_path, found
+
+
+def _is_moved_source(record: OperationRecord, found: os.stat_result) -> bool:
+    """Whether `found` is the source under its new name, going by its date.
+
+    For FAT and exFAT, which number their files anew each time the disk is
+    plugged in.  `found` has the recorded content, at a name that was free when
+    it was announced.  If the source is gone and its date is on `found`, rounded
+    the way those disks do it, then `found` was not saved there separately.
+
+    Unless ordo's own copy still waits under its temporary name.  Then it never
+    got the announced one, and somebody else finished the move by hand.
+    """
+    return (
+        record.placed_inode is not None
+        and not os.path.lexists(record.source_path)
+        and found.st_mtime_ns
+        in {record.mtime_ns - record.mtime_ns % step for step in _FAT_MTIME_STEPS_NS}
+        and _is_on_fat(found)
+        and _unnamed_copy(record, record.final_path.parent) is None
+    )
+
+
+def _is_on_fat(info: os.stat_result) -> bool:
+    """Whether the file is on a disk that does not keep its inode numbers."""
+    device = f"{os.major(info.st_dev)}:{os.minor(info.st_dev)}"
+    try:
+        mounts = Path("/proc/self/mountinfo").read_text(encoding="utf-8", errors="replace")
+    except OSError:  # pragma: no cover — /proc missing
+        return False
+    for line in mounts.splitlines():
+        mount, _, filesystem = line.partition(" - ")
+        if mount.split()[2] == device:
+            return filesystem.split()[0] in _FAT_TYPES
+    return False
+
+
+def _unnamed_copy(record: OperationRecord, directory: Path) -> Path | None:
+    """A finished copy of the source that never got its name."""
+    for path in directory.glob(f"{_TEMP_PREFIX}*"):
+        if _holds_content(record, path):
+            return path
+    return None
 
 
 def _is_same_file(path: Path, other: os.stat_result) -> bool:
@@ -254,18 +358,22 @@ def _dispose_leftover_source(
     """Remove a source whose content is already verified at the destination.
 
     Returns what was done, and where the source went if it was trashed.  Raises
-    `SourceChangedError` if it is not the file the move started from, or stops
-    being it before it is removed.
+    `SourceChangedError` if it is not the file the move started from, stops
+    being it before it is removed, or may still be written to.
     """
     source = record.source_path
     fd = open_regular_file(source)
     try:
         opened = os.fstat(fd)
+        if not os.path.samestat(opened, kept):
+            with no_writers(fd, source):
+                pass
         digest, _ = hash_fd(fd)
         if digest != record.content_hash:
             msg = f"left {source} in place: its content changed since the move began"
             raise SourceChangedError(msg)
-        confirm = partial(confirm_removable, source, opened, placed, kept)
+        confirm = partial(confirm_removable, source, opened, placed, kept, source_fd=fd)
+        _flush_placed(placed, copied=not os.path.samestat(opened, kept))
 
         # A second link to the file that was just placed is not a copy worth
         # keeping, which is why `safe_move` never trashes one either.
@@ -280,23 +388,105 @@ def _dispose_leftover_source(
     return "leftover source removed", None
 
 
-def _sweep_temp_files(directory: Path, *, now: float | None = None) -> list[Path]:
-    """Delete abandoned `.ordo-tmp-*` files, leaving recent ones alone.
+def _flush_placed(placed: Path, *, copied: bool) -> None:
+    """Make sure of the name at the destination, which the move may not have done.
+
+    How a copy got its name is not on record, so the way that works on every
+    disk is used.
+    """
+    dir_fd = os.open(placed.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        flush_name(dir_fd, renamed=copied)
+    finally:
+        os.close(dir_fd)
+
+
+def _sweep_temp_files(
+    journal: Journal,
+    directory: Path,
+    report: ReconcileReport,
+    interrupted: list[OperationRecord],
+    *,
+    now: float | None = None,
+) -> None:
+    """Report the last copies among the `.ordo-tmp-*` files, and delete abandoned ones.
+
+    `interrupted` are the operations that were cut off while filing something
+    into this folder.  Without any, nothing here is deleted.
 
     A temporary file that is only seconds old may belong to a move happening
     right now in another process, so only clearly abandoned ones are removed.
+    Its age comes from `st_ctime`: a finished copy already has the date of the
+    original, which can be years ago.
+
+    One that may be the last copy of a file is never deleted, however old.  The
+    journal forgets, and a disk can come from another computer, so one that the
+    journal does not know stays too, unless it is the beginning of a file that
+    an interrupted operation was copying and that is still there.  It is
+    reported once it is old enough not to be a running move's.
     """
-    if not directory.is_dir():
-        return []
+    try:
+        found = sorted(directory.glob(f"{_TEMP_PREFIX}*"))
+    except OSError:  # pragma: no cover — a disk that went away
+        return
 
     moment = now if now is not None else time.time()
-    removed: list[Path] = []
-    for path in directory.glob(f"{_TEMP_PREFIX}*"):
+    for path in found:
         try:
-            if moment - path.stat().st_mtime < _TEMP_GRACE_SECONDS:
+            holds = _what_it_holds(journal, path)
+            info = path.lstat()
+            if holds == "only copy":
+                report.only_copies.append(path)
+                continue
+            if moment - info.st_ctime < _TEMP_GRACE_SECONDS:
+                continue
+            if holds == "unknown" and not any(
+                _is_cut_short(record, path, info.st_size) for record in interrupted
+            ):
+                report.unknown_files.append(path)
+                continue
+            if not interrupted:
                 continue
             path.unlink()
         except OSError:  # pragma: no cover — raced with another process
             continue
-        removed.append(path)
-    return removed
+        report.removed_temp_files.append(path)
+
+
+def _what_it_holds(
+    journal: Journal, temporary: Path
+) -> Literal["only copy", "spare copy", "unknown"]:
+    """What the journal says about `temporary`, and whether another file has the same.
+
+    A copy that was cut short holds nothing the journal knows.  One that cannot
+    be read might be the only one.
+    """
+    if temporary.is_symlink():
+        return "unknown"
+    try:
+        digest, size = hash_file(temporary)
+    except OrdoError:
+        return "only copy"
+    records = journal.with_content(digest, size=size, algorithm=HASH_ALGORITHM)
+    if not records:
+        return "unknown"
+    return "spare copy" if any(map(_is_safe_elsewhere, records)) else "only copy"
+
+
+def _is_cut_short(record: OperationRecord, temporary: Path, size: int) -> bool:
+    """Whether `temporary` is the beginning of a source that is still whole."""
+    source = record.source_path
+    if temporary.is_symlink() or size >= record.size_bytes or not _holds_content(record, source):
+        return False
+    with source.open("rb") as whole, temporary.open("rb") as part:
+        while chunk := part.read(_CHUNK):
+            if whole.read(len(chunk)) != chunk:
+                return False
+    return True
+
+
+def _is_safe_elsewhere(record: OperationRecord) -> bool:
+    known = (record.source_path, record.trash_path)
+    return _original_copy(record) is not None or any(
+        path is not None and _holds_content(record, path) for path in known
+    )

@@ -115,8 +115,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   removal would break your file manager's restore.
 - **`ordo export`**, one JSON document with everything on record and your
   consent record, written `0600`, with `--redact` for bug reports.
-- **`ordo extract --redact`**, which shows an excerpt exactly as it would leave
-  the machine, with a count by kind and never a value.
+- **`ordo extract --redact`**, which shows a file's name, metadata and excerpt
+  exactly as they would leave the machine, with a count by kind and never a
+  value.
 - **Retention finally has a caller.** `retention_days` is applied by `run`,
   `scan` and `doctor` — the commands that already open the journal to write —
   and never by one that only reads.
@@ -228,18 +229,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only when it was proposed — including in `ordo export`.
 - **Python 3.14.** Nothing had to change for it: the suite, `ruff` and
   `mypy --strict` pass under 3.14 as they stand, so the classifier now says so.
-- **A benchmark for sorting documents by content.** Eighty templates write invented
+- **A benchmark for sorting documents by content.** 120 templates write invented
   documents in Portuguese and English, and `python -m bench.score` prints how many a
   classifier files correctly, files in the wrong folder and leaves in triage, each on its
-  own. Half the templates are held out, so a classifier is not tuned on what it is scored
+  own. Two thirds of them are held out, so a classifier is not tuned on what it is scored
   on. Synthetic scores are not real-world accuracy. Development tooling: it is not part
   of the installed package. ([#3](https://github.com/Gabrielbprado/ordo/issues/3))
 - **Common documents are filed by the words in them, with no model.** Receipts,
   bills, statements, contracts, identity documents and manuals, in Portuguese and
   English, right after `ordo init`. Your rules still come first, and what the
   words do not settle goes to triage, or to the model if you turned one on.
-  `ordo explain` names the words that decided. In `auto` mode this moves files
-  that used to wait in triage. ordo now also reads documents while
+  `ordo explain` names the words that decided. In `auto` mode, files that used to
+  wait in triage now go to their category folder. ordo now also reads documents while
   `[classify] enabled = false`, on this machine only, and a scanned PDF goes
   through OCR, which can take up to `[extract] timeout_seconds`. Set
   `[extract] enabled = false` to go by rules alone.
@@ -288,6 +289,144 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A scan can continue when another scan starts moving a file.** Automatic
+  retention waits for the next run if a move starts just before cleanup.
+  An explicit `ordo purge` still refuses while a move is pending.
+- **More invisible characters are removed from what a model is shown.** The list
+  now covers every character Unicode marks as ignorable, such as variation
+  selectors and the blank Hangul letters. File names on disk are not touched.
+  Data that had such a character right before or after it is found too, whatever
+  letter or digit is on the other side.
+- **An excerpt no longer ends in the middle of a card number or another
+  identifier.** The cut moves back to where the identifier starts, and the text
+  that is sent stays within `max_chars` after redaction too.
+  The same goes for a document property, a name inside an archive, a text field
+  of an image, and a file of which only the first part is read.
+- **Files can be organized into, and inside, a USB stick or memory card.** Those
+  formatted as FAT or exFAT have no hard links, and moving a file there failed. Now
+  ordo renames instead, in a way that makes the kernel refuse a name that is
+  taken, so a file that is already there is still never overwritten. A disk that
+  cannot promise that is refused, and `ordo undo` no longer restores a file from
+  the trash to one either. `CONFIG.md` says which disks work.
+  ([#33](https://github.com/Gabrielbprado/ordo/issues/33))
+- **A file sent to a trash on another disk is no longer at risk in a power cut.**
+  That takes a copy, and the original was removed before the copy was written to
+  the disk. Now ordo waits for the copy, and if that fails the original stays.
+  ([#48](https://github.com/Gabrielbprado/ordo/issues/48))
+- **`ordo extract --redact` shows everything that would leave, not only the
+  excerpt.** The metadata is masked too, the name is shown as it would be sent
+  (`name sent` in the table, `redacted.name` in `--json`), and the count covers
+  all three. The path you asked about is still shown as it is.
+- **`ordo export --redact` also finds personal data split by an invisible
+  character**, in paths, reasons and errors. A run of spaces in those fields may
+  come out as one. The short title a model gave a document is covered as well.
+  Without `--redact` the export is unchanged.
+- **A `host` with a user name or password in it is refused, and so is one with a
+  `?` or a `#`.** The message says where the key goes instead (`api_key_env`) and
+  does not repeat the value. If a consent record from before has one, no command
+  prints it and `ordo export --redact` leaves it out.
+- **A `remote` provider on this computer comes with one more sentence.** `ordo
+  consent` and `ordo doctor` say that such a server can pass the text on to
+  another computer, as Ollama does with a cloud model.
+- **A server name in letters a request cannot carry, such as `例え.example`, is a
+  configuration error.** The message gives the form to write instead (`xn--…`).
+- **The user name and password in a web address are redacted** when the server
+  name has no dot in it too, as in `https://key@intranet`.
+- **An invisible character no longer hides personal data in a file name or in
+  document metadata.** When redaction is on, both are cleaned the way the
+  excerpt already was, before anything is looked for. The file on disk keeps its
+  name.
+- **An e-mail address with accents is redacted whole.** `joão@exemplo.com.br`
+  and `maria@açúcar.com.br` now become `[EMAIL]`, in the excerpt, the file name
+  and the document metadata. So do addresses in Greek or Cyrillic letters, with
+  an apostrophe in the name, or right after a long dotted line.
+- **A model on this machine is always reached directly.** ordo used to follow
+  `http_proxy` for the local model too, unless `no_proxy` listed the exact
+  address in `host`. Behind a proxy that meant classification failed, or that
+  the request took a detour through the network. A `remote` provider on another
+  machine still uses the proxy you have set.
+- **A redirect from the model's server is reported instead of followed.** The
+  message says to set `host` to the final address. Following it never worked:
+  the request arrived there without its content.
+- **`neighbours = true` needs a model on this machine, and the configuration now
+  says so.** Together with a `remote` provider on another machine it is a
+  configuration error, because the embedding model is asked at the same `host`.
+  Set `neighbours = false` to keep using that provider.
+- **A `host` that is not a usable address is a configuration error.** A doubled
+  `http://`, a port that is not a number or a `%` in the server name is now
+  reported when the configuration is read. An IPv6 address now needs its
+  brackets: write `http://[::1]:11434` instead of `http://::1:11434`.
+  `http://[::1]` without a port and `http://LOCALHOST` are now recognized as
+  this machine.
+- **`provider = "local"` now asks for a model that runs on this machine.** The
+  models Ollama runs on its own servers, such as `name:cloud`, are a
+  configuration error there and as the `embedding_model`. ordo also asks Ollama
+  about the model once per run, before the first excerpt. If it runs elsewhere,
+  or Ollama does not say, nothing is sent to it: the file goes to triage with
+  the reason, and `ordo doctor` shows it. A server that imitates Ollama has to
+  answer `/api/show` as well.
+- **An invisible character no longer keeps an accent apart from its letter.**
+  Text read from a document has its invisible characters removed, and `a` and
+  `´` with one between them stayed two characters instead of becoming `á`. The
+  word did not compare equal to the same word written normally.
+  ([#39](https://github.com/Gabrielbprado/ordo/issues/39))
+- **`ordo doctor` leaves a move that is still running alone.** With `ordo scan`
+  or `ordo review` working in another terminal, `ordo doctor` could take the
+  move in progress for one that had been interrupted, and stop it. The file
+  stayed where it was. Now `doctor` says that another ordo is at it and touches
+  nothing. That includes the temporary copy of a move to another disk, which
+  could be taken for an old leftover. A move whose process really ended is
+  still settled as before.
+  ([#30](https://github.com/Gabrielbprado/ordo/issues/30))
+- **`ordo doctor` keeps naming a file that an interrupted move left under a
+  temporary name.** When that `.ordo-tmp-*` is the only copy, `doctor` said so
+  once, and the next run reported no problem while the file was still there. Now
+  every run names it and exits with 1, until you rename, move or delete it, or
+  its operation is no longer in the history. Cleaning up after an interrupted
+  move no longer deletes a temporary file that ordo does not recognize, such as
+  one the history has forgotten. It names the file instead, and that alone does
+  not make `doctor` fail. ([#49](https://github.com/Gabrielbprado/ordo/issues/49))
+- **`ordo scan --apply` exits with 1 when a file failed.** It used to exit with
+  0, so a script could not tell. The other files are still processed. A name
+  that is not valid UTF-8 counts as a failure too.
+  ([#30](https://github.com/Gabrielbprado/ordo/issues/30))
+- **A file name that is not valid UTF-8 no longer stops a scan.** Archives made
+  on other systems can leave names like that behind. `ordo scan` now lists the
+  file as an error, with the odd bytes written as `\xe9`, leaves it where it is
+  and carries on with the rest. `ordo run` says the same instead of ending in a
+  traceback, and `ordo extract` can read the file. Rename it to have it
+  organized. ([#9](https://github.com/Gabrielbprado/ordo/issues/9))
+- **Several ordo processes can start at once on a new journal, or right after an
+  upgrade.** Some of them used to stop with `database is locked`, `table
+  operations already exists` or `duplicate column name`. A journal that really
+  cannot be opened is now reported in a sentence that names it.
+  ([#17](https://github.com/Gabrielbprado/ordo/issues/17))
+- **A file another program is still writing stays where it is.** When the
+  destination or the trash is on another disk, or an identical file is already
+  there, organizing removed the original even while a download was still writing
+  to it, and the rest of the download was lost. ordo now asks the system first,
+  and leaves the file in place if a program has it open for writing or if ordo
+  cannot tell, as on some network folders or for a file that belongs to another
+  user. Such a file could be moved to another disk before, and now stays where
+  it is. `ordo undo` still brings a file back in that case, and says where the
+  other copy is. `ordo scan` now prints why a file was not moved.
+- **`ordo scan` leaves a file that is still changing where it is.** The setting
+  `stable_seconds` had no effect, so a file from `curl -o` or `scp` could be
+  organized before it was complete. A file that changed less than `stable_seconds`
+  ago (5 by default) now stays, and so does the empty file with which Firefox
+  reserves the name of a running download. The output says how many were left, and
+  to run the command again. `0` turns the time check off.
+  ([#44](https://github.com/Gabrielbprado/ordo/issues/44))
+- **The preview shows a file that cannot be moved yet.** `ordo scan` said `planned`
+  for a file that another program had open for writing and that belongs on another
+  disk, and `--apply` then left it in place. It now says `in_use`, and why.
+  ([#44](https://github.com/Gabrielbprado/ordo/issues/44))
+- **`ignore_globs` match whatever the case.** Unfinished qBittorrent downloads
+  end in `.!qB`, and the default list has `*.!qb`, so they were organized like
+  finished files.
+- **Files Windows keeps about a folder stay in it.** `desktop.ini`, `Thumbs.db`
+  and `ehthumbs.db` are now in the default `ignore_globs`. A list of your own
+  still replaces the default one, so add them there if you want the same.
 - **A file that changes while it is being moved is kept.** ordo looks at the
   original again right before removing it. If another program has changed or
   replaced it in the meantime, what is there now stays there and the output
@@ -297,11 +436,88 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   went to the trash is put back only under a free name. If the name is in use,
   the file there stays as it is and the output shows where in the trash the
   duplicate still is.
+- **`ordo undo` exits with 1 when something was not undone.** It used to exit
+  with 0, so check any script that relies on that. It still tries every
+  operation you asked for, and now ends with how many were left as they are and
+  why. With everything undone, or nothing to undo, it exits with 0.
+  ([#8](https://github.com/Gabrielbprado/ordo/issues/8))
+- **`ordo undo --since` undoes everything moved in that time.** It stopped after
+  1000 operations without saying so. It also counted from when a file was
+  scanned, so one that waited in the queue and was approved with `ordo review`
+  a moment ago could be left out. The last move is undone first.
+  `ordo undo --last` goes by when files were moved too. It used to take the
+  highest number, which can be another file when you approve out of order.
+  ([#8](https://github.com/Gabrielbprado/ordo/issues/8))
+- **`ordo undo` says which folder it has no permission to use.** It stopped with
+  a Python error when it could not open the folder a file came from, or the
+  trash. If it could not change the folder the file is in now, the file ended up
+  in both places. Now ordo checks these folders first and changes nothing if one
+  of them is closed. The other files are still restored, and the same command
+  works once the permission is fixed.
+  ([#28](https://github.com/Gabrielbprado/ordo/issues/28))
+- **A file approved long after it was scanned can be undone.** `retention_days`
+  counted from when an operation was recorded, so a file that waited in the
+  queue for longer than that lost its record soon after you approved it. The
+  days now count from when the file was moved, or the move undone or rejected.
+  This also means some records are kept for longer than before. `ordo purge
+  --older-than` and `ordo doctor` go by the same date.
+  ([#60](https://github.com/Gabrielbprado/ordo/issues/60))
+- **Names with square brackets are shown as they are.** `ordo run` showed
+  `relatorio[final].txt` as `relatorio.txt`, and a path such as
+  `pasta[/a].png` ended several commands in a traceback; `ordo scan --apply`
+  did that after moving the files. Brackets, and names such as `:smile:`, are
+  no longer read as formatting anywhere: not in a file name, an error message
+  or what a model wrote.
+  ([#58](https://github.com/Gabrielbprado/ordo/issues/58))
+- **Plans expire like the rest of the history.** `ordo scan` without `--apply`
+  records each move it shows, with the file's name and path, and only `ordo
+  purge --all` removed those records. They now expire after `retention_days`,
+  counted from when they were recorded, and `ordo purge --older-than` removes
+  them too. The first `ordo run`, `ordo scan` or `ordo doctor` after the
+  upgrade removes the ones already past that. Operations waiting for your
+  approval are still kept.
+  ([#63](https://github.com/Gabrielbprado/ordo/issues/63))
+- **`ordo purge --older-than` refuses a number below 1.** 0 was taken as
+  `retention_days`, and a negative number erased every finished operation, even
+  one from a moment ago. Both now erase nothing and point to `ordo purge --all`.
+  ([#64](https://github.com/Gabrielbprado/ordo/issues/64))
+- **Two scans at once no longer give one file two names.** With two `ordo scan
+  --apply` on the same folder, some files ended up as `same.jpg` and also
+  `same-2.jpg`, and undo left one of them behind. A name that is taken at the
+  last moment is now looked at again before the next one is tried. The scan that
+  comes second leaves such a file alone, and says how many another run already
+  took care of instead of counting them as failed. `ordo run` does the same.
+  ([#70](https://github.com/Gabrielbprado/ordo/issues/70))
+- **`ordo undo` does not say it undid a move whose file still has the other
+  name.** If the file is already back where it came from and also still at the
+  destination, under a second name, undo now says where that one is, counts the
+  operation as not undone and exits with 1. That is what the scans above left in
+  older histories. It does not remove the second name itself; once you have
+  removed one of the two, the same command finishes the undo.
+  ([#70](https://github.com/Gabrielbprado/ordo/issues/70))
+- **Unusual characters in names are shown.** Control characters and the ones
+  that reverse the order of text used to be printed as they are, so a name with
+  one of them did not look like what it is. Every command now spells them out,
+  as `\x1b` or `\u202e`, in names, paths, messages, metadata, document text and
+  what a model wrote. A line break, a carriage return or a tab in a name is
+  spelled out too, so a name stays in its line. Only what is shown changes:
+  files, destinations and the history keep the names they have, and accents,
+  emoji, Arabic and Hebrew are shown as before. On the screen, `ordo extract
+  --json` and `ordo export` write these characters as JSON escapes, which read
+  back as the same text.
+- **`[extract] enabled = false` also covers the model.** With it, files are
+  routed by name and size only and no model is asked, even with `[classify]` on.
+  `ordo doctor` says so when one is on and the other is off.
 - **`ordo doctor` tells its own file from an identical one.** If a move is
   interrupted and the same document is then saved under the destination's name
   by you or another program, `ordo doctor` leaves both files where they are,
   and undo does not touch the one ordo did not put there. Existing histories
   are upgraded the next time ordo opens them.
+- **`ordo scan` previews the final destination.** The plan now shows the
+  numbered name a taken destination would get, marks identical content as a
+  duplicate, reports a file already at its destination as `in_place`, and
+  accounts for earlier rows in the same scan. Execution still claims the name
+  atomically.
 - **Undo after an interrupted run leaves your own files where they were.** The
   journal now records whether ordo placed a file or found an identical one
   already there, so a file that was in the destination before the run stays
@@ -429,6 +645,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ordo as it stands: the cage forbids `fork`, so there is never a helper. It is
   fixed because the group kill is the layer meant to hold on the day that one
   does not.
+- **Documents with many unclosed tags are read in reasonable time.** So are
+  those with very long runs of blanks, control characters or accents.
+- **Redaction looks at what stands next to an identifier more carefully.**
+  `PRIVACY.md` says which forms it recognises.
 - **The project's links lead to the repository.** Eight of them named a GitHub
   organisation that was never created: the
   package metadata, `NOTICE`, the issue tracker in `PRIVACY.md` and

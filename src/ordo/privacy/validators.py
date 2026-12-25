@@ -55,6 +55,13 @@ _ASCII_DIGITS = frozenset("0123456789")
 #: thousands separator was U+00A0 rather than U+0020 is a real leak.
 _SEPARATORS = frozenset({".", "-", "/", " ", "\u00a0"})
 
+_WITHOUT_SEPARATORS = dict.fromkeys(map(ord, _SEPARATORS))
+
+#: What each digit counts for in the Luhn sum: itself, and in every second place
+#: its double, less nine when that has two digits.
+_LUHN_PLAIN = bytes.maketrans(b"0123456789", bytes(range(10)))
+_LUHN_DOUBLED = bytes.maketrans(b"0123456789", bytes((0, 2, 4, 6, 8, 1, 3, 5, 7, 9)))
+
 _CPF_LENGTH = 11
 _CNPJ_LENGTH = 14
 
@@ -114,13 +121,8 @@ def digits_of(candidate: str) -> str | None:
     so without the caller having to distinguish "no digits" from "not a
     number".
     """
-    kept: list[str] = []
-    for character in candidate:
-        if character in _ASCII_DIGITS:
-            kept.append(character)
-        elif character not in _SEPARATORS:
-            return None
-    return "".join(kept)
+    kept = candidate.translate(_WITHOUT_SEPARATORS)
+    return kept if _ASCII_DIGITS.issuperset(kept) else None
 
 
 def is_valid_cpf(candidate: str) -> bool:
@@ -166,14 +168,8 @@ def passes_luhn(candidate: str) -> bool:
     if digits is None or not digits or _is_repdigit(digits):
         return False
 
-    total = 0
-    for position, character in enumerate(reversed(digits)):
-        value = int(character)
-        if position % 2:
-            value *= 2
-            if value > 9:  # noqa: PLR2004 — the Luhn rule itself, not a threshold
-                value -= 9
-        total += value
+    codes = digits.encode("ascii")
+    total = sum(codes[-1::-2].translate(_LUHN_PLAIN)) + sum(codes[-2::-2].translate(_LUHN_DOUBLED))
     return total % 10 == 0
 
 
@@ -181,9 +177,10 @@ def is_valid_iban(candidate: str) -> bool:
     """Whether `candidate` is an IBAN, by the mod-97 rule of ISO 13616.
 
     Length is checked only against the range every country falls in, not
-    against a per-country table.  A table would have to be maintained, and
-    mod-97 already rejects all but one in ninety-seven wrong strings — ample
-    for deciding whether a placeholder goes in.
+    against a per-country table: mod-97 already rejects all but one in
+    ninety-seven wrong strings, and a country missing from a table would not be
+    found at all.  Redaction has such a table, but only to know where an IBAN
+    ends when more letters or digits come after it.
     """
     compact = "".join(candidate.split()).replace("-", "").upper()
     if not _IBAN_MIN_LENGTH <= len(compact) <= _IBAN_MAX_LENGTH:

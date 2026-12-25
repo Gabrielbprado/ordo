@@ -37,19 +37,24 @@ by:** sending more to triage does not dilute it, and it counts the distractors t
 
 What keeps the figures honest:
 
-- **The figures to quote are the held-out ones.** Three of the five templates of every
+- **The figures to quote are the held-out ones.** Four of the six templates of every
   category live in modules named `held_out_*`. Do not read them, and do not choose a
   keyword or a threshold by looking at their score. Tune on the others. The command scores
   them only when asked, with `--held-out`: ask once the classifier is finished. A held-out
   template that somebody read to fix an error moves to the tuning modules, and a new one
   replaces it.
+- **There are two held-out sets, and a set wears out.** Whoever sees a score and then
+  changes the classifier has learned something from that set. The second one,
+  `held_out_2_*`, was written after the first had been used. `--held-out held_out_2` scores
+  it alone; what the classifier learns from stays the same. Say which sets a figure is from.
 - **No classifier is scored on a template it learned from.** The held-out templates are
   scored by a classifier built from all the tuning ones; the tuning ones are scored in two
   halves, each by a classifier built from the other half.
 - **It sees what ordo would show it**: the text normalized and cut at 4000 characters, the
   file name and the media type. No label, no template id.
-- **Sixty held-out templates are few.** 42 of them have a category, 21 per language, so
-  one template that always goes to the wrong folder is 2.4% of the total. Raising
+- **Eighty held-out templates are few.** 56 of them have a category, 28 per language, so
+  one template that always goes to the wrong folder is 1.8% of the total, and 7.1% of the
+  second set alone. Raising
   `--renders` repeats the same templates; it does not add evidence. So this benchmark can
   show that a classifier is bad. It cannot show that one is wrong less than 2% of the time.
 - **Read each language, not only the total.** A classifier that files everything in one
@@ -60,9 +65,9 @@ seed 0, five documents per template):
 
 | | documents | correct | wrong | triage | distractors | distractors filed |
 | --- | --- | --- | --- | --- | --- | --- |
-| Portuguese | 105 | 0 (0.0%) | 0 (0.0%) | 105 (100.0%) | 45 | 0 (0.0%) |
-| English | 105 | 0 (0.0%) | 0 (0.0%) | 105 (100.0%) | 45 | 0 (0.0%) |
-| **total** | 210 | 0 (0.0%) | 0 (0.0%) | 210 (100.0%) | 90 | 0 (0.0%) |
+| Portuguese | 140 | 0 (0.0%) | 0 (0.0%) | 140 (100.0%) | 60 | 0 (0.0%) |
+| English | 140 | 0 (0.0%) | 0 (0.0%) | 140 (100.0%) | 60 | 0 (0.0%) |
+| **total** | 280 | 0 (0.0%) | 0 (0.0%) | 280 (100.0%) | 120 | 0 (0.0%) |
 
 Its rules look at the file's type, and no document type has a rule, so every document
 waited in triage.
@@ -86,8 +91,8 @@ number generator and writes one document, differently each time, with sections t
 and go, blocks that change places and wording that varies the way it does between two real
 issuers. Each template declares what real-world document it imitates and whether it is
 `hard`: atypical, noisy, short, or easy to confuse with another category, while still
-having exactly one right answer under the taxonomy. There are 100: per language, five for
-each category and fifteen distractors. Three of each five are held out.
+having exactly one right answer under the taxonomy. There are 120: per language, six for
+each category and eighteen distractors. Four of each six are held out.
 
 ```
 bench/
@@ -100,6 +105,7 @@ bench/
     templates/            one module per writer, found automatically
       pt.py, en.py        the tuning templates
       held_out_pt.py, held_out_en.py   the held-out ones: for scoring alone
+      held_out_2_pt.py, held_out_2_en.py   the second held-out set, newer
       _example.py         two worked templates; not part of the corpus
     __main__.py           check, build, show
 ```
@@ -111,6 +117,7 @@ From the repository root, with the project's virtualenv:
 ```sh
 python -m bench.score                              # score ordo as it is, on the tuning templates
 python -m bench.score --held-out                   # the figures to quote, for a finished classifier
+python -m bench.score --held-out held_out_2        # the same, with the second held-out set alone
 python -m bench.score --classifier my.module:build --seed 0 --renders 5   # score another
 python -m bench.corpus check                       # every template, every rule; exit 1 on any problem
 python -m bench.corpus check --only pt             # one module of bench/corpus/templates
@@ -237,9 +244,9 @@ than none.
 
 - **The documents are synthetic, and a language model wrote them.** Each template imitates
   the layout and wording of a real kind of document from the model's knowledge of such
-  documents, not from a sample of real ones. Twenty of the held-out ones also follow the
-  structure of a public document, one each. The pull request that added them lists the
-  links, so do not open it either if you write a classifier. That is still a weaker test
+  documents, not from a sample of real ones. Forty of the held-out ones also follow the
+  structure of a public document, one each. The two pull requests that added them list the
+  links, so do not open those either if you write a classifier. That is still a weaker test
   than real documents.
   Real paperwork is stranger than anyone's idea of it: unexpected issuers, broken
   extractions, three languages on one page. A score here is closer to an upper bound than

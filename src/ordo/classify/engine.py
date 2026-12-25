@@ -43,7 +43,7 @@ from ordo.classify.prompt import (
     render_system_prompt,
     render_user_prompt,
 )
-from ordo.classify.providers import Provider, ProviderError
+from ordo.classify.providers import CloudModelError, Provider, ProviderError
 from ordo.classify.schema import Classification, Taxonomy
 from ordo.config.models import TRIAGE_SLUG, Config
 from ordo.errors import ClassificationError, ConsentError
@@ -51,9 +51,10 @@ from ordo.extract.base import ExtractLimits
 from ordo.extract.registry import Registry
 from ordo.extract.runner import ExtractionOutcome, extract_text
 from ordo.pipeline.decision import Decision
-from ordo.privacy.redaction import Redaction, Redactor
+from ordo.privacy.outbound import Outbound, prepare_outbound
+from ordo.privacy.redaction import Redactor
 
-__all__ = ["ClassificationOutcome", "Engine", "Outbound"]
+__all__ = ["ClassificationOutcome", "Engine"]
 
 #: How many times a provider is asked about one file: the attempt, and one
 #: retry carrying the reason the first answer was refused.
@@ -88,37 +89,6 @@ class ClassificationOutcome:
     #: document nobody could place today is exactly the example that places the
     #: next one, and embedding it twice would be paying twice.
     vector: list[float] | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class Outbound:
-    """Exactly what a provider is shown about one file.
-
-    A value rather than three loose arguments, because "what left the machine"
-    is a thing a person asks about afterwards, and having it in one object is
-    what lets the answer be assembled once and then reported.
-    """
-
-    name: str
-    excerpt: str
-    metadata: tuple[tuple[str, str], ...]
-    redacted: bool
-    counts: tuple[tuple[str, int], ...] = ()
-
-    @property
-    def note(self) -> str:
-        """A parenthetical for `decision_detail`, or nothing.
-
-        The count rides in a string that already exists rather than in a new
-        journal column: `ordo explain` prints `decision_detail` already, and the
-        cache does not store it, so there is nothing to migrate and nothing to
-        interfere with.
-        """
-        total = sum(count for _, count in self.counts)
-        if not total:
-            return ""
-        listed = ", ".join(f"{count} {kind}" for kind, count in self.counts)
-        return f" ({total} redacted: {listed})"
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,11 +158,14 @@ class Engine:
         # is on.  A layer allowed to read more than the model reads would be a
         # second, quieter answer to the question the consent panel enumerates.
         if self.neighbours is not None:
-            verdict, vector = self.neighbours.decide(
-                outbound.excerpt,
-                allowed=self.taxonomy.slugs,
-                skip=content_hash,
-            )
+            try:
+                verdict, vector = self.neighbours.decide(
+                    outbound.excerpt,
+                    allowed=self.taxonomy.slugs,
+                    skip=content_hash,
+                )
+            except CloudModelError as exc:
+                return self._triage(str(exc), extraction=extraction, started=started)
             if verdict is not None:
                 return ClassificationOutcome(
                     decision=verdict.as_decision(model=self.neighbours.embedder.model),
@@ -278,36 +251,10 @@ class Engine:
         raise AssertionError  # pragma: no cover — the loop always returns
 
     def _outbound(self, path: Path, extraction: ExtractionOutcome) -> Outbound:
-        """What the provider will be shown, redacted or not.
-
-        All three channels go through it, not just the excerpt.  A filename
-        carries a person's name and a document number often enough
-        (`cpf-52998224725-2024.pdf`), and the metadata carries a PDF's author
-        and a photograph's EXIF — redacting the body and forwarding those would
-        be a control that looks complete and is not.
-        """
+        """What the provider will be shown, redacted or not."""
         assert extraction.text is not None
-        text = extraction.text
-        if self.redactor is None:
-            return Outbound(
-                name=path.name,
-                excerpt=text.text,
-                metadata=text.metadata,
-                redacted=False,
-            )
-
-        name = self.redactor.redact(path.name)
-        excerpt = self.redactor.redact(text.text)
-        metadata, metadata_counts = self.redactor.redact_pairs(text.metadata)
-        combined = Redaction(text="", counts=name.merge_counts(excerpt)).merge_counts(
-            Redaction(text="", counts=metadata_counts)
-        )
-        return Outbound(
-            name=name.text,
-            excerpt=excerpt.text,
-            metadata=metadata,
-            redacted=True,
-            counts=combined,
+        return prepare_outbound(
+            path.name, extraction.text, self.redactor, max_chars=self.limits.max_chars
         )
 
     def _parse(self, raw: str) -> Classification:

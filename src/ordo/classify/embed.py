@@ -20,11 +20,14 @@ ends up in the journal.
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+from ordo.classify.providers import LocalModelCheck
+from ordo.classify.transport import RedirectedError, open_request
 from ordo.errors import ClassificationError
 
 __all__ = ["DEFAULT_EMBEDDING_MODEL", "Embedder"]
@@ -46,14 +49,20 @@ class Embedder:
     model: str = DEFAULT_EMBEDDING_MODEL
     host: str = "http://127.0.0.1:11434"
     timeout_seconds: float = _TIMEOUT_SECONDS
+    #: Shared with the classifier where the layer is wired, so that one model
+    #: used for both is asked about once.
+    locality: LocalModelCheck = field(default_factory=LocalModelCheck, compare=False, repr=False)
 
     def embed(self, text: str) -> list[float]:
         """Return the vector for `text`, or raise `ClassificationError`.
 
         Raising rather than returning `None` keeps the failure legible at the
         one call site that has to decide what to do about it, which treats a
-        missing embedding as a missing optimization and carries on.
+        missing embedding as a missing optimization and carries on.  The one
+        it does not carry on from is `CloudModelError`.
         """
+        self.locality.require(host=self.host, model=self.model)
+
         url = f"{self.host.rstrip('/')}{_ROUTE}"
         payload = json.dumps({"model": self.model, "input": text}).encode()
         request = urllib.request.Request(  # noqa: S310 — scheme checked below
@@ -67,13 +76,19 @@ class Embedder:
             raise ClassificationError(msg)
 
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout_seconds) as response:  # noqa: S310
+            with open_request(request, host=self.host, timeout=self.timeout_seconds) as response:
                 body = json.loads(response.read())
+        except RedirectedError as exc:
+            msg = f"the embedding model at {self.host} did not answer: {exc}"
+            raise ClassificationError(msg) from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             msg = f"the embedding model at {self.host} could not be reached: {exc}"
             raise ClassificationError(msg) from exc
         except json.JSONDecodeError as exc:
             msg = f"the embedding model at {self.host} did not answer with JSON"
+            raise ClassificationError(msg) from exc
+        except http.client.HTTPException as exc:
+            msg = f"the embedding model at {self.host} did not answer with HTTP"
             raise ClassificationError(msg) from exc
 
         return _first_vector(body, model=self.model)

@@ -36,6 +36,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 
 from ordo.classify.embed import Embedder
+from ordo.classify.providers import CloudModelError
 from ordo.errors import OrdoError
 from ordo.journal.embeddings import EmbeddingStore, Neighbour
 from ordo.pipeline.decision import Decision
@@ -99,9 +100,15 @@ class NeighbourLayer:
         caller stores it either way: a document nobody could place today is
         exactly the example that places the next one, and computing it twice
         would be paying for the same embedding to answer and to learn.
+
+        Raises `CloudModelError` when the embedding model runs on Ollama's
+        servers.  That is a configuration to correct, not an optimization to do
+        without, so the person has to see it.
         """
         try:
             vector = self.embedder.embed(excerpt)
+        except CloudModelError:
+            raise
         except OrdoError:
             # An embedding model that is down is a missing optimization, not a
             # failure: the classifier is still there and still answers.

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import multiprocessing
 import sqlite3
+import threading
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import get_args
+from typing import Any, get_args
 
 import pytest
 
@@ -113,6 +115,105 @@ class TestSchema:
 
         with pytest.raises(JournalError, match="newer ordo"):
             Journal(path)
+
+    def test_a_file_that_is_no_journal_is_reported_as_one(self, tmp_path: Path) -> None:
+        path = tmp_path / "journal.sqlite3"
+        path.write_text("not a database, and long enough to be read as one\n" * 40)
+        with pytest.raises(JournalError, match=r"cannot open the journal at .*not a database"):
+            Journal(path)
+
+    def test_a_journal_that_stays_busy_is_reported(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("ordo.journal.store._BUSY_SECONDS", 0.05)
+        path = tmp_path / "journal.sqlite3"
+        other = sqlite3.connect(path, isolation_level=None)
+        other.execute("BEGIN EXCLUSIVE")
+        try:
+            with pytest.raises(JournalError, match=r"cannot open the journal at .*locked"):
+                Journal(path)
+        finally:
+            other.close()
+
+    def test_a_migration_that_fails_leaves_nothing_behind(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The first statement worked.  It must not outlive the second."""
+        broken = "CREATE TABLE half (id INTEGER);\nCREATE TABLE operations (id INTEGER);\n"
+        monkeypatch.setattr("ordo.journal.store.MIGRATIONS", (*MIGRATIONS, broken))
+        monkeypatch.setattr("ordo.journal.store.SCHEMA_VERSION", SCHEMA_VERSION + 1)
+        path = tmp_path / "journal.sqlite3"
+        with pytest.raises(JournalError, match="table operations already exists"):
+            Journal(path)
+
+        connection = sqlite3.connect(path)
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        tables = {name for (name,) in connection.execute("SELECT name FROM sqlite_master")}
+        connection.close()
+        assert "operations" in tables
+        assert "half" not in tables
+
+
+def _open_together(paths: list[Path], barrier: Any, failures: Any) -> None:
+    """Runs in a process of its own: open each journal at the same moment as the others."""
+    for path in paths:
+        try:
+            barrier.wait(timeout=60)
+        except threading.BrokenBarrierError:
+            return  # one of the others failed, and has said so
+        try:
+            with Journal(path):
+                pass
+        except Exception as exc:
+            failures.put(f"{path.name}: {type(exc).__name__}: {exc}")
+            barrier.abort()
+            return
+
+
+class TestSeveralAtOnce:
+    """The first run, or the first after an upgrade, in several processes at once."""
+
+    PROCESSES = 6
+    ROUNDS = 15
+
+    def open_in_processes(self, paths: list[Path]) -> list[str]:
+        context = multiprocessing.get_context("spawn")
+        barrier, failures = context.Barrier(self.PROCESSES), context.SimpleQueue()
+        workers = [
+            context.Process(target=_open_together, args=(paths, barrier, failures), daemon=True)
+            for _ in range(self.PROCESSES)
+        ]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=120)
+        assert [worker.exitcode for worker in workers] == [0] * self.PROCESSES
+        found = []
+        while not failures.empty():
+            found.append(failures.get())
+        return found
+
+    def check(self, paths: list[Path]) -> None:
+        assert self.open_in_processes(paths) == []
+        for path in paths:
+            connection = sqlite3.connect(path)
+            assert connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+            assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            connection.close()
+
+    def test_a_journal_that_is_not_there_yet(self, tmp_path: Path) -> None:
+        self.check([tmp_path / f"{n}" / "journal.sqlite3" for n in range(self.ROUNDS)])
+
+    def test_a_journal_with_an_older_schema(self, tmp_path: Path) -> None:
+        paths = [tmp_path / f"{n}.sqlite3" for n in range(self.ROUNDS)]
+        for number, path in enumerate(paths):
+            version = 1 + number % (SCHEMA_VERSION - 1)
+            old = sqlite3.connect(path)
+            old.execute("PRAGMA journal_mode = WAL")
+            old.executescript("".join(MIGRATIONS[:version]))
+            old.execute(f"PRAGMA user_version = {version}")
+            old.close()
+        self.check(paths)
 
 
 class TestRecording:
@@ -385,9 +486,6 @@ class TestRetention:
         """`TERMINAL_STATES` is the whole answer, for every state that exists.
 
         Retention deletes exactly these and `ordo doctor` counts exactly these.
-        The two used to spell the list out separately, so adding a state meant
-        remembering to edit both — and forgetting made doctor's "will be removed
-        on the next run" quietly disagree with what was removed.
         """
         ages = {}
         for state in get_args(OperationState):
@@ -398,6 +496,7 @@ class TestRetention:
             )
             ages[state] = record.id
 
+        assert journal.count_older_than(1) == len(TERMINAL_STATES)
         journal.purge_older_than(1)
 
         for state, operation_id in ages.items():
@@ -406,6 +505,38 @@ class TestRetention:
                 f"{state!r} is {'not ' if survived else ''}purged, "
                 f"which contradicts TERMINAL_STATES"
             )
+
+    @pytest.mark.parametrize(
+        ("state", "finished"),
+        [("applied", "applied_at"), ("undone", "undone_at"), ("rejected", "rejected_at")],
+    )
+    def test_the_days_count_from_when_it_finished(
+        self, journal: Journal, tmp_path: Path, state: OperationState, finished: str
+    ) -> None:
+        def recorded(name: str, **days_ago: int) -> int:
+            record = journal.record(planned(tmp_path, name), state=state)
+            for column, days in days_ago.items():
+                journal._connection.execute(
+                    f"UPDATE operations SET {column} = ? WHERE id = ?",
+                    ((datetime.now(UTC) - timedelta(days=days)).isoformat(), record.id),
+                )
+            return record.id
+
+        # An undone move also has the date it was applied, which does not count.
+        earlier = {"applied_at": 300} if state == "undone" else {}
+        kept = recorded("a.pdf", created_at=400, **earlier, **{finished: 179})
+        expired = recorded("b.pdf", created_at=400, **earlier, **{finished: 181})
+        undated = recorded("c.pdf", created_at=181)
+        recent = recorded("d.pdf", created_at=179)
+
+        assert journal.count_older_than(180) == 2
+        assert journal.purge_older_than(180) == 2
+
+        assert journal.count_older_than(180) == 0
+        assert journal.get(expired) is None
+        assert journal.get(undated) is None
+        assert journal.get(kept) is not None
+        assert journal.get(recent) is not None
 
     def test_never_purges_a_pending_operation(self, journal: Journal, tmp_path: Path) -> None:
         # A pending row describes a file whose fate is unresolved; dropping it

@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import shutil
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import typer
@@ -14,30 +13,43 @@ from rich.table import Table
 from rich.text import Text
 
 from ordo.classify.layer import consent_terms
-from ordo.classify.providers import OllamaProvider
+from ordo.classify.providers import (
+    CloudModelError,
+    LocalModelCheck,
+    OllamaProvider,
+    ProviderError,
+)
 from ordo.cli.context import AppContext
-from ordo.cli.render import console, error, shorten
+from ordo.cli.render import console, error, shorten, styled
 from ordo.cli.template import render_config
 from ordo.config.defaults import SUGGESTED_CATEGORIES, SUGGESTED_RULES
 from ordo.config.loader import load_config
-from ordo.config.models import Config
+from ordo.config.models import Config, is_loopback
 from ordo.errors import ConfigError, ConsentError, JournalError, OrdoError
 from ordo.extract.builtins.pdf import PDF_TOOL, POPPLER_HINT
 from ordo.extract.registry import Registry, build_registry
 from ordo.extract.sandbox import tool_available
 from ordo.journal.embeddings import EmbeddingStore
 from ordo.journal.reconcile import reconcile
-from ordo.journal.store import TERMINAL_STATES, Journal
+from ordo.journal.store import Journal
 from ordo.pipeline.approval import stale_reason
-from ordo.privacy.consent import describe_mismatch, load_consent
+from ordo.privacy.consent import RELAY_NOTE, describe_mismatch, load_consent
 from ordo.privacy.retention import enforce_retention
 from ordo.safety.forbidden import forbidden_reason
 from ordo.safety.fsops import ensure_directory
 from ordo.trash import trash_root_for
+from ordo.visible import one_line
 
 __all__ = ["doctor_command", "init_command"]
 
 _USER_DIRS = Path(".config/user-dirs.dirs")
+
+
+class _FolderPrompt(Prompt):
+    """A question whose default is a path.  What it returns is the path as it is."""
+
+    def render_default(self, default: object) -> Text:
+        return Text(f"({one_line(str(default))})", "prompt.default")
 
 
 def xdg_user_dir(name: str, fallback: str, *, home: Path | None = None) -> Path:
@@ -77,19 +89,27 @@ def init_command(
         error(f"{context.config_path} already exists. Use --force to overwrite it.")
         raise typer.Exit(code=1)
 
-    console.print("[bold]ordo setup[/bold]\n")
+    console.print(styled(("ordo setup", "bold"), "\n"))
     console.print(
-        "ordo starts in [bold]shadow mode[/bold]: it records what it would do and "
-        "moves nothing. You decide when to give it autonomy.\n"
+        styled(
+            "ordo starts in ",
+            ("shadow mode", "bold"),
+            ": it records what it would do and "
+            "moves nothing. You decide when to give it autonomy.\n",
+        )
     )
 
     downloads = xdg_user_dir("DOWNLOAD", "Downloads", home=home)
     documents = xdg_user_dir("DOCUMENTS", "Documents", home=home)
 
     if not accept_defaults:
-        downloads = Path(Prompt.ask("Folder to watch", default=str(downloads))).expanduser()
+        downloads = Path(
+            _FolderPrompt.ask("Folder to watch", default=str(downloads), console=console)
+        ).expanduser()
         documents = Path(
-            Prompt.ask("Where organized files should go", default=str(documents))
+            _FolderPrompt.ask(
+                "Where organized files should go", default=str(documents), console=console
+            )
         ).expanduser()
 
     chosen = _choose_categories(documents, accept_defaults=accept_defaults)
@@ -106,25 +126,33 @@ def init_command(
 
     context.config_path.parent.mkdir(parents=True, exist_ok=True)
     context.config_path.write_text(body, encoding="utf-8")
-    console.print(f"\n[green]✓[/green] configuration written to {context.config_path}")
+    console.print(
+        styled(
+            "\n", ("✓", "green"), f" configuration written to {one_line(str(context.config_path))}"
+        )
+    )
 
     try:
         config = load_config(context.config_path)
     except ConfigError as exc:  # pragma: no cover — the template is always valid
-        error(str(exc))
+        error(str(exc), multiline=True)
         raise typer.Exit(code=1) from exc
 
     created = _create_destinations(config.allowed_roots)
-    console.print(f"[green]✓[/green] {created} destination folder(s) ready")
+    console.print(styled(("✓", "green"), f" {created} destination folder(s) ready"))
 
     _report_classifier_availability()
 
     console.print(
-        "\nNext steps:\n"
-        "  [bold]ordo doctor[/bold]           check the environment\n"
-        f"  [bold]ordo scan {shorten(downloads, home=home)}[/bold]  see what it would do with "
-        "what is already there\n"
-        "  [bold]ordo history[/bold]          list the decisions it recorded"
+        styled(
+            "\nNext steps:\n  ",
+            ("ordo doctor", "bold"),
+            "           check the environment\n  ",
+            (f"ordo scan {shorten(downloads, home=home)}", "bold"),
+            "  see what it would do with what is already there\n  ",
+            ("ordo history", "bold"),
+            "          list the decisions it recorded",
+        )
     )
 
 
@@ -133,12 +161,14 @@ def _choose_categories(
 ) -> list[tuple[str, str, Path, str]]:
     chosen: list[tuple[str, str, Path, str]] = []
     if not accept_defaults:
-        console.print("\n[bold]Suggested categories[/bold] (the closed set of destinations):")
+        console.print(
+            styled("\n", ("Suggested categories", "bold"), " (the closed set of destinations):")
+        )
 
     for slug, label, relative, description in SUGGESTED_CATEGORIES:
         destination = documents / relative
         if accept_defaults or Confirm.ask(
-            f"  {label} → {destination}", default=True, console=console
+            Text(one_line(f"  {label} → {destination}")), default=True, console=console
         ):
             chosen.append((slug, label, destination, description))
     return chosen
@@ -154,16 +184,27 @@ def _report_classifier_availability() -> None:
     """Say plainly whether a local model is available, without installing anything."""
     if shutil.which("ollama"):
         console.print(
-            "[green]✓[/green] Ollama found — content classification is off by default; "
-            "set [bold]enabled = true[/bold] under [bold]\\[classify][/bold] to run a "
-            "local model with nothing leaving this machine."
+            styled(
+                ("✓", "green"),
+                " Ollama found — content classification is off by default; set ",
+                ("enabled = true", "bold"),
+                " under ",
+                ("[classify]", "bold"),
+                " to run a local model with nothing leaving this machine.",
+            )
         )
     else:
         console.print(
-            "[yellow]•[/yellow] Ollama not found, and not needed: ordo files by your rules "
-            "and by the words in common documents, and what they do not settle goes to "
-            "triage. Install Ollama and set [bold]enabled = true[/bold] under "
-            "[bold]\\[classify][/bold] to have a local model read those files instead."
+            styled(
+                ("•", "yellow"),
+                " Ollama not found, and not needed: ordo files by your rules and by the words "
+                "in common documents, and what they do not settle goes to triage. "
+                "Install Ollama and set ",
+                ("enabled = true", "bold"),
+                " under ",
+                ("[classify]", "bold"),
+                " to have a local model read those files instead.",
+            )
         )
 
 
@@ -175,6 +216,8 @@ class Check:
     ok: bool
     detail: str
     fatal: bool = True
+    #: Whether `detail` is laid out in lines, rather than one that may quote a name.
+    multiline: bool = False
 
 
 def doctor_command(context: AppContext) -> None:
@@ -193,19 +236,16 @@ def doctor_command(context: AppContext) -> None:
             mark, style = "✗", "red"
         else:
             mark, style = "•", "yellow"
-        # The detail is wrapped rather than passed as a string because rich
-        # reads `[word]` as a style tag and silently drops it: a check saying
-        # "disabled in [extract]" would print "disabled in", and a path or a
-        # validation message can contain brackets just as easily.
-        table.add_row(f"[{style}]{mark}[/{style}]", check.name, Text(check.detail))
+        detail = check.detail if check.multiline else one_line(check.detail)
+        table.add_row(Text(mark, style=style), one_line(check.name), detail)
 
     console.print(table)
 
     problems = [c for c in checks if not c.ok and c.fatal]
     if problems:
-        console.print(f"\n[bold red]{len(problems)} problem(s) to fix.[/bold red]")
+        console.print(styled("\n", (f"{len(problems)} problem(s) to fix.", "bold red")))
         raise typer.Exit(code=1)
-    console.print("\n[bold green]All good.[/bold green]")
+    console.print(styled("\n", ("All good.", "bold green")))
 
 
 def _run_checks(context: AppContext) -> list[Check]:
@@ -214,7 +254,7 @@ def _run_checks(context: AppContext) -> list[Check]:
     try:
         config = context.config
     except ConfigError as exc:
-        checks.append(Check("configuration", ok=False, detail=str(exc)))
+        checks.append(Check("configuration", ok=False, detail=str(exc), multiline=True))
         return checks
 
     checks.append(Check("configuration", ok=True, detail=f"{context.config_path} — valid"))
@@ -321,6 +361,10 @@ def _check_extraction(config: Config) -> list[Check]:
     return checks
 
 
+#: Where files go while the model that was turned on cannot be asked.
+_WITHOUT_THE_MODEL = "what neither a rule nor the words in a file settle goes to triage"
+
+
 def _check_classification(config: Config) -> list[Check]:
     """Report whether a model is configured, and whether it can be reached.
 
@@ -331,14 +375,30 @@ def _check_classification(config: Config) -> list[Check]:
     """
     section = config.classify
     if not section.enabled:
-        words = "then by the words in the document, " if config.extract.enabled else ""
         return [
             Check(
                 "classification",
                 ok=True,
                 detail=(
-                    f"off; files are routed by rule, {words}then triage. "
-                    "Set enabled = true under [classify] to have a local model read the rest."
+                    "off; files are routed by rule, then by the words in the document, "
+                    "then triage. Set enabled = true under [classify] to have a local "
+                    "model read the rest."
+                    if config.extract.enabled
+                    else "off, and so is reading documents: files are routed by rule, then triage"
+                ),
+                fatal=False,
+            )
+        ]
+
+    if not config.asks_a_model:
+        return [
+            Check(
+                "classification",
+                ok=False,
+                detail=(
+                    "on, but the model is not used: enabled = false under [extract] keeps "
+                    "ordo from looking inside files. They are routed by rule, then triage. "
+                    "Set enabled = true under [extract] to use the model."
                 ),
                 fatal=False,
             )
@@ -352,6 +412,7 @@ def _check_classification(config: Config) -> list[Check]:
                 detail=(
                     f"remote — {section.model} at {section.host}. "
                     "Excerpts leave this machine, redacted, once you have consented. "
+                    f"{RELAY_NOTE + ' ' if is_loopback(section.host) else ''}"
                     "Reachability is not tested here: a diagnostic that contacts a "
                     "third party has told the third party something."
                 ),
@@ -361,6 +422,7 @@ def _check_classification(config: Config) -> list[Check]:
 
     provider = OllamaProvider(model=section.model, host=section.host)
     reachable = provider.available()
+    refusal = _why_nothing_is_sent(section.host, section.model) if reachable else None
     return [
         Check(
             "classification",
@@ -370,19 +432,30 @@ def _check_classification(config: Config) -> list[Check]:
         ),
         Check(
             "model",
-            ok=reachable,
+            ok=reachable and refusal is None,
             detail=(
-                "reachable, and the model is pulled"
+                f"{refusal}. As it stands, {_WITHOUT_THE_MODEL}."
+                if refusal is not None
+                else "reachable, and the model is pulled"
                 if reachable
                 else (
                     f"{section.host} did not answer, or does not have {section.model}. "
                     f"Start Ollama and run: ollama pull {section.model}. "
-                    "Until then every file goes to triage."
+                    f"Until then, {_WITHOUT_THE_MODEL}."
                 )
             ),
             fatal=False,
         ),
     ]
+
+
+def _why_nothing_is_sent(host: str, model: str) -> ProviderError | None:
+    """Why a scan would send no text to `model`, or `None` when it would."""
+    try:
+        LocalModelCheck().require(host=host, model=model, timeout_seconds=2.0)
+    except ProviderError as exc:
+        return exc
+    return None
 
 
 def _check_privacy(context: AppContext, config: Config) -> list[Check]:
@@ -396,7 +469,7 @@ def _check_privacy(context: AppContext, config: Config) -> list[Check]:
     """
     checks: list[Check] = []
 
-    if config.classify.enabled and config.classify.provider == "remote":
+    if config.asks_a_model and config.classify.provider == "remote":
         checks.extend(_check_consent(context, config))
         checks.append(_check_api_key(config))
 
@@ -476,7 +549,7 @@ def _check_retention(context: AppContext, config: Config) -> Check:
         )
 
     try:
-        due = _rows_past_retention(context, section.retention_days)
+        due = context.journal.count_older_than(section.retention_days)
     except JournalError as exc:  # pragma: no cover — reported by the journal check
         return Check("retention", ok=True, detail=str(exc), fatal=False)
 
@@ -485,28 +558,10 @@ def _check_retention(context: AppContext, config: Config) -> Check:
         ok=True,
         detail=(
             f"kept for {section.retention_days} days"
-            + (f"; {due} finished operation(s) will be removed on the next run" if due else "")
+            + (f"; {due} expired operation(s) will be removed on the next run" if due else "")
         ),
         fatal=False,
     )
-
-
-def _rows_past_retention(context: AppContext, days: int) -> int:
-    """Count what is due, without removing it.  `doctor` reports, `run` acts.
-
-    The state list comes from `TERMINAL_STATES` rather than being spelled out
-    again, so this count cannot drift from what `purge_older_than` actually
-    deletes.
-    """
-    cutoff = (datetime.now(UTC) - timedelta(days=days)).isoformat()
-    placeholders = ",".join("?" * len(TERMINAL_STATES))
-    with context.journal.transaction() as cursor:
-        cursor.execute(
-            "SELECT COUNT(*) AS due FROM operations "  # noqa: S608
-            f"WHERE created_at < ? AND state IN ({placeholders})",
-            (cutoff, *sorted(TERMINAL_STATES)),
-        )
-        return int(cursor.fetchone()["due"])
 
 
 def _check_plugins(config: Config, registry: Registry) -> list[Check]:
@@ -604,13 +659,23 @@ def _check_trash() -> Check:
 
 def _check_neighbours(context: AppContext, config: Config) -> list[Check]:
     """Whether the resemblance layer is on, and whether it has anything yet."""
-    if not config.classify.neighbours:
+    if not config.classify.neighbours or not config.extract.enabled:
         return []
     model = config.classify.embedding_model
     try:
         _, usable = EmbeddingStore(context.journal).totals(model=model)
     except OrdoError as exc:  # pragma: no cover — the journal check reports it
         return [Check("resemblance", ok=False, detail=str(exc))]
+
+    # With `enabled = false` nothing is embedded, so nothing is asked either.
+    if config.classify.enabled:
+        refusal = _why_nothing_is_sent(config.classify.host, model)
+        if refusal is not None:
+            detail = str(refusal)
+            # After any other failure the classifier is still asked.
+            if isinstance(refusal, CloudModelError):
+                detail += f". As it stands, {_WITHOUT_THE_MODEL}."
+            return [Check("resemblance", ok=False, detail=detail, fatal=False)]
 
     detail = f"{model} on this machine — {usable} filed document(s) to compare against"
     if usable == 0:
@@ -643,23 +708,44 @@ def _check_journal(context: AppContext, config: Config) -> list[Check]:
             detail += f", {blocked} of which cannot be approved as they stand"
         checks.append(Check("approval queue", ok=True, detail=f"{detail}. Run `ordo review`."))
 
-    stuck = journal.pending()
-    if stuck:
-        report = reconcile(journal, duplicate_disposal=config.safety.duplicate_disposal)
+    report = reconcile(journal, duplicate_disposal=config.safety.duplicate_disposal)
+    if report.running:
+        detail = f"{len(report.running)} operation(s) another ordo is carrying out now, left alone"
+        checks.append(Check("in progress", ok=True, detail=detail))
+    if report.total:
         left = [shorten(result.left_at) for result in report.completed if result.left_at]
         checks.append(
             Check(
                 "reconciliation",
                 ok=len(report.unresolved) == 0,
                 detail=(
-                    f"{len(stuck)} interrupted operation(s): "
+                    f"{report.total} interrupted operation(s): "
                     f"{len(report.completed)} completed, "
                     f"{len(report.rolled_back)} rolled back, "
                     f"{len(report.unresolved)} unresolved"
-                    + (f". Changed since, so left alone: {', '.join(left)}" if left else "")
+                    + (
+                        f". Changed since, or maybe still in use, so left alone: {', '.join(left)}"
+                        if left
+                        else ""
+                    )
                 ),
             )
         )
+    if report.only_copies:
+        kept = ", ".join(shorten(path) for path in report.only_copies)
+        detail = (
+            f"An interrupted move left the only copy ordo can find in {kept}. "
+            "Rename it to keep it, or delete it"
+        )
+        checks.append(Check("leftover copy", ok=False, detail=detail))
+    if report.unknown_files:
+        # Not fatal: nothing says that anything is missing.
+        kept = ", ".join(shorten(path) for path in report.unknown_files)
+        detail = (
+            f"Not in the history, so left alone: {kept}. Each may be part of a file, "
+            "or the only copy of one. Look inside before you delete it"
+        )
+        checks.append(Check("leftover files", ok=False, detail=detail, fatal=False))
     return checks
 
 

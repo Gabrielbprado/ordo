@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -35,11 +37,14 @@ from rich.text import Text
 from ordo import __version__
 from ordo.classify.layer import consent_terms
 from ordo.cli.context import AppContext
-from ordo.cli.render import console, error, warn
+from ordo.cli.render import console, error, styled, warn
+from ordo.config.models import is_loopback, printable_host
 from ordo.journal.cache import ClassificationCache
 from ordo.journal.store import Journal, OperationRecord
 from ordo.privacy.consent import (
     POLICY_VERSION,
+    RELAY_NOTE,
+    ConsentRecord,
     ConsentTerms,
     consent_path,
     describe_mismatch,
@@ -47,13 +52,15 @@ from ordo.privacy.consent import (
     revoke_consent,
     store_consent,
 )
-from ordo.privacy.redaction import Redactor
+from ordo.privacy.redaction import Redactor, placeholder_for
 from ordo.privacy.retention import (
     UNTOUCHED,
     PurgeRefusedError,
+    PurgeReport,
     purge_everything,
     purge_older_than,
 )
+from ordo.visible import one_line, visible_json
 
 __all__ = ["consent_command", "export_command", "purge_command"]
 
@@ -106,8 +113,8 @@ def consent_command(
         raise typer.Exit(code=1)
 
     record = store_consent(state_dir, terms)
-    console.print(f"Recorded at {record.granted_at}, in {consent_path(state_dir)}.")
-    console.print("[dim]Withdraw it at any time with `ordo consent --revoke`.[/dim]")
+    console.print(f"Recorded at {record.granted_at}, in {one_line(str(consent_path(state_dir)))}.")
+    console.print(styled(("Withdraw it at any time with `ordo consent --revoke`.", "dim")))
 
 
 def purge_command(
@@ -118,16 +125,25 @@ def purge_command(
     yes: bool = False,
 ) -> None:
     """Erase what ordo has recorded about your documents."""
-    journal = context.journal
-    config = context.config
+    if older_than is not None and older_than < 1:
+        error(
+            f"--older-than needs a number of days, 1 or more, not {older_than}. "
+            "Nothing was erased. To erase everything, run `ordo purge --all`."
+        )
+        raise typer.Exit(code=1)
 
-    if not everything and older_than is None:
+    journal = context.journal
+    erase: Callable[[], PurgeReport]
+    if everything:
+        scope = "everything ordo has recorded"
+        erase = partial(purge_everything, journal)
+    elif older_than is not None:
+        scope = f"anything older than {older_than} days"
+        erase = partial(purge_older_than, journal, older_than)
+    else:
         _describe_what_exists(context)
         return
 
-    scope = (
-        "everything ordo has recorded" if everything else f"anything older than {older_than} days"
-    )
     if not yes and not Confirm.ask(
         f"Erase {scope}? This cannot be undone", default=False, console=console
     ):
@@ -135,11 +151,7 @@ def purge_command(
         return
 
     try:
-        report = (
-            purge_everything(journal)
-            if everything
-            else purge_older_than(journal, older_than or config.journal.retention_days)
-        )
+        report = erase()
     except PurgeRefusedError as exc:
         error(str(exc))
         raise typer.Exit(code=1) from exc
@@ -164,8 +176,9 @@ def export_command(
 
     if output is None:
         # Plain `print`, as `ordo extract --json` does: this output is for
-        # another program, so it must be the bytes and nothing else.
-        print(rendered, end="")
+        # another program, so it must be the bytes and nothing else.  What a
+        # terminal would obey is escaped, which JSON reads back the same.
+        print(visible_json(rendered), end="")
         return
 
     output = output.expanduser()
@@ -180,7 +193,7 @@ def export_command(
         handle.write(rendered)
     output.chmod(0o600)
 
-    console.print(f"Wrote {output} ({len(rendered)} bytes, readable only by you).")
+    console.print(f"Wrote {one_line(str(output))} ({len(rendered)} bytes, readable only by you).")
     if not redact:
         warn("this file is not redacted. Use --redact before attaching it to a bug report.")
 
@@ -192,18 +205,22 @@ def _show_consent(context: AppContext) -> None:
         console.print("No consent record. A remote provider would refuse to run.")
         return
 
-    console.print(f"Agreed at {record.granted_at}, under policy {record.policy_version}.")
-    console.print(f"  host  {record.terms.host}")
-    console.print(f"  model {record.terms.model}")
+    console.print(
+        f"Agreed at {one_line(record.granted_at)}, under policy {one_line(record.policy_version)}."
+    )
+    console.print(f"  host  {one_line(printable_host(record.terms.host))}")
+    console.print(f"  model {one_line(record.terms.model)}")
     console.print(f"  up to {record.terms.max_excerpt_chars} characters per file, redacted")
 
     if context.config.classify.provider != "remote":
-        console.print("[dim]Your configuration does not currently use a remote provider.[/dim]")
+        console.print(
+            styled(("Your configuration does not currently use a remote provider.", "dim"))
+        )
         return
 
     mismatch = describe_mismatch(record, consent_terms(context.config))
     if mismatch is None:
-        console.print("[green]It matches your configuration.[/green]")
+        console.print(styled(("It matches your configuration.", "green")))
     else:
         warn(f"it no longer covers your configuration: {mismatch}")
 
@@ -223,10 +240,11 @@ def _consent_panel(terms: ConsentTerms, api_key_env: str) -> Panel:
     lines.extend(
         [
             "",
-            f"  to      {terms.host}",
-            f"  model   {terms.model}",
+            f"  to      {one_line(terms.host)}",
+            f"  model   {one_line(terms.model)}",
             f"  at most {terms.max_excerpt_chars} characters of text per file",
             "",
+            *([RELAY_NOTE, ""] if is_loopback(terms.host) else []),
             "Personal data is removed first, and that cannot be switched off: CPF,",
             "CNPJ, cards, phones, e-mail, PIX keys and API tokens become typed",
             "placeholders like [CPF]. Names are NOT removed — catching those needs a",
@@ -236,7 +254,7 @@ def _consent_panel(terms: ConsentTerms, api_key_env: str) -> Panel:
             "above. Run `ordo extract --redact <file>` to see it for yourself first.",
             "",
             "What happens to it after that is that provider's policy, not ordo's.",
-            f"Your API key is read from ${api_key_env}, never from the config file.",
+            f"Your API key is read from ${one_line(api_key_env)}, never from the config file.",
         ]
     )
     return Panel(
@@ -294,7 +312,7 @@ def _describe_what_exists(context: AppContext) -> None:
     )
     width = max(len(command) for command, _ in hints)
     for command, what in hints:
-        console.print(f"  [bold]{command:<{width}}[/bold]   {what}")
+        console.print(styled("  ", (f"{command:<{width}}", "bold"), f"   {what}"))
     console.print(_untouched_table())
 
 
@@ -320,19 +338,36 @@ def _export_document(context: AppContext, *, redact: bool) -> dict[str, Any]:
         "ordo_version": __version__,
         "policy_version": POLICY_VERSION,
         "redacted": redact,
-        "consent": None if record is None else record.as_json(),
+        "consent": None if record is None else _consent_json(record, redact=redact),
         "operations": [_operation_json(row, redactor) for row in journal.iter_all()],
         "classifications": _classifications_json(journal, redactor),
     }
+
+
+def _consent_json(record: ConsentRecord, *, redact: bool) -> dict[str, Any]:
+    """The consent record, without any secret an old one has in its host.
+
+    The configuration refuses such a host now, but a record written before it
+    did is still on disk.  The rest of the record is what the person chose, and
+    says nothing about a document.
+    """
+    document = record.as_json()
+    host = printable_host(record.terms.host)
+    if redact and host != record.terms.host:
+        hidden = placeholder_for("TOKEN")
+        document["host"] = (
+            host.replace("://", f"://{hidden}@", 1)
+            if "@" in record.terms.host
+            else f"{host}?{hidden}"
+        )
+    return document
 
 
 def _operation_json(record: OperationRecord, redactor: Redactor | None) -> dict[str, Any]:
     """One journal row, with its free text optionally redacted."""
 
     def clean(value: str | None) -> str | None:
-        if value is None or redactor is None:
-            return value
-        return redactor.redact(value).text
+        return value if value is None or redactor is None else _shareable(value, redactor)
 
     return {
         "id": record.id,
@@ -358,6 +393,16 @@ def _operation_json(record: OperationRecord, redactor: Redactor | None) -> dict[
     }
 
 
+def _shareable(value: str, redactor: Redactor) -> str:
+    """Free text for a copy that somebody else will read.
+
+    Cleaned before any detector looks, as a file's name is before it is sent.
+    That may close up a run of spaces in a path, which is fine here: this copy
+    is for reading, and nothing is ever restored from it.
+    """
+    return redactor.redact_line(value).text
+
+
 def _classifications_json(journal: Journal, redactor: Redactor | None) -> list[dict[str, Any]]:
     """The remembered answers, read without disturbing their hit counts.
 
@@ -378,8 +423,8 @@ def _classifications_json(journal: Journal, redactor: Redactor | None) -> list[d
     return [
         {
             key: (
-                redactor.redact(row[key]).text
-                if redactor is not None and key == "reasoning" and row[key]
+                _shareable(row[key], redactor)
+                if redactor is not None and key in {"reasoning", "title_slug"} and row[key]
                 else row[key]
             )
             for key in row.keys()  # noqa: SIM118 — sqlite3.Row has no __iter__ over keys

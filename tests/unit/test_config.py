@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import http.client
 import re
 import textwrap
+import urllib.request
 from pathlib import Path
 
 import pytest
 
 from ordo.config.loader import load_config, parse_config
-from ordo.config.models import CATEGORY_SLUG_PATTERN, TRIAGE_SLUG, Config
+from ordo.config.models import CATEGORY_SLUG_PATTERN, TRIAGE_SLUG, Config, printable_host
 from ordo.errors import ConfigError
 
 
@@ -398,11 +400,271 @@ class TestTheRemoteProvider:
         extra = '\n[classify]\nprovider = "remote"\nhost = "http://127.0.0.1:8000/v1"\n'
         assert parse_config(minimal(tmp_path, extra=extra)).classify.provider == "remote"
 
+    def test_resemblance_with_a_host_elsewhere_is_refused(self, tmp_path: Path) -> None:
+        """The embedding model is asked at `host`, and it is always local."""
+        extra = (
+            '\n[classify]\nprovider = "remote"\nhost = "https://api.example.com/v1"\n'
+            "neighbours = true\n"
+        )
+        with pytest.raises(ConfigError, match="on this machine") as failure:
+            parse_config(minimal(tmp_path, extra=extra))
+        assert "neighbours = false" in str(failure.value)
+
+    def test_refusing_resemblance_does_not_repeat_the_host(self, tmp_path: Path) -> None:
+        extra = (
+            '\n[classify]\nprovider = "remote"\n'
+            'host = "https://ana:made-up-password@api.example.com/v1"\nneighbours = true\n'
+        )
+        with pytest.raises(ConfigError) as failure:
+            parse_config(minimal(tmp_path, extra=extra))
+        assert "made-up-password" not in str(failure.value)
+
+    def test_resemblance_with_a_remote_provider_here_is_accepted(self, tmp_path: Path) -> None:
+        extra = (
+            '\n[classify]\nprovider = "remote"\nhost = "http://127.0.0.1:8000/v1"\n'
+            "neighbours = true\n"
+        )
+        assert parse_config(minimal(tmp_path, extra=extra)).classify.neighbours is True
+
+    def test_a_host_elsewhere_without_resemblance_is_accepted(self, tmp_path: Path) -> None:
+        extra = (
+            '\n[classify]\nprovider = "remote"\nhost = "https://api.example.com/v1"\n'
+            "neighbours = false\n"
+        )
+        assert parse_config(minimal(tmp_path, extra=extra)).classify.neighbours is False
+
+    @pytest.mark.parametrize("name", ["x:cloud", "x:20b-cloud", "X:Cloud", "usuario/x:CLOUD "])
+    @pytest.mark.parametrize(
+        "section",
+        [
+            'provider = "local"\nmodel = "{name}"\n',
+            'provider = "local"\nneighbours = true\nembedding_model = "{name}"\n',
+            'provider = "remote"\nhost = "http://127.0.0.1:8000/v1"\n'
+            'neighbours = true\nembedding_model = "{name}"\n',
+        ],
+        ids=["model", "embedding", "embedding-remote"],
+    )
+    def test_a_model_named_as_running_on_ollamas_servers_is_refused(
+        self, tmp_path: Path, section: str, name: str
+    ) -> None:
+        extra = "\n[classify]\n" + section.format(name=name)
+        with pytest.raises(ConfigError, match="runs on Ollama's servers") as failure:
+            parse_config(minimal(tmp_path, extra=extra))
+        assert "choose a model that runs here" in str(failure.value)
+
+    @pytest.mark.parametrize(
+        "name", ["cloudy:7b", "cloud-tools:7b", "usuario/cloud", "cloud", "x-cloud", "x:cloudy"]
+    )
+    def test_a_name_that_only_mentions_a_cloud_is_accepted(self, tmp_path: Path, name: str) -> None:
+        extra = f'\n[classify]\nmodel = "{name}"\nneighbours = true\nembedding_model = "{name}"\n'
+        section = parse_config(minimal(tmp_path, extra=extra)).classify
+        assert (section.model, section.embedding_model) == (name, name)
+
+    def test_a_cloud_model_is_only_refused_where_it_would_be_used_as_local(
+        self, tmp_path: Path
+    ) -> None:
+        """A remote provider is redacted and consented to, whatever the name."""
+        extra = (
+            '\n[classify]\nprovider = "remote"\nhost = "https://api.example.com/v1"\n'
+            'model = "x:cloud"\nembedding_model = "x:cloud"\n'
+        )
+        assert parse_config(minimal(tmp_path, extra=extra)).classify.model == "x:cloud"
+
     def test_leaving_the_host_at_the_ollama_default_is_refused(self, tmp_path: Path) -> None:
         """It means one key was changed and the other was forgotten."""
         extra = '\n[classify]\nprovider = "remote"\n'
         with pytest.raises(ConfigError, match="still the local default"):
             parse_config(minimal(tmp_path, extra=extra))
+
+    @pytest.mark.parametrize("provider", ["local", "remote"])
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "https://usuario:segredo@api.example.com/v1",
+            "http://localhost:segredo@example.com",
+            "https://segredo@api.example.com/v1",
+            "https://usuario:segredo/1#2@api.example.com",
+            "HTTPS://usuario:segredo@api.example.com/v1",
+            "usuario:segredo@api.example.com",
+        ],
+    )
+    def test_a_host_with_credentials_is_refused_without_repeating_them(
+        self, tmp_path: Path, provider: str, host: str
+    ) -> None:
+        """The host is printed and recorded, so a password in it would be too."""
+        extra = f'\n[classify]\nprovider = "{provider}"\nhost = "{host}"\n'
+        with pytest.raises(ConfigError, match="api_key_env") as refused:
+            parse_config(minimal(tmp_path, extra=extra))
+
+        assert "classify.host" in str(refused.value)
+        assert "segredo" not in str(refused.value)
+
+    @pytest.mark.parametrize("provider", ["local", "remote"])
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "https://api.example.com/v1?key=segredo",
+            "https://api.example.com/v1#segredo",
+            "http://localhost:11434/?segredo",
+            "api.example.com?key=segredo",
+        ],
+    )
+    def test_a_host_with_something_after_the_address_is_refused_without_repeating_it(
+        self, tmp_path: Path, provider: str, host: str
+    ) -> None:
+        extra = f'\n[classify]\nprovider = "{provider}"\nhost = "{host}"\n'
+        with pytest.raises(ConfigError, match=r"as in https://api\.example\.com/v1") as refused:
+            parse_config(minimal(tmp_path, extra=extra))
+
+        assert "classify.host" in str(refused.value)
+        assert "api_key_env" in str(refused.value)
+        assert "segredo" not in str(refused.value)
+
+    @pytest.mark.parametrize(
+        ("host", "shown"),
+        [
+            ("https://api.example.com:8443/v1", "https://api.example.com:8443/v1"),
+            ("http://[::1]:8000/v1", "http://[::1]:8000/v1"),
+            ("https://ana:segredo@api.example.com/v1", "https://api.example.com/v1"),
+            ("https://segredo@intranet", "https://intranet"),
+            ("https://ana:seg/re@do@intranet/v1", "https://intranet/v1"),
+            ("ana:segredo@intranet", "intranet"),
+            ("https://api.example.com/v1?key=segredo", "https://api.example.com/v1"),
+            ("https://api.example.com/v1#segredo", "https://api.example.com/v1"),
+            ("https://ana:segredo@intranet/v1?key=segredo", "https://intranet/v1"),
+            ("https://ana:se?gredo@intranet", "https://(not shown)"),
+            ("https://api.example.com/v1?key=se@gredo", "https://(not shown)"),
+        ],
+    )
+    def test_an_address_is_shown_without_its_secrets(self, host: str, shown: str) -> None:
+        assert printable_host(host) == shown
+
+    @pytest.mark.parametrize("neighbours", ["true", "false"])
+    @pytest.mark.parametrize("provider", ["local", "remote"])
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "https://http://localhost",
+            "http://http://localhost:11434",
+            "http://localhost:80.evil.example",
+            "http://localhost:x%40evil.example%3A80",
+            "http://evil.example%2F:80",
+            "http://%6cocalhost:11434",
+            "http://[::1%25eth0]:11434",
+            "http://localhost:",
+            "http://localhost:99999",
+            "http://localhost:-1",
+            "http://localhost:11434:80",
+            "http://[::1]evil.example",
+            "http://evil.example[::1]",
+            "http://[::1",
+            "http://local\\thost:11434",
+            "http://localhost :11434",
+            "http://localhost\\\\evil.example",
+            "http://localhost:11434/a b",
+            "http://localhost:11434/v1/é",
+            "https://a..example",
+            "http://",
+            "http:///v1",
+        ],
+    )
+    def test_a_host_that_is_not_a_usable_address_is_refused(
+        self, tmp_path: Path, provider: str, host: str, neighbours: str
+    ) -> None:
+        """Refused here, because later it is a traceback or another machine."""
+        extra = (
+            f'\n[classify]\nprovider = "{provider}"\nhost = "{host}"\nneighbours = {neighbours}\n'
+        )
+        with pytest.raises(ConfigError, match="not a usable address") as refused:
+            parse_config(minimal(tmp_path, extra=extra))
+
+        assert "classify.host" in str(refused.value)
+        assert "evil" not in str(refused.value)
+        assert "11434" not in str(refused.value)
+
+    @pytest.mark.parametrize("provider", ["local", "remote"])
+    @pytest.mark.parametrize(
+        "server", ["::1", "::1:11434", "2001:db8::7", "2001:db8:0:0:0:0:0:7:8443"]
+    )
+    def test_ipv6_without_brackets_is_refused_with_the_right_form(
+        self, tmp_path: Path, provider: str, server: str
+    ) -> None:
+        extra = f'\n[classify]\nprovider = "{provider}"\nhost = "https://{server}/v1"\n'
+        with pytest.raises(ConfigError, match="not a usable address") as refused:
+            parse_config(minimal(tmp_path, extra=extra))
+
+        assert "write IPv6 in brackets, as in http://[::1]:11434" in str(refused.value)
+        assert "2001" not in str(refused.value)
+
+    @pytest.mark.parametrize("path", ["", "/", "/v1", "/ana%40exemplo/v1"])
+    @pytest.mark.parametrize(
+        "server",
+        ["127.0.0.1", "localhost", "LOCALHOST", "LocalHost:11434", "[::1]", "[::1]:11434"],
+    )
+    def test_every_spelling_of_this_machine_is_local(
+        self, tmp_path: Path, server: str, path: str
+    ) -> None:
+        """And the connection really goes there: `urllib` reads the same name."""
+        host = f"http://{server}{path}"
+        extra = f'\n[classify]\nprovider = "local"\nhost = "{host}"\n'
+        assert parse_config(minimal(tmp_path, extra=extra)).classify.host == host
+
+        request = urllib.request.Request(f"{host}/api/chat")
+        connection = http.client.HTTPConnection(request.host)
+        assert connection.host.lower() in {"127.0.0.1", "localhost", "::1"}
+
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "http://localhost.evil.example",
+            "http://127.0.0.1.evil.example:11434",
+            "http://evil.example/localhost",
+            "http://evil.example#localhost",
+            "http://evil.example?localhost:80",
+            "http://ｌocalhost",  # noqa: RUF001 — a full-width letter
+            "http://127.0.0.2",
+        ],
+    )
+    def test_a_name_that_only_resembles_this_machine_is_not_local(
+        self, tmp_path: Path, host: str
+    ) -> None:
+        extra = f'\n[classify]\nprovider = "local"\nhost = "{host}"\n'
+        with pytest.raises(ConfigError, match=r"classify"):
+            parse_config(minimal(tmp_path, extra=extra))
+
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "https://api.example.com",
+            "https://api.example.com:8443/v1",
+            "https://api.example.com/ana%40exemplo/v1",
+            "https://my_gateway.example/v1",
+            "https://modelo-açaí.example/v1",
+            "https://[2001:db8::1]:8443/v1",
+        ],
+    )
+    def test_an_ordinary_remote_address_is_accepted(self, tmp_path: Path, host: str) -> None:
+        extra = f'\n[classify]\nprovider = "remote"\nhost = "{host}"\n'
+        assert parse_config(minimal(tmp_path, extra=extra)).classify.host == host
+
+    @pytest.mark.parametrize("provider", ["local", "remote"])
+    @pytest.mark.parametrize(
+        ("server", "written_as"),
+        [
+            ("例え.invalid", "xn--r8jz45g.invalid"),
+            ("модель.invalid:8443", "xn--d1acsbk1g.invalid"),
+        ],
+    )
+    def test_a_server_name_the_request_cannot_carry_is_refused_with_the_one_it_can(
+        self, tmp_path: Path, provider: str, server: str, written_as: str
+    ) -> None:
+        extra = f'\n[classify]\nprovider = "{provider}"\nhost = "https://{server}/v1"\n'
+        with pytest.raises(ConfigError, match=f"write that name as {written_as}") as refused:
+            parse_config(minimal(tmp_path, extra=extra))
+        assert "classify.host" in str(refused.value)
+
+        extra = f'\n[classify]\nprovider = "remote"\nhost = "https://{written_as}/v1"\n'
+        assert parse_config(minimal(tmp_path, extra=extra)).classify.host.endswith("invalid/v1")
 
     def test_the_key_variable_is_a_name_not_a_key(self, tmp_path: Path) -> None:
         extra = '\n[classify]\napi_key_env = "sk-not-a-variable-name"\n'

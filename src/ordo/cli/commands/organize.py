@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
 import typer
 from rich.table import Table
 from rich.text import Text
 
-from ordo.classify.layer import build_content_layer
+from ordo.classify.layer import KeywordLayer, build_content_layer
 from ordo.cli.context import AppContext
 from ordo.cli.render import (
     console,
@@ -16,18 +18,33 @@ from ordo.cli.render import (
     error,
     shorten,
     state_style,
+    styled,
     warn,
     warn_source_left,
+    warn_unfinished,
 )
 from ordo.config.models import Config, WatchFolder
-from ordo.errors import OrdoError
+from ordo.errors import HandledElsewhereError, OrdoError
 from ordo.pipeline.decision import FileCandidate
 from ordo.pipeline.executor import execute
-from ordo.pipeline.planner import plan_operation
-from ordo.pipeline.router import route, should_consider
+from ordo.pipeline.planner import plan_operation, preview_operation
+from ordo.pipeline.router import may_still_change, route, should_consider
 from ordo.privacy.retention import enforce_retention
+from ordo.visible import one_line
 
 __all__ = ["run_command", "scan_command"]
+
+
+@dataclass
+class _ScanCounts:
+    applied: int = 0
+    failures: int = 0
+    queued: int = 0
+    declined: int = 0
+    in_place: int = 0
+    elsewhere: int = 0
+    left: list[Path] = field(default_factory=list)
+    unfinished: list[str] = field(default_factory=list)
 
 
 def _shadowed(config: Config) -> Config:
@@ -37,6 +54,13 @@ def _shadowed(config: Config) -> Config:
 
 def run_command(context: AppContext, path: Path, *, dry_run: bool, force: bool = False) -> None:
     """Show — and in a non-shadow mode, carry out — the decision for one file."""
+    try:
+        _run(context, path, dry_run=dry_run, force=force)
+    except HandledElsewhereError as exc:
+        console.print(styled((f"{one_line(str(exc))}; nothing was done here.", "dim")))
+
+
+def _run(context: AppContext, path: Path, *, dry_run: bool, force: bool) -> None:
     # The directory is resolved, the final component is not.  A plain
     # `resolve()` follows a symlink to its target, which both defeats the
     # symlink guard below and leaves the user's link dangling after the target
@@ -53,10 +77,12 @@ def run_command(context: AppContext, path: Path, *, dry_run: bool, force: bool =
     # The same guards `scan` applies, for the same reasons.  Without them a
     # half-written download named `filme.mkv.part` gets hashed and moved — and
     # `run` is the more dangerous of the two commands to skip them in, because
-    # its default is to act while `scan`'s default is to plan.
+    # its default is to act while `scan`'s default is to plan.  Only `scan` asks
+    # `may_still_change`: a file somebody names is one they consider finished.
     if not force:
         skip = should_consider(path, _folder_for(config, path.parent))
         if skip is not None:
+            context.journal.ensure_not_handled_elsewhere(path)
             warn(f"skipped {shorten(path)}: {skip.detail}")
             console.print(
                 Text("Pass --force to organize it anyway.", style="dim"),
@@ -75,6 +101,7 @@ def run_command(context: AppContext, path: Path, *, dry_run: bool, force: bool =
         # `OrdoError` rather than `SafetyError`: both steps read the file, so an
         # unreadable source raises `FileSystemError`, which is not a
         # `SafetyError` and used to escape to `main()` instead of exiting here.
+        context.journal.ensure_not_handled_elsewhere(path)
         error(str(exc))
         raise typer.Exit(code=1) from exc
 
@@ -88,24 +115,33 @@ def run_command(context: AppContext, path: Path, *, dry_run: bool, force: bool =
         raise typer.Exit(code=1)
     if result.moved:
         verb = "de-duplicated" if result.deduplicated else "moved"
-        console.print(f"[green]✓[/green] {verb} → {shorten(result.record.final_path)}")
+        console.print(styled(("✓", "green"), f" {verb} → {shorten(result.record.final_path)}"))
         if result.source_left:
             warn_source_left(result.record.source_path)
     elif result.already_in_place:
         console.print(
-            f"[dim]already in place[/dim] {shorten(result.record.final_path)}; nothing was moved."
+            styled(
+                ("already in place", "dim"),
+                f" {shorten(result.record.final_path)}; nothing was moved.",
+            )
         )
     elif config.mode == "shadow":
         console.print(
-            f"[cyan]shadow[/cyan] nothing moved; recorded as operation #{result.record.id}"
+            styled(
+                ("shadow", "cyan"),
+                f" nothing moved; recorded as operation #{result.record.id}",
+            )
         )
     elif result.was_declined:
         # Without this branch a standing rejection falls through to "awaiting
         # approval" below, which is a lie: nothing was queued and nothing will
         # be until the file or its destination changes.
         console.print(
-            f"[dim]declined[/dim] you rejected this exact move earlier "
-            f"(operation #{result.record.id}); nothing was queued."
+            styled(
+                ("declined", "dim"),
+                " you rejected this exact move earlier "
+                f"(operation #{result.record.id}); nothing was queued.",
+            )
         )
         console.print(
             Text(
@@ -114,7 +150,7 @@ def run_command(context: AppContext, path: Path, *, dry_run: bool, force: bool =
             )
         )
     else:
-        console.print(f"[yellow]awaiting approval[/yellow] operation #{result.record.id}")
+        console.print(styled(("awaiting approval", "yellow"), f" operation #{result.record.id}"))
         console.print(Text("Run `ordo review` to approve it.", style="dim"))
 
 
@@ -124,12 +160,14 @@ def scan_command(
     *,
     apply: bool,
     limit: int | None = None,
-) -> None:
+) -> int:
     """Run the whole pipeline over a directory that already has files in it.
 
     Without `--apply` this is shadow regardless of the configured mode: the
     point of scanning a backlog is to see the entire plan before any of it
     happens.
+
+    A file that failed does not stop the others.  Returns how many did.
     """
     directory = directory.expanduser().resolve()
     if not directory.is_dir():
@@ -143,74 +181,144 @@ def scan_command(
 
     rows: list[tuple[str, str, Text, str]] = []
     skipped: dict[str, int] = {}
-    left: list[Path] = []
-    applied = failures = 0
-    queued = declined = in_place = 0
+    planned_targets: dict[Path, tuple[int, str]] = {}
+    counts = _ScanCounts()
 
     for path in sorted(directory.iterdir()):
-        skip = should_consider(path, folder)
-        if skip is not None:
-            skipped[skip.code] = skipped.get(skip.code, 0) + 1
-            continue
-
-        # `from_path` stats the file again, so it belongs inside the guard: a
-        # file that vanishes between `should_consider` and here is one file to
-        # skip, not a reason to abandon the rest of the directory.
         try:
-            candidate = FileCandidate.from_path(path)
-            outcome = route(candidate, config, content=content)
-            decision = outcome.decision
-            operation = plan_operation(
-                candidate, decision, config, content_hash=outcome.content_hash
+            row = _scan_file(
+                path,
+                context=context,
+                config=config,
+                folder=folder,
+                content=content,
+                planned_targets=planned_targets,
+                skipped=skipped,
+                counts=counts,
             )
-        except FileNotFoundError:
-            skipped["vanished"] = skipped.get("vanished", 0) + 1
+        except HandledElsewhereError:
+            counts.elsewhere += 1
             continue
-        except (OrdoError, OSError) as exc:
-            failures += 1
-            rows.append((path.name, "—", Text("error", style="red"), str(exc)))
+        if row is None:
             continue
-
-        result = execute(operation, journal=context.journal, config=config)
-        if result.error is not None:
-            failures += 1
-            status = Text("failed", style="red")
-        elif result.moved:
-            applied += 1
-            status = Text("moved", style="green")
-            left += [path] if result.source_left else []
-        else:
-            # The state the journal actually holds, rather than a hardcoded
-            # word: `planned` in shadow, `awaiting_approval` in assisted,
-            # `rejected` for a move the user has already declined, and
-            # `in_place` for a file that is already where it belongs.
-            queued += result.record.state == "awaiting_approval"
-            declined += result.was_declined
-            in_place += result.already_in_place
-            status = Text(result.record.state, style=state_style(result.record.state))
-
-        rows.append(
-            (
-                path.name,
-                decision.category,
-                status,
-                shorten(result.record.final_path),
-            )
-        )
+        rows.append(row)
         if limit is not None and len(rows) >= limit:
             break
 
     _print_scan(
         rows,
         directory=directory,
-        applied=applied,
-        in_place=in_place,
-        failures=failures,
+        applied=counts.applied,
+        in_place=counts.in_place,
+        elsewhere=counts.elsewhere,
+        failures=counts.failures,
         skipped=skipped,
-        left=left,
+        left=counts.left,
+        unfinished=counts.unfinished,
     )
     if rows:
-        _print_next_step(context, config, directory, apply=apply, queued=queued, declined=declined)
+        _print_next_step(
+            context,
+            config,
+            directory,
+            apply=apply,
+            queued=counts.queued,
+            declined=counts.declined,
+        )
+    return counts.failures
+
+
+def _scan_file(
+    path: Path,
+    *,
+    context: AppContext,
+    config: Config,
+    folder: WatchFolder,
+    content: KeywordLayer | None,
+    planned_targets: dict[Path, tuple[int, str]],
+    skipped: dict[str, int],
+    counts: _ScanCounts,
+) -> tuple[str, str, Text, str] | None:
+    """Process one file, and return its row in the table if it gets one.
+
+    Another scan that is moving the file makes it look changed, and then gone.
+    So whatever keeps a file from being moved here, `HandledElsewhereError` goes
+    first.
+    """
+    not_handled_elsewhere = partial(context.journal.ensure_not_handled_elsewhere, path)
+
+    skip = should_consider(path, folder)
+    if skip is not None:
+        not_handled_elsewhere()
+        skipped[skip.code] = skipped.get(skip.code, 0) + 1
+        return None
+    if may_still_change(path, folder):
+        not_handled_elsewhere()
+        counts.unfinished.append(path.name)
+        return None
+
+    # `from_path` stats the file again, so it belongs inside the guard: a
+    # file that vanishes between `should_consider` and here is one file to
+    # skip, not a reason to abandon the rest of the directory.
+    try:
+        candidate = FileCandidate.from_path(path)
+        outcome = route(candidate, config, content=content)
+        decision = outcome.decision
+        operation = plan_operation(candidate, decision, config, content_hash=outcome.content_hash)
+    except FileNotFoundError:
+        not_handled_elsewhere()
+        skipped["vanished"] = skipped.get("vanished", 0) + 1
+        return None
+    except (OrdoError, OSError) as exc:
+        not_handled_elsewhere()
+        counts.failures += 1
+        return (path.name, "—", Text("error", style="red"), str(exc))
+
+    result = execute(operation, journal=context.journal, config=config)
+    destination = result.record.final_path
+    reason = result.error
+    if result.error is not None:
+        counts.failures += 1
+        state = "failed"
+    elif result.moved:
+        counts.applied += 1
+        counts.left += [path] if result.source_left else []
+        state = "moved"
+    else:
+        # The state the journal actually holds, rather than a hardcoded
+        # word: `planned` in shadow, `awaiting_approval` in assisted,
+        # `rejected` for a move the user has already declined, and
+        # `in_place` for a file that is already where it belongs.
+        counts.queued += result.record.state == "awaiting_approval"
+        counts.declined += result.was_declined
+        counts.in_place += result.already_in_place
+        state = result.record.state
+        if state in ("planned", "awaiting_approval"):
+            try:
+                preview = preview_operation(operation, occupied=planned_targets)
+            except OrdoError as exc:
+                not_handled_elsewhere()
+                counts.failures += 1
+                return (path.name, decision.category, Text("error", style="red"), str(exc))
+            destination = preview.final_path
+            reason = preview.reason
+            if preview.state != "in_use":
+                planned_targets[destination] = (
+                    operation.size_bytes,
+                    operation.content_hash,
+                )
+            if state == "planned":
+                state = preview.state
+                counts.in_place += state == "in_place"
+
+    return (
+        path.name,
+        decision.category,
+        Text(state, style=state_style(state)),
+        # A file that stays has no destination to show, so this says why instead,
+        # like a file that could not be planned above.
+        reason or shorten(destination),
+    )
 
 
 def _print_next_step(
@@ -229,8 +337,11 @@ def _print_next_step(
     """
     if not apply:
         console.print(
-            "\nNothing was moved. Review the plan above and, if it is right, run "
-            f"[bold]ordo scan {shorten(directory)} --apply[/bold]."
+            styled(
+                "\nNothing was moved. Review the plan above and, if it is right, run ",
+                (f"ordo scan {shorten(directory)} --apply", "bold"),
+                ".",
+            )
         )
     elif config.mode == "shadow":
         # `--apply` means "use the configured mode", not "move regardless" — a
@@ -239,9 +350,14 @@ def _print_next_step(
         # nothing moved and nothing said is a dead end, and it is the first
         # thing a new user does.
         console.print(
-            "\n[yellow]Nothing was moved:[/yellow] your configuration is still in "
-            "[bold]shadow[/bold] mode, which records decisions and carries none of "
-            "them out. --apply follows that setting rather than overriding it."
+            styled(
+                "\n",
+                ("Nothing was moved:", "yellow"),
+                " your configuration is still in ",
+                ("shadow", "bold"),
+                " mode, which records decisions and carries none of "
+                "them out. --apply follows that setting rather than overriding it.",
+            )
         )
         console.print(
             Text(
@@ -253,9 +369,15 @@ def _print_next_step(
         )
     elif config.mode == "assisted" and queued:
         console.print(
-            f"\n[yellow]Nothing was moved yet:[/yellow] your configuration is in "
-            f"[bold]assisted[/bold] mode, so the {queued} move(s) above are waiting for "
-            "you. Run [bold]ordo review[/bold] to work through them."
+            styled(
+                "\n",
+                ("Nothing was moved yet:", "yellow"),
+                " your configuration is in ",
+                ("assisted", "bold"),
+                f" mode, so the {queued} move(s) above are waiting for you. Run ",
+                ("ordo review", "bold"),
+                " to work through them.",
+            )
         )
 
     if declined:
@@ -289,39 +411,40 @@ def _print_scan(
     directory: Path,
     applied: int,
     in_place: int,
+    elsewhere: int,
     failures: int,
     skipped: dict[str, int],
     left: list[Path],
+    unfinished: list[str],
 ) -> None:
-    """The plan, one row per file.
-
-    The filename and the destination are wrapped in `Text`: they come from a
-    directory somebody else filled, and Rich would read `[bold red]nota.pdf` as
-    markup.  Same rule as `extraction_panel`, same reason.
-    """
-    if not rows:
+    """The plan, one row per file."""
+    if not rows and not unfinished and not elsewhere:
         warn(f"no eligible files in {shorten(directory)}")
-    else:
+    if rows:
         table = Table(title=f"{shorten(directory)} — {len(rows)} file(s)", header_style="bold")
         table.add_column("file", overflow="fold")
         table.add_column("category", no_wrap=True)
         table.add_column("state", no_wrap=True)
         table.add_column("destination", overflow="fold")
         for name, category, status, destination in rows:
-            table.add_row(Text(name), category, status, Text(destination))
+            table.add_row(Text(one_line(name)), category, status, Text(one_line(destination)))
         console.print(table)
 
     if skipped:
         summary = ", ".join(f"{count} {code}" for code, count in sorted(skipped.items()))
         console.print(Text(f"skipped: {summary}", style="dim"))
     if applied:
-        console.print(f"[green]{applied} moved[/green]")
+        console.print(styled((f"{applied} moved", "green")))
     if in_place:
-        console.print(f"[dim]{in_place} already in place[/dim]")
+        console.print(styled((f"{in_place} already in place", "dim")))
+    if elsewhere:
+        console.print(styled((f"{elsewhere} already taken care of by another run", "dim")))
     if failures:
-        console.print(f"[red]{failures} failed[/red]")
+        console.print(styled((f"{failures} failed", "red")))
     for path in left:
         warn_source_left(path)
+    if unfinished:
+        warn_unfinished(unfinished)
 
 
 def _apply_retention(context: AppContext, config: Config) -> None:
@@ -338,7 +461,12 @@ def _apply_retention(context: AppContext, config: Config) -> None:
     if report is None:
         return
     console.print(
-        f"[dim]retention: removed {report.operations} operation(s) and "
-        f"{report.classifications} remembered classification(s) "
-        f"older than {config.journal.retention_days} days[/dim]"
+        styled(
+            (
+                f"retention: removed {report.operations} operation(s) and "
+                f"{report.classifications} remembered classification(s) "
+                f"older than {config.journal.retention_days} days",
+                "dim",
+            )
+        )
     )

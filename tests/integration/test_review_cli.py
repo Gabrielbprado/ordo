@@ -8,13 +8,19 @@ every unit test in the tree and still be a feature that does not work.
 
 from __future__ import annotations
 
+import re
+import sqlite3
 from collections.abc import Iterator
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
+from ordo.cli.commands import review
 from ordo.cli.main import app
+from ordo.journal.store import Journal
 
 runner = CliRunner()
 
@@ -28,7 +34,8 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(root / ".config"))
     monkeypatch.setenv("XDG_DATA_HOME", str(root / ".local" / "share"))
     monkeypatch.setenv("ORDO_STATE_DIR", str(root / ".local" / "share" / "ordo"))
-    monkeypatch.setenv("COLUMNS", "200")
+    # Wide enough for any path, as in `test_cli.py`.
+    monkeypatch.setenv("COLUMNS", "10000")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: root))
     yield root
 
@@ -168,6 +175,36 @@ class TestSettlingOneById:
         invoke("undo", "--last")
         assert target.exists(), "an approved move is an ordinary move, and reversible"
 
+    def test_undo_since_counts_from_the_move_and_not_from_the_scan(self, home: Path) -> None:
+        """A file can wait in the queue for longer than the window."""
+        assisted(home)
+        for name in ("a.png", "b.png", "c.png"):
+            download(home, name, content=name)
+        invoke("scan", str(home / "Downloads"), "--apply")
+        with closing(sqlite3.connect(home / ".local/share/ordo/journal.sqlite3")) as database:
+            database.execute("UPDATE operations SET created_at = '2026-01-01T00:00:00+00:00'")
+            database.commit()
+        for operation in ("2", "1", "3"):
+            invoke("review", "--approve", operation)
+
+        output = invoke("undo", "--since", "1h")
+
+        assert re.findall(r"#(\d+) restored", output) == ["3", "1", "2"], "newest move first"
+        assert len(list((home / "Downloads").iterdir())) == 3
+
+    def test_undo_last_reverses_the_file_approved_last(self, home: Path) -> None:
+        """Whatever its number: the queue can be settled in any order."""
+        assisted(home)
+        for name in ("a.png", "b.png"):
+            download(home, name, content=name)
+        invoke("scan", str(home / "Downloads"), "--apply")
+        invoke("review", "--approve", "2")
+        invoke("review", "--approve", "1")
+
+        assert "#1 restored" in invoke("undo", "--last")
+        assert "#2 restored" in invoke("undo", "--last")
+        assert "nothing to undo" in invoke("undo", "--last")
+
     def test_approving_the_same_id_twice_moves_the_file_once(self, home: Path) -> None:
         assisted(home)
         queue_one(home)
@@ -285,6 +322,24 @@ class TestWalkingTheQueue:
         assert second.exists(), "the second was rejected"
         assert "1 approved, 1 rejected, 0 left in the queue" in output
 
+    def test_another_reviewer_moves_the_file_while_the_prompt_is_open(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assisted(home)
+        target = queue_one(home)
+
+        def reject_after_approval(*, stale: str | None) -> str:
+            invoke("review", "--approve", "1")
+            return "r"
+
+        monkeypatch.setattr(review, "_ask", reject_after_approval)
+        output = invoke("review")
+
+        assert "no longer queued" in output
+        assert "0 approved, 0 rejected, 0 left in the queue" in output
+        invoke("undo", "1")
+        assert target.read_text(encoding="utf-8") == "imagem"
+
     def test_pressing_enter_leaves_an_operation_queued(self, home: Path) -> None:
         """Skip is the default: the safe answer about moving a file is to not."""
         assisted(home)
@@ -358,6 +413,24 @@ class TestDoctorAndPurge:
     def test_doctor_is_silent_about_an_empty_queue(self, home: Path) -> None:
         assisted(home)
         assert "approval queue" not in invoke("doctor")
+
+    @pytest.mark.parametrize("command", [("doctor",), ("purge", "--older-than", "180", "--yes")])
+    def test_a_move_approved_after_a_long_wait_can_still_be_undone(
+        self, home: Path, command: tuple[str, ...]
+    ) -> None:
+        assisted(home)
+        target = queue_one(home)
+        long_ago = (datetime.now(UTC) - timedelta(days=200)).isoformat()
+        with Journal(home / ".local" / "share" / "ordo" / "journal.sqlite3") as journal:
+            journal._connection.execute("UPDATE operations SET created_at = ?", (long_ago,))
+        invoke("review", "--approve", "1")
+        assert not target.exists()
+
+        output = invoke(*command)
+
+        assert "will be removed on the next run" not in output
+        assert "restored to ~/Downloads/foto.png" in invoke("undo", "1")
+        assert target.read_text(encoding="utf-8") == "imagem"
 
     def test_purge_says_that_erasing_forgets_a_rejection(self, home: Path) -> None:
         assisted(home)

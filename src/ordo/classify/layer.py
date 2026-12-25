@@ -35,6 +35,7 @@ from ordo.classify.neighbours import NeighbourLayer
 from ordo.classify.prompt import effective_prompt_version
 from ordo.classify.providers import (
     CircuitBreaker,
+    LocalModelCheck,
     OllamaProvider,
     Provider,
     RemoteProvider,
@@ -208,13 +209,18 @@ def build_content_layer(
     journal: Journal,
     *,
     state_dir: Path | None = None,
-) -> KeywordLayer | ContentClassifier | None:
+) -> KeywordLayer | None:
     """Assemble what looks inside files, or `None` when nothing may.
 
-    The words come first and the model, if there is one, gets the rest.  With
-    `[extract] enabled = false` no file is read for its words, and `None` is
-    what says so: the cascade's "is there a content layer" question has one
-    answer rather than two.
+    The words come first and the model, if there is one, gets the rest.
+
+    Returning `None` rather than a disabled object is deliberate: the cascade's
+    "is there a content layer" question then has one answer rather than two,
+    and a reader of `route` can see that nothing looks inside files without
+    following a flag into another module.  `[extract] enabled = false` turns the
+    whole layer off, whatever `[classify]` says: no file is read for its words,
+    not even a file's name is sent, and no answer remembered from its content is
+    used.
 
     **This is where a remote provider is refused for want of consent**, and the
     refusal is a raise rather than a decision.  Wiring happens once, before any
@@ -222,15 +228,14 @@ def build_content_layer(
     naming what to do — where the same check inside the per-file loop would
     become two hundred triage decisions and a folder that looks organized.
     """
-    model = _model_layer(config, journal, state_dir) if config.classify.enabled else None
     if not config.extract.enabled:
-        return model
+        return None
     registry = _registry_for(config)
     limits = limits_from_config(config)
     return KeywordLayer(
         slugs=declared_slugs(config),
         read=lambda path: extract_text(path, registry=registry, limits=limits),
-        model=model,
+        model=_model_layer(config, journal, state_dir) if config.asks_a_model else None,
     )
 
 
@@ -247,6 +252,7 @@ def _model_layer(config: Config, journal: Journal, state_dir: Path | None) -> Co
         failure_threshold=config.classify.failure_threshold,
         cooldown_seconds=config.classify.cooldown_seconds,
     )
+    locality = LocalModelCheck()
     provider: Provider
     if config.classify.provider == "remote":
         provider = RemoteProvider(
@@ -261,9 +267,10 @@ def _model_layer(config: Config, journal: Journal, state_dir: Path | None) -> Co
             model=config.classify.model,
             host=config.classify.host,
             breaker=breaker,
+            locality=locality,
         )
 
-    neighbours = _neighbour_layer(config, journal)
+    neighbours = _neighbour_layer(config, journal, locality)
     engine = Engine(
         provider=provider,
         taxonomy=build_taxonomy(config),
@@ -284,20 +291,26 @@ def _model_layer(config: Config, journal: Journal, state_dir: Path | None) -> Co
     )
 
 
-def _neighbour_layer(config: Config, journal: Journal) -> NeighbourLayer | None:
+def _neighbour_layer(
+    config: Config, journal: Journal, locality: LocalModelCheck
+) -> NeighbourLayer | None:
     """Assemble the resemblance layer, or `None` when it is off.
 
-    Always pointed at `classify.host`, which is Ollama on this machine, and
-    never at `classify.provider`: there is no remote embedder to point it at,
-    on purpose.  An embedding is a lossy picture of a document, so sending one
-    would need the consent machinery a classification needs, and building a
-    second copy of that to save a second of inference is not a trade worth
-    making.
+    Always pointed at `classify.host`, which the configuration only accepts as
+    this machine while this layer is on, and never at `classify.provider`:
+    there is no remote embedder to point it at, on purpose.  An embedding is
+    a lossy picture of a document, so sending one would need the consent
+    machinery a classification needs, and building a second copy of that to
+    save a second of inference is not a trade worth making.
     """
     if not config.classify.neighbours:
         return None
     return NeighbourLayer(
-        embedder=Embedder(model=config.classify.embedding_model, host=config.classify.host),
+        embedder=Embedder(
+            model=config.classify.embedding_model,
+            host=config.classify.host,
+            locality=locality,
+        ),
         store=EmbeddingStore(journal),
         count=config.classify.neighbour_count,
         threshold=config.classify.neighbour_threshold,

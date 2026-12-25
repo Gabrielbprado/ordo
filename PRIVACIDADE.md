@@ -14,11 +14,22 @@ comando está escrito.
 palavras que estão nele. Nenhum modelo é consultado até você ligar o `[classify]`, e
 com ele desligado o ordo não abre socket nenhum.
 
+Para o ordo não ler os seus documentos de jeito nenhum, ponha `enabled = false` em
+`[extract]`. Os arquivos passam a ser separados só pelas suas regras, por nome, tipo e
+tamanho, e o resto espera na triagem. O ordo ainda calcula o SHA-256 de um arquivo que
+planeja mover, e não guarda nada do que o arquivo diz.
+
 | Configuração | O que sai |
 |---|---|
 | `[classify] enabled = false` (padrão) | Nada. |
+| `[extract] enabled = false` | Nada, mesmo com o `[classify]` ligado: o ordo não lê o que os seus arquivos dizem, e nenhum modelo é consultado, nem aqui nem fora. |
 | `provider = "local"` | Nada sai da máquina. O Ollama escuta em loopback, e um provedor `local` apontado para outro lugar é erro de configuração. |
 | `provider = "remote"` | Os quatro campos abaixo, redigidos, para o host que você nomeou — e só depois de você ter rodado `ordo consent`. |
+
+O `remote` também pode apontar para um servidor neste computador. Esse servidor
+pode repassar o texto para outro, e o ordo não tem como saber: ele só enxerga o
+primeiro. O `ordo consent` e o `ordo doctor` avisam quando o endereço é deste
+computador.
 
 Para um provedor remoto, uma requisição por arquivo que nem uma regra nem as
 palavras dele decidiram:
@@ -76,15 +87,21 @@ trecho, no nome do arquivo e nos metadados.
 | `[CARD]` | Cartão de pagamento | Luhn |
 | `[IBAN]` | Conta bancária | Mod 97, ISO 13616 |
 | `[PHONE]` | Telefone brasileiro | DDD que existe, 10 ou 11 dígitos |
-| `[EMAIL]` | Endereço de e-mail | Formato |
+| `[EMAIL]` | Endereço de e-mail, com ou sem acento | Formato, em letras latinas, gregas ou cirílicas |
 | `[CEP]` | CEP | Formato, só na forma com hífen |
 | `[PIX]` | Chave PIX aleatória | UUID com `pix` por perto |
-| `[TOKEN]` | Chave de API, JWT, segredo | Prefixo emitido, formato JWT, ou entropia alta |
+| `[TOKEN]` | Chave de API, JWT, segredo | Prefixo emitido, formato JWT, entropia alta, ou a parte antes do `@` em um endereço da web, desde que não haja `/`, `?` ou `#` escritos assim nela |
 
 O placeholder é tipado de propósito. `[CNPJ]` diz ao classificador que o
 documento cita uma inscrição de empresa — que é justamente o sinal que separa
 uma nota fiscal de um holerite — sem revelar qual empresa. Não há numeração,
 então duas ocorrências do mesmo valor não são ligáveis entre si.
+
+Caracteres que ninguém vê, como o espaço de largura zero, são apagados antes da
+busca, então um deles no meio de um número ou colado nele não o esconde. O
+arquivo no disco mantém o nome. Quando o `max_chars`, ou outro limite de
+leitura, cortaria um texto no meio de um desses valores, o texto termina antes
+dele.
 
 ### O que ela não remove
 
@@ -98,6 +115,22 @@ de onze dígitos é indistinguível de um CPF pelo formato e distinguível pela
 aritmética, então o padrão apenas propõe e o checksum decide. É isso que impede
 a redação de comer o sentido de um recibo — e significa que um identificador
 escrito numa forma que o ordo não reconhece vai sobreviver.
+
+**Um cartão ou um IBAN escrito de um jeito incomum.** Um cartão é achado com um
+espaço ou um hífen entre os grupos, ou sem nada entre eles; não com quebra de
+linha, tabulação, pontos ou dois espaços ali. Um IBAN não é achado com hífens, nem
+com uma letra maiúscula colada antes ou uma maiúscula ou um dígito colado depois. Ao
+lado de outro número, um cartão só é achado se os grupos são os impressos nos
+cartões (4-4-4-4, 4-4-4-4-3, 4-6-5 ou 4-6-4), se começa como os cartões começam
+hoje e se não está dentro de uma fila longa de grupos de quatro dígitos. Por isso,
+três ou mais cartões na mesma linha, cada um seguido de quatro dígitos, costumam
+deixar um ou mais à vista. Ao lado de uma palavra em maiúsculas ou de
+outro número, um IBAN só é achado se o país está no registro da ISO 13616.
+
+**Alguns números que não são cartões saem.** Um em cada dez números do tamanho
+certo fecha com Luhn por acaso, então uma tabela de números de quatro dígitos com
+um espaço entre eles, ou a chave de acesso de uma nota fiscal, pode perder alguns
+para `[CARD]`.
 
 **Datas, valores e endereços.** Costumam ser exatamente o que torna um documento
 classificável.
@@ -121,7 +154,7 @@ sua e o ordo não mexe nelas; os arquivos são `0600` ali também.
 |---|---|
 | `source_path`, `source_name`, `planned_path`, `applied_path`, `trash_path` | Caminhos completos e nomes de arquivo |
 | `reasoning` | A frase do modelo sobre o documento. Desliga com `[privacy] keep_reasoning = false` |
-| `decision_detail`, `error` | Por que uma camada decidiu, e mensagens de falha, que podem embutir caminhos |
+| `decision_detail`, `error` | Por que uma camada decidiu, com as palavras que ela conhecia no documento ("Passaporte", "Total a pagar"), e mensagens de falha, que podem embutir caminhos |
 | `content_hash`, `size_bytes`, `mtime_ns` | Impressões digitais do conteúdo |
 
 **`classifications`** — respostas lembradas, para que o mesmo conteúdo nunca
@@ -138,7 +171,7 @@ restaurar.
 
 ```bash
 ordo purge                       # relata o que existe; não apaga nada
-ordo purge --older-than 180      # aplica a sua janela de retenção agora
+ordo purge --older-than 180      # aplica a sua janela de retenção agora; 1 dia ou mais
 ordo purge --all                 # apaga toda operação e toda resposta lembrada
 ```
 
@@ -158,9 +191,13 @@ doctor` para reconciliar, e então purgue.
 | O registro de consentimento | O purge apaga o que o ordo sabe sobre os seus documentos; retirar a permissão é `ordo consent --revoke` |
 | O `config.toml` | Suas categorias e destinos, que você escreveu |
 
-A retenção roda sozinha: operações terminadas mais velhas que `[journal]
-retention_days` (180) são removidas pelo `ordo run`, pelo `ordo scan` e pelo
-`ordo doctor`. Nunca por um comando que só lê.
+A retenção roda sozinha: operações que terminaram há mais de `[journal]
+retention_days` (180) dias são removidas pelo `ordo run`, pelo `ordo scan` e
+pelo `ordo doctor`. Nunca por um comando que só lê. Os dias contam de quando o
+arquivo foi movido, ou de quando você desfez ou recusou a movimentação. Sem essa
+data, contam de quando a operação foi registrada. Isso inclui os planos que o
+`ordo scan` registra sem mover nada. Uma operação que espera a sua aprovação
+nunca é removida assim.
 
 ## Levando uma cópia
 

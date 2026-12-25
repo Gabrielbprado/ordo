@@ -11,16 +11,20 @@ and store in the journal.  User-facing documentation is bilingual; see
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
+from typing import Any
 
-from rich.console import Console
+from rich.console import Console, ConsoleOptions, RenderableType
+from rich.segment import Segment
 from rich.table import Table
 from rich.text import Text
 
 from ordo.extract.runner import ExtractionOutcome
 from ordo.journal.store import OperationRecord
 from ordo.pipeline.decision import Decision
+from ordo.privacy.outbound import Outbound
+from ordo.visible import one_line, printable
 
 __all__ = [
     "console",
@@ -32,21 +36,66 @@ __all__ = [
     "shorten",
     "source_label",
     "state_style",
+    "styled",
     "warn",
     "warn_source_left",
+    "warn_unfinished",
 ]
 
-console = Console()
+
+class _Screen(Console):
+    """A console that spells out the characters a terminal would obey.
+
+    Here rather than in each command, so that a new one starts out right.  The
+    styles ordo gives are not text yet at this point, so they are not affected.
+
+    What this cannot know is where a line was meant to end.  A value that has to
+    stay in its line, such as a name, goes through `one_line` or `shorten` first.
+    """
+
+    def render_str(self, text: str, **options: Any) -> Text:
+        """Before the text is measured, so that columns fit what is shown."""
+        return super().render_str(printable(text), **options)
+
+    def render(
+        self, renderable: RenderableType, options: ConsoleOptions | None = None
+    ) -> Iterable[Segment]:
+        """Everything that is printed comes through here, a `Text` included."""
+        for segment in super().render(renderable, options):
+            if segment.control:
+                yield segment
+            else:
+                yield Segment(printable(segment.text), segment.style)
+
+
+#: Prints every string as it is written.  Rich would otherwise read square
+#: brackets as style tags and `:name:` as an emoji, and most of what ordo prints
+#: was written by somebody else: file names, documents, a model's reasoning.
+#: `nota[final].txt` would lose its `[final]`, `pasta[/a].txt` would end the
+#: command in a traceback, and a document could restyle the very panel a person
+#: reads before approving a move.  Styles are given apart from the text instead,
+#: with `styled` or `Text`.
+#:
+#: This does not cover a prompt: rich reads the question of `Prompt` and
+#: `Confirm` as markup whatever the console says, unless it is a `Text`.
+console = _Screen(markup=False, emoji=False)
+
+#: How many file names a notice spells out before it only counts them.
+_NAMES_SHOWN = 5
 
 _STATE_STYLES = {
     "applied": "green",
+    "moved": "green",
     "planned": "cyan",
+    "collision": "yellow",
+    "duplicate": "dim",
     "awaiting_approval": "yellow",
     "pending": "yellow",
     "failed": "red",
     "undone": "magenta",
     "rejected": "dim",
     "in_place": "dim",
+    "in_use": "yellow",
 }
 
 _SOURCE_LABELS = {
@@ -60,24 +109,62 @@ _SOURCE_LABELS = {
 }
 
 
-def error(message: str) -> None:
-    console.print(f"[bold red]error:[/bold red] {message}")
+def styled(*parts: str | tuple[str, str]) -> Text:
+    """A message out of plain strings and `(text, style)` pairs, all literal.
+
+    Numbers and paths are coloured as they are in a string that is printed on
+    its own.
+    """
+    text = Text.assemble(
+        *(
+            printable(part) if isinstance(part, str) else (printable(part[0]), part[1])
+            for part in parts
+        )
+    )
+    highlighted = console.highlighter(text.plain)
+    highlighted.copy_styles(text)
+    return highlighted
+
+
+def error(message: str, *, multiline: bool = False) -> None:
+    """Print what went wrong.
+
+    `multiline` is for a message that ordo laid out in lines itself.  Any other
+    may quote a name, and is kept in one.
+    """
+    shown = message if multiline else one_line(message)
+    console.print(styled(("error:", "bold red"), f" {shown}"))
 
 
 def warn(message: str) -> None:
-    console.print(f"[bold yellow]warning:[/bold yellow] {message}")
+    console.print(styled(("warning:", "bold yellow"), f" {one_line(message)}"))
 
 
-def warn_source_left(path: Path) -> None:
+def warn_source_left(path: Path, *, maybe_stuck: bool = False) -> None:
     """Say that a file is still at the path one was just moved away from.
 
-    `Text` for the path, which is a name somebody else chose.
+    `maybe_stuck` adds that it may be there because it could not be removed.
     """
+    stuck = ", or it could not be removed" if maybe_stuck else ""
     console.print(
         Text.assemble(
             ("warning: ", "bold yellow"),
-            f"{shorten(path)} was changed by another program during the move, "
-            "so what is there now was left alone.",
+            f"{shorten(path)} was changed by another program, or one may still be "
+            f"writing to it{stuck}, so what is there now was left alone.",
+        )
+    )
+
+
+def warn_unfinished(names: Sequence[str]) -> None:
+    """Say which files were left alone because they may still be changing."""
+    shown = ", ".join(one_line(name) for name in names[:_NAMES_SHOWN])
+    if len(names) > _NAMES_SHOWN:
+        shown += f" and {len(names) - _NAMES_SHOWN} more"
+    console.print(
+        Text.assemble(
+            ("warning: ", "bold yellow"),
+            f"{len(names)} file(s) may still be changing and were left where they are: {shown}. "
+            "Run this command again later to include them.",
         )
     )
 
@@ -86,9 +173,9 @@ def shorten(path: Path, *, home: Path | None = None) -> str:
     """Render a path with `~` for the home directory, as the user would write it."""
     home = home or Path.home()
     try:
-        return f"~/{path.relative_to(home)}"
+        return one_line(f"~/{path.relative_to(home)}")
     except ValueError:
-        return str(path)
+        return one_line(str(path))
 
 
 def state_style(state: str) -> str:
@@ -125,25 +212,22 @@ def decision_panel(source: Path, decision: Decision, destination: Path | None) -
     table.add_row("file", shorten(source))
     table.add_row("category", Text(decision.category, style="bold"))
     table.add_row("decided by", decision_label(decision))
-    table.add_row("because", decision.detail or "—")
+    table.add_row("because", one_line(decision.detail) or "—")
     if decision.confidence is not None:
         table.add_row("confidence", f"{decision.confidence:.0%}")
     if decision.reasoning:
-        table.add_row("reasoning", decision.reasoning)
+        table.add_row("reasoning", one_line(decision.reasoning))
     if destination is not None:
         table.add_row("destination", Text(shorten(destination), style="bold"))
     return table
 
 
-def extraction_panel(outcome: ExtractionOutcome) -> Table:
+def extraction_panel(outcome: ExtractionOutcome, outbound: Outbound | None = None) -> Table:
     """A two-column summary of what was read out of a file.
 
-    Every value that came from the file itself — the excerpt, the archive
-    member names, an EXIF field — is wrapped in `Text` rather than passed as a
-    string.  Rich interprets square brackets as markup, so a document
-    containing `[bold red]` would otherwise change how the rest of the output
-    renders.  That is a display bug and a spoofing vector at once, since the
-    content is exactly the part an attacker controls.
+    With `outbound`, the metadata is shown as it would leave the machine, and so
+    is the file's name, on a row of its own: `file` stays the path that was
+    asked about.
     """
     table = Table(show_header=False, box=None, pad_edge=False)
     table.add_column(style="dim", justify="right", no_wrap=True)
@@ -156,17 +240,21 @@ def extraction_panel(outcome: ExtractionOutcome) -> Table:
 
     mismatch = probe.mismatch
     if mismatch is not None:
-        table.add_row("mismatch", Text(mismatch, style="yellow"))
+        table.add_row("mismatch", Text(one_line(mismatch), style="yellow"))
 
     if outcome.text is None:
-        table.add_row("result", Text(outcome.failure or "nothing was extracted", style="red"))
+        table.add_row(
+            "result", Text(one_line(outcome.failure or "nothing was extracted"), style="red")
+        )
         for attempt in outcome.attempted:
-            table.add_row("tried", Text(attempt))
+            table.add_row("tried", Text(one_line(attempt)))
         return table
 
     table.add_row("extractor", Text(outcome.text.extractor, style="bold"))
-    for key, value in outcome.text.metadata:
-        table.add_row(key, Text(value))
+    if outbound is not None:
+        table.add_row("name sent", Text(one_line(outbound.name)))
+    for key, value in outcome.text.metadata if outbound is None else outbound.metadata:
+        table.add_row(one_line(key), Text(one_line(value)))
     characters = f"{len(outcome.text.text)} characters"
     if outcome.text.truncated:
         characters += " (truncated to the configured ceiling)"
@@ -175,15 +263,7 @@ def extraction_panel(outcome: ExtractionOutcome) -> Table:
 
 
 def operations_table(records: list[OperationRecord], *, title: str | None = None) -> Table:
-    """Journal rows, one per line.
-
-    Filenames are wrapped in `Text` for the reason `extraction_panel` gives:
-    they came out of somebody else's download, `[bold red]fatura.pdf` is a
-    legal name on Linux, and Rich would read it as markup and recolour the rest
-    of the table.  `category` is not wrapped and does not need to be — it is a
-    slug the configuration validated, and the pattern it had to match cannot
-    contain a bracket.
-    """
+    """Journal rows, one per line."""
     table = Table(title=title, header_style="bold")
     table.add_column("id", justify="right", no_wrap=True)
     table.add_column("state", no_wrap=True)
@@ -196,8 +276,8 @@ def operations_table(records: list[OperationRecord], *, title: str | None = None
         table.add_row(
             str(record.id),
             Text(record.state, style=state_style(record.state)),
-            Text(record.source_name),
-            Text(record.final_path.name),
+            Text(one_line(record.source_name)),
+            Text(one_line(record.final_path.name)),
             record.category,
             record.created_at[:19].replace("T", " "),
         )
@@ -224,11 +304,11 @@ def queue_table(entries: Sequence[tuple[OperationRecord, str | None]]) -> Table:
         status = (
             Text("ready", style="green")
             if stale is None
-            else Text(_without_the_source_path(stale, record), style="yellow")
+            else Text(one_line(_without_the_source_path(stale, record)), style="yellow")
         )
         table.add_row(
             str(record.id),
-            Text(record.source_name),
+            Text(one_line(record.source_name)),
             Text(shorten(record.planned_path)),
             record.category,
             record.created_at[:19].replace("T", " "),

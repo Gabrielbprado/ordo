@@ -14,6 +14,8 @@ from datetime import date
 from pathlib import Path
 from typing import Literal
 
+from ordo.errors import UnsafeNameError
+
 __all__ = ["Decision", "DecisionSource", "FileCandidate"]
 
 #: Which layer of the cascade produced a decision.  Recorded in the journal so
@@ -34,6 +36,17 @@ class FileCandidate:
 
     @classmethod
     def from_path(cls, path: Path) -> FileCandidate:
+        """Gather the facts, refusing a path the journal could not record.
+
+        Linux allows any bytes in a name.  Python carries the ones that are not
+        valid UTF-8 as lone surrogates, which SQLite cannot store, and nothing
+        moves without a journal row to undo it by.
+        """
+        try:
+            str(path).encode("utf-8")
+        except UnicodeEncodeError as exc:
+            msg = "the path is not valid UTF-8, so ordo cannot record it; rename it to organize it"
+            raise UnsafeNameError(msg) from exc
         info = path.stat()
         return cls(path=path, size_bytes=info.st_size, mtime_ns=info.st_mtime_ns)
 

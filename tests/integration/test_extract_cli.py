@@ -30,7 +30,8 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(root / ".config"))
     monkeypatch.setenv("XDG_DATA_HOME", str(root / ".local" / "share"))
     monkeypatch.setenv("ORDO_STATE_DIR", str(root / ".local" / "share" / "ordo"))
-    monkeypatch.setenv("COLUMNS", "200")
+    # Wide enough for any path, as in `test_cli.py`.
+    monkeypatch.setenv("COLUMNS", "10000")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: root))
     yield root
 
@@ -245,9 +246,9 @@ class TestExtractionInDoctor:
 class TestRedact:
     """`--redact` is what makes the command an honest answer to "what leaves?".
 
-    It runs the same `Redactor` the engine runs, on the same text, so a person
-    can point it at their most sensitive document and read the result before
-    deciding whether to consent to anything.
+    It asks the function the engine asks, about the same name, text and
+    metadata, so a person can point it at their most sensitive document and
+    read the result before deciding whether to consent to anything.
     """
 
     @pytest.fixture
@@ -314,3 +315,60 @@ class TestRedact:
         path.write_text("Contrato de prestacao de servicos.\n", encoding="utf-8")
 
         assert "nothing was recognised" in invoke("extract", "--redact", str(path))
+
+    @pytest.fixture
+    def signed(self, home: Path) -> Path:
+        """Personal data in all three channels, some of it split by U+200B."""
+        path = home / "Downloads" / "529.982\u200b.247-25 aluguel.docx"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("[Content_Types].xml", "<Types/>")
+            archive.writestr("word/document.xml", "<w:p>Contato: bia@example.com</w:p>")
+            archive.writestr(
+                "docProps/core.xml",
+                "<dc:title>Recibo 529.982.247-25</dc:title>"
+                "<dc:creator>ana\u200b@example.com</dc:creator>",
+            )
+        return path
+
+    def test_json_masks_the_metadata_and_adds_the_name_as_sent(
+        self, home: Path, signed: Path
+    ) -> None:
+        initialized(home)
+        payload = json.loads(invoke("extract", "--json", "--redact", str(signed)))
+
+        assert payload["path"] == str(signed)
+        assert payload["metadata"] == {"title": "Recibo [CPF]", "author": "[EMAIL]"}
+        assert payload["redacted"] == {
+            "name": "[CPF] aluguel.docx",
+            "spans": 4,
+            "by_kind": {"CPF": 2, "EMAIL": 2},
+        }
+
+    def test_the_panel_masks_the_metadata_and_shows_the_name_as_sent(
+        self, home: Path, signed: Path
+    ) -> None:
+        initialized(home)
+        output = invoke("extract", "--redact", str(signed))
+
+        assert "name sent  [CPF] aluguel.docx" in output
+        assert "title  Recibo [CPF]" in output
+        assert "author  [EMAIL]" in output
+        assert "example.com" not in output
+        assert "redacted: 2 CPF, 2 EMAIL" in output
+
+    def test_raw_is_still_only_the_text(self, home: Path, signed: Path) -> None:
+        initialized(home)
+        assert invoke("extract", "--raw", "--redact", str(signed)) == "Contato: [EMAIL]\n"
+
+    def test_without_the_flag_the_metadata_is_as_read(self, home: Path, signed: Path) -> None:
+        initialized(home)
+        payload = json.loads(invoke("extract", "--json", str(signed)))
+        output = invoke("extract", str(signed))
+
+        assert payload["metadata"] == {
+            "title": "Recibo 529.982.247-25",
+            "author": "ana\u200b@example.com",
+        }
+        assert "redacted" not in payload
+        assert "Recibo 529.982.247-25" in output
+        assert "name sent" not in output

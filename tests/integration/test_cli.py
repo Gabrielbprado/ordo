@@ -8,16 +8,22 @@ tests on the individual layers cannot see.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import json
+import os
+import re
+from collections.abc import Iterator, Mapping
+from importlib import import_module
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from ordo import __version__
-from ordo.cli.main import app
+from ordo.cli.main import app, main
 from ordo.config.models import WatchFolder
-from ordo.journal.store import Journal
+from ordo.errors import FileSystemError
+from ordo.journal.store import Journal, PlannedOperation
+from ordo.pipeline.planner import PreviewOutcome, preview_operation
 from ordo.pipeline.router import SkipReason, should_consider
 
 runner = CliRunner()
@@ -33,8 +39,10 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setenv("XDG_DATA_HOME", str(root / ".local" / "share"))
     monkeypatch.setenv("ORDO_STATE_DIR", str(root / ".local" / "share" / "ordo"))
     # Rich wraps to 80 columns when stdout is not a terminal, which would split
-    # the messages these tests assert on across lines.
-    monkeypatch.setenv("COLUMNS", "200")
+    # the messages these tests assert on across lines.  They name files under
+    # `tmp_path`, whose length depends on where the tests run, and a path has at
+    # most 4096 bytes: this leaves room for two in one message.
+    monkeypatch.setenv("COLUMNS", "10000")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: root))
     yield root
 
@@ -121,6 +129,26 @@ class TestDoctor:
         assert "All good" in output
         assert "unprivileged user" in output
         assert "nothing will be moved" in output
+
+    def test_names_a_leftover_file_it_does_not_recognize_without_failing(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        (home / "Downloads" / "nota.pdf").write_bytes(b"conteudo da nota")
+        invoke("scan", str(home / "Downloads"), "--apply")
+        with Journal(home / ".local" / "share" / "ordo" / "journal.sqlite3") as journal:
+            (folder,) = journal.destinations()
+        leftover = folder / ".ordo-tmp-deadbeef"
+        leftover.write_bytes(b"outro conteudo")
+        monkeypatch.setattr(import_module("ordo.journal.reconcile"), "_TEMP_GRACE_SECONDS", 0)
+
+        for _ in range(2):
+            output = invoke("doctor")
+            assert "leftover files" in output
+            assert leftover.name in output
+            assert "All good" in output
+        assert leftover.read_bytes() == b"outro conteudo"
 
     def test_without_a_configuration_it_points_at_init(self, home: Path) -> None:
         output = invoke_failing("doctor")
@@ -249,6 +277,25 @@ class TestRunAndScan:
         assert list(downloads.iterdir()) == []
         assert len(list((home / "Documents" / "_triagem").iterdir())) == 1
 
+    def test_scan_with_apply_fails_if_any_file_did_and_still_does_the_rest(
+        self, home: Path
+    ) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        downloads = home / "Downloads"
+        for name in ("a.rpm", "b.png", "c.rpm"):
+            (downloads / name).write_text(name, encoding="utf-8")
+        images = home / "Documents" / "imagens"
+        images.rmdir()
+        images.write_text("a file where the folder should be", encoding="utf-8")
+
+        assert "Nothing was moved" in invoke("scan", str(downloads))
+        output = invoke_failing("scan", str(downloads), "--apply")
+
+        assert "2 moved" in output
+        assert "1 failed" in output
+        assert [path.name for path in downloads.iterdir()] == ["b.png"]
+
     def test_scan_skips_in_flight_downloads_and_symlinks(self, home: Path) -> None:
         initialized(home)
         set_mode(home, "auto")
@@ -311,6 +358,95 @@ class TestRunAndScan:
         assert not (downloads / "c.png").exists()
 
 
+class TestNameThatIsNotUtf8:
+    """Linux allows any bytes in a name; the journal stores only UTF-8."""
+
+    @pytest.fixture
+    def odd(self, home: Path) -> Path:
+        """`caf\xe9.png`, as an old archive leaves it, between two ordinary photos."""
+        initialized(home)
+        set_mode(home, "auto")
+        downloads = home / "Downloads"
+        odd = downloads / os.fsdecode(b"caf\xe9.png")
+        for path in (downloads / "a.png", odd, downloads / "z.png"):
+            path.write_bytes(os.fsencode(path.name))
+        return odd
+
+    @pytest.mark.parametrize("mode", ["auto", "assisted", "shadow"])
+    def test_scan_names_it_and_carries_on(self, home: Path, odd: Path, mode: str) -> None:
+        config = home / ".config" / "ordo" / "config.toml"
+        text = config.read_text(encoding="utf-8")
+        config.write_text(text.replace('mode = "auto"', f'mode = "{mode}"'), encoding="utf-8")
+
+        output = invoke_failing("scan", str(odd.parent), "--apply")
+
+        assert r"caf\xe9.png" in output
+        assert "not valid UTF-8" in output
+        assert "1 failed" in output
+        assert odd.read_bytes() == b"caf\xe9.png"
+        filed = {path.read_bytes() for path in (home / "Documents" / "imagens").iterdir()}
+        assert filed == ({b"a.png", b"z.png"} if mode == "auto" else set())
+        with Journal(home / ".local" / "share" / "ordo" / "journal.sqlite3") as journal:
+            recorded = {record.source_path.name for record in journal.recent()}
+        assert recorded == {"a.png", "z.png"}
+
+    def test_scan_without_apply_shows_the_whole_plan(self, odd: Path) -> None:
+        output = invoke("scan", str(odd.parent))
+
+        assert r"caf\xe9.png" in output
+        assert "z.png" in output
+        assert len(list(odd.parent.iterdir())) == 3
+
+    def test_a_folder_with_such_a_name_is_reported_file_by_file(
+        self, home: Path, odd: Path
+    ) -> None:
+        folder = home / os.fsdecode(b"m\xfasica")
+        odd.parent.rename(folder)
+
+        output = invoke_failing("scan", str(folder), "--apply")
+
+        assert r"m\xfasica" in output
+        assert "3 failed" in output
+        assert len(list(folder.iterdir())) == 3
+
+    def test_the_commands_that_only_read_still_work(self, home: Path, odd: Path) -> None:
+        invoke_failing("scan", str(odd.parent), "--apply")
+
+        for command in (["history"], ["export"], ["doctor"], ["review", "--list"], ["stats"]):
+            assert os.fsdecode(b"caf\xe9") not in invoke(*command)
+        assert odd.exists()
+
+    @pytest.mark.parametrize("flags", [[], ["--force"], ["--dry-run"]])
+    def test_run_refuses_it_in_a_sentence(
+        self,
+        odd: Path,
+        flags: list[str],
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # Through `main`, which is what turns an `OrdoError` into a message.
+        monkeypatch.setattr("sys.argv", ["ordo", "run", str(odd), *flags])
+        capsys.readouterr()
+
+        with pytest.raises(SystemExit) as exit_info:
+            main()
+
+        assert exit_info.value.code == 1
+        assert "error: the path is not valid UTF-8" in capsys.readouterr().out
+        assert odd.exists()
+
+    def test_run_on_a_missing_one_says_which(self, odd: Path) -> None:
+        odd.unlink()
+        assert r"caf\xe9.png is not a file" in invoke_failing("run", str(odd))
+
+    def test_extract_reads_it(self, odd: Path) -> None:
+        note = odd.with_suffix(".txt")
+        note.write_text("ata da assembleia", encoding="utf-8")
+
+        assert r"caf\xe9.txt" in invoke("extract", str(note))
+        assert json.loads(invoke("extract", str(note), "--json"))["path"].endswith(r"caf\xe9.txt")
+
+
 class TestFileAlreadyAtItsDestination:
     @pytest.fixture(params=["trash", "unlink"])
     def filed(self, home: Path, request: pytest.FixtureRequest) -> Path:
@@ -355,6 +491,108 @@ class TestFileAlreadyAtItsDestination:
 
         assert (home / "Downloads" / "foto.png").read_text(encoding="utf-8") == "imagem"
         assert not filed.exists()
+
+
+class TestScanPlanOutcomes:
+    """The plan shows what `--apply` would actually do (#12)."""
+
+    def keep_original_names(self, home: Path) -> None:
+        config = home / ".config" / "ordo" / "config.toml"
+        text = config.read_text(encoding="utf-8")
+        assert "rename = true" in text
+        config.write_text(text.replace("rename = true", "rename = false"), encoding="utf-8")
+
+    def test_plan_suffixes_a_destination_that_already_exists(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        self.keep_original_names(home)
+        (home / "Downloads" / "foto.png").write_text("nova", encoding="utf-8")
+        (home / "Documents" / "imagens" / "foto.png").write_text("antiga", encoding="utf-8")
+
+        output = invoke("scan", str(home / "Downloads"))
+
+        assert "foto-2.png" in output
+        assert "collision" in output
+        assert (home / "Downloads" / "foto.png").exists()
+
+    def test_plan_marks_identical_content_as_duplicate(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        self.keep_original_names(home)
+        (home / "Downloads" / "foto.png").write_text("igual", encoding="utf-8")
+        (home / "Documents" / "imagens" / "foto.png").write_text("igual", encoding="utf-8")
+
+        output = invoke("scan", str(home / "Downloads"))
+
+        assert "duplicate" in output
+        assert "foto-2.png" not in output
+
+    def test_plan_marks_a_file_already_at_its_destination_in_place(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        self.keep_original_names(home)
+        filed = home / "Documents" / "imagens" / "foto.png"
+        filed.write_text("imagem", encoding="utf-8")
+
+        output = invoke("scan", str(filed.parent))
+
+        assert "in_place" in output
+        assert "1 already in place" in output
+        assert filed.exists()
+
+    def test_plan_accounts_for_earlier_rows_in_the_same_scan(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        self.keep_original_names(home)
+        (home / "Downloads" / "Foto.png").write_text("primeira", encoding="utf-8")
+        (home / "Downloads" / "foto.png").write_text("segunda", encoding="utf-8")
+
+        output = invoke("scan", str(home / "Downloads"))
+
+        assert "foto.png" in output
+        assert "foto-2.png" in output
+        assert "collision" in output
+
+    def test_scan_reports_a_preview_error_without_aborting(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        initialized(home)
+        self.keep_original_names(home)
+        downloads = home / "Downloads"
+        (downloads / "a.png").write_text("primeira", encoding="utf-8")
+        (downloads / "b.png").write_text("segunda", encoding="utf-8")
+
+        def failing_preview(
+            operation: PlannedOperation,
+            *,
+            occupied: Mapping[Path, tuple[int, str]] | None = None,
+        ) -> PreviewOutcome:
+            if operation.source_path.name == "b.png":
+                raise FileSystemError("no free name")
+            return preview_operation(operation, occupied=occupied)
+
+        monkeypatch.setattr("ordo.cli.commands.organize.preview_operation", failing_preview)
+
+        output = invoke("scan", str(downloads))
+
+        assert "a.png" in output
+        assert "error" in output
+        assert "no free name" in output
+        assert "1 failed" in output
+
+    def test_scan_keeps_awaiting_approval_in_assisted_mode(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "assisted")
+        self.keep_original_names(home)
+        (home / "Downloads" / "foto.png").write_text("nova", encoding="utf-8")
+        (home / "Documents" / "imagens" / "foto.png").write_text("antiga", encoding="utf-8")
+
+        output = invoke("scan", str(home / "Downloads"), "--apply")
+
+        assert "awaiting_approval" in output
+        assert "foto-2.png" in output
+        assert "1 move(s) above are waiting" in output
+        assert "already in place" not in output
 
 
 class TestHistoryExplainUndo:
@@ -419,6 +657,72 @@ class TestHistoryExplainUndo:
         assert "3 of 3 operation(s) undone" in output
         assert sorted(p.name for p in downloads.iterdir()) == ["a.png", "b.png", "c.rpm"]
 
+    def test_undo_since_reaches_every_operation_in_the_window(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        downloads = home / "Downloads"
+        names = [f"{number:04}.png" for number in range(1005)]
+        for name in names:
+            (downloads / name).write_text(name, encoding="utf-8")
+        invoke("scan", str(downloads), "--apply")
+        assert list(downloads.iterdir()) == []
+
+        output = invoke("undo", "--since", "1h")
+
+        assert "1005 of 1005 operation(s) undone" in output
+        assert {path.name: path.read_text(encoding="utf-8") for path in downloads.iterdir()} == {
+            name: name for name in names
+        }
+        restored = [int(number) for number in re.findall(r"#(\d+) restored", output)]
+        assert restored == list(range(1005, 0, -1)), "newest first"
+        assert "nothing to undo" in invoke("undo", "--since", "1h")
+
+    def test_undo_since_goes_on_after_a_refusal_and_reports_it(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        downloads = home / "Downloads"
+        for name in ("a.png", "b.png", "c.png", "d.png"):
+            (downloads / name).write_text(name, encoding="utf-8")
+        invoke("scan", str(downloads), "--apply")
+        filed = {p.read_text(encoding="utf-8"): p for p in (home / "Documents").rglob("*.png")}
+        filed["b.png"].unlink()
+        filed["c.png"].write_text("editado depois", encoding="utf-8")
+
+        output = invoke_failing("undo", "--since", "1h")
+
+        assert sorted(p.name for p in downloads.iterdir()) == ["a.png", "d.png"]
+        _, summary = output.split("2 of 4 operation(s) undone, 2 left as they are:")
+        assert re.search(r"#\d+ not undone: .*is no longer there", summary)
+        assert re.search(r"#\d+ not undone: .*has changed since", summary)
+
+    def test_undo_by_id_fails_when_there_is_nothing_left_to_reverse(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        target = home / "Downloads" / "foto.png"
+        target.write_text("imagem", encoding="utf-8")
+        invoke("run", str(target))
+        invoke("undo", "1")
+
+        assert "this one is undone" in invoke_failing("undo", "1")
+        assert "nothing to undo" in invoke("undo", "--last")
+
+    def test_undo_prints_names_that_look_like_markup(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        folder = home / "Downloads" / "pasta["
+        folder.mkdir()
+        target = folder / "a].png"
+        # The second one is a duplicate, and comes back only under a free name.
+        for _ in range(2):
+            target.write_text("imagem", encoding="utf-8")
+            invoke("scan", str(folder), "--apply")
+        target.write_text("outra", encoding="utf-8")
+
+        output = invoke_failing("undo", "--since", "1h")
+
+        assert "restored to ~/Downloads/pasta[/a]-2.png" in output
+        assert f"cannot restore to {target}:" in output
+
     def test_undo_refuses_a_file_changed_since_the_move(self, home: Path) -> None:
         initialized(home)
         set_mode(home, "auto")
@@ -429,8 +733,9 @@ class TestHistoryExplainUndo:
         moved = next((home / "Documents" / "imagens").iterdir())
         moved.write_text("editado depois", encoding="utf-8")
 
-        output = invoke("undo", "--last")
+        output = invoke_failing("undo", "--last")
 
+        assert "0 of 1 operation(s) undone, 1 left as it is" in output
         assert "not undone" in output
         assert "has changed" in output
         assert moved.read_text(encoding="utf-8") == "editado depois"
@@ -444,8 +749,7 @@ class TestHistoryExplainUndo:
             invoke("run", str(target))
         target.write_text("outra", encoding="utf-8")
 
-        # On one line again: the two paths together are wider than the terminal.
-        output = " ".join(invoke("undo", "--last").split())
+        output = invoke_failing("undo", "--last")
 
         trashed = home / ".local" / "share" / "Trash" / "files" / "foto.png"
         assert "not undone" in output

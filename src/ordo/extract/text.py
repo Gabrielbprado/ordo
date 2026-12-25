@@ -24,8 +24,10 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from itertools import groupby
 
 __all__ = [
+    "clean_text",
     "decode_text",
     "normalize_text",
     "strip_tags",
@@ -79,17 +81,61 @@ _KEEP = frozenset({"\t", "\n"})
 #: by definition invisible in an excerpt.
 _DELETED_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cs"})
 
+#: What else a renderer shows nothing for: every character Unicode lists as
+#: `Default_Ignorable_Code_Point`, as first and last code point.  The variation
+#: selectors, the Hangul fillers and the grapheme joiner are marks and letters
+#: by category, so the rule above does not reach them, and they split a word
+#: just as well.  This one has to be a list: `unicodedata` does not carry the
+#: property.  It is copied whole from `DerivedCoreProperties.txt` of Unicode 18,
+#: and it holds code points reserved for characters that do not exist yet.
+_IGNORABLE = (
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x061C, 0x061C),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x206F),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)
+_IGNORABLE_CHARACTERS = re.compile(
+    "[" + "".join(f"{chr(first)}-{chr(last)}" for first, last in _IGNORABLE) + "]+"
+)
+
 #: U+2028 and U+2029 are the Unicode line and paragraph separators: real
 #: line breaks that are not `\n`, so they are translated rather than deleted.  They
 #: are written as escapes on purpose: a module about characters that are invisible
 #: on screen has no business containing any.
 _LINE_BREAKS = re.compile("\r\n|\r|\f|\v|\u2028|\u2029")
+
+#: Stands where something was deleted, while the rest of the cleaning runs.  NUL
+#: is deleted itself, so it cannot come from the text.
+_GAP = "\x00"
+#: Gaps that nobody needs to know about.  What can be glued by a deletion is an
+#: ASCII character or a digit; before anything else the mark would only be in
+#: the way, because an accent has to meet its letter and spaces their run.
+_IDLE_GAP = re.compile(r"(?<!\x00)\x00++(?![!-~\d])")
+_GAPS = re.compile(r"\x00+")
 _HORIZONTAL_RUN = re.compile(r"[ \t]{2,}")
 _BLANK_RUN = re.compile(r"\n{3,}")
 _TRAILING = re.compile(r"[ \t]+$", re.MULTILINE)
+#: Where a run of combining marks too long for any language may be: they are
+#: never word characters.  Putting such a run in order is quadratic inside
+#: `unicodedata`, so it is sorted beforehand.
+_LONG_MARKS = re.compile(r"[^\w\s\x00-\x7f]{32,}")
 
-#: Markup removal, all bounded.  `[^>]*` is linear and cannot backtrack, so a
-#: megabyte with no closing bracket costs a megabyte of scanning and no more.
+#: Markup removal.  Each of these scans as far as its closing mark, so an opening
+#: one without it costs a scan of all that follows.  A document can hold a
+#: million of those: hence `_sub_closed` and `_drop_elements`.
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _PROCESSING = re.compile(r"<\?.*?\?>", re.DOTALL)
 _DECLARATION = re.compile(r"<![^>]*>")
@@ -99,6 +145,7 @@ _DECLARATION = re.compile(r"<![^>]*>")
 #: 1,D2+1)` per cell, which is four hundred copies of a line nobody wrote and
 #: would fill the whole excerpt ceiling before reaching a single heading.
 _DROPPED_ELEMENT = re.compile(r"<\s*(script|style|f)\b[^>]*>.*?<\s*/\s*\1\s*>", re.DOTALL | re.I)
+_DROPPED_START = re.compile(r"<\s*(script|style|f)\b", re.I)
 _ANY_TAG = re.compile(r"<[^>]*>")
 
 #: Tags that end a block of prose, in the three vocabularies this has to
@@ -115,10 +162,14 @@ _ANY_TAG = re.compile(r"<[^>]*>")
 #: "ESCALA DESERVIÇO", and a classifier reads a word nobody wrote.
 _PARAGRAPH_END = re.compile(
     r"<\s*/\s*(w:p|text:p|text:h|a:p|si|t|p|div|li|tr|h[1-6]|title)\s*>"
-    r"|<\s*(w:br|text:line-break|br|w:p|text:p|a:br)\s*/?\s*>",
+    r"|<\s*(w:br|text:line-break|br|w:p|text:p|a:br)\s*+(?:/\s*+)?>",
     re.IGNORECASE,
 )
-_TAB = re.compile(r"<\s*(w:tab|text:tab)\s*/?\s*>", re.IGNORECASE)
+#: What a read that stopped too early can leave without its end, after everything
+#: that has one is gone.  `strip_tags` looks for a lone tag and entity itself.
+_OPEN_ELEMENT = re.compile(r"<(?:!--|\?|\s*(?:script|style|f)\b).*", re.DOTALL | re.I)
+_OPEN_ENTITY = re.compile(r"&[#a-zA-Z0-9]{0,8}\Z")
+_TAB = re.compile(r"<\s*(w:tab|text:tab)\s*+(?:/\s*+)?>", re.IGNORECASE)
 
 #: The five XML predefined entities, plus the one HTML name common enough in
 #: office output to be worth resolving.  There is deliberately no general
@@ -185,17 +236,50 @@ def normalize_text(text: str) -> str:
     Idempotent by construction, which matters because the runner applies this
     to output that an extractor may already have cleaned.
     """
+    return clean_text(text)[0]
+
+
+def clean_text(text: str) -> tuple[str, tuple[int, ...]]:
+    """`normalize_text`, and the seams: where in the result something was deleted.
+
+    A deletion glues what stood on its two sides.  Whoever looks for a number
+    in the result needs to know that it may have ended there: `x` in front of
+    an identifier makes it part of a longer word, and it was not one.
+    """
     text = _LINE_BREAKS.sub("\n", text)
-    text = unicodedata.normalize("NFC", text)
-    text = "".join(
-        char
-        for char in text
-        if char in _KEEP or unicodedata.category(char) not in _DELETED_CATEGORIES
-    )
+    text = _IGNORABLE_CHARACTERS.sub(_GAP, text)
+    # Asked once per different character: a text has few of them, and may be long.
+    deleted = {
+        ord(char): _GAP
+        for char in set(text) - _KEEP - {_GAP}
+        if unicodedata.category(char) in _DELETED_CATEGORIES
+    }
+    if deleted:
+        text = text.translate(deleted)
+    text = _IDLE_GAP.sub("", text)
+    # After the deletion, which can leave a letter next to an accent that an
+    # invisible character kept away from it.
+    text = unicodedata.normalize("NFC", _LONG_MARKS.sub(_sort_marks, text))
     text = _HORIZONTAL_RUN.sub(" ", text)
     text = _TRAILING.sub("", text)
     text = _BLANK_RUN.sub("\n\n", text)
-    return text.strip()
+
+    first, *rest = _GAPS.split(text.strip())
+    seams: list[int] = []
+    length = len(first)
+    for piece in rest:
+        seams.append(length)
+        length += len(piece)
+    return "".join((first, *rest)), tuple(seams)
+
+
+def _sort_marks(match: re.Match[str]) -> str:
+    """The same characters in canonical order, which normalizes to the same text."""
+    apart = (part for char in match.group() for part in unicodedata.normalize("NFD", char))
+    ordered: list[str] = []
+    for _, run in groupby(apart, key=lambda char: unicodedata.combining(char) > 0):
+        ordered.extend(sorted(run, key=unicodedata.combining))
+    return "".join(ordered)
 
 
 def _resolve_entity(match: re.Match[str]) -> str:
@@ -217,7 +301,42 @@ def _resolve_entity(match: re.Match[str]) -> str:
     return _NAMED_ENTITIES.get(body.lower(), match.group(0))
 
 
-def strip_tags(markup: str) -> str:
+def _sub_closed(pattern: re.Pattern[str], new: str, markup: str, *, closing: str = ">") -> str:
+    """Replace what `pattern` matches, without a look past the last `closing`.
+
+    Nothing past it can match, and before it every opening mark finds its end.
+    """
+    end = markup.rfind(closing)
+    if end < 0:
+        return markup
+    end += len(closing)
+    return pattern.sub(new, markup[:end]) + markup[end:]
+
+
+def _drop_elements(markup: str) -> str:
+    """Replace every element of `_DROPPED_ELEMENT` with a space.
+
+    One that is never closed settles it for all later ones of the same name.
+    """
+    pieces: list[str] = []
+    kept = 0
+    unclosed: set[str] = set()
+    # Whatever closes one has a slash in it.
+    for opening in _DROPPED_START.finditer(markup, 0, max(0, markup.rfind("/"))):
+        name = opening.group(1).lower()
+        if name in unclosed or opening.start() < kept:
+            continue
+        element = _DROPPED_ELEMENT.match(markup, opening.start())
+        if element is None:
+            unclosed.add(name)
+            continue
+        pieces.append(markup[kept : opening.start()])
+        kept = element.end()
+    pieces.append(markup[kept:])
+    return " ".join(pieces)
+
+
+def strip_tags(markup: str, *, unfinished: bool = False) -> str:
     """Turn angle-bracket markup into the prose inside it, without a parser.
 
     Not calling an XML parser is the point, not an optimization.  XXE, billion
@@ -226,14 +345,21 @@ def strip_tags(markup: str) -> str:
     declaration, where even a hardened parser leaves them merely mitigated.
     The price is that the document tree cannot be queried — and it never needs
     to be, because all we want is the words.
+
+    `unfinished` drops the tag, comment or entity that `markup` stops in the
+    middle of.  Without it, that one stays as if it were text.
     """
-    markup = _COMMENT.sub("", markup)
-    markup = _PROCESSING.sub("", markup)
-    markup = _DROPPED_ELEMENT.sub(" ", markup)
-    markup = _DECLARATION.sub("", markup)
-    markup = _TAB.sub("\t", markup)
-    markup = _PARAGRAPH_END.sub("\n", markup)
-    markup = _ANY_TAG.sub("", markup)
+    markup = _sub_closed(_COMMENT, "", markup, closing="-->")
+    markup = _sub_closed(_PROCESSING, "", markup, closing="?>")
+    markup = _drop_elements(markup)
+    if unfinished:
+        markup = _OPEN_ELEMENT.sub("", markup)
+        opened = markup.find("<", markup.rfind(">") + 1)
+        markup = _OPEN_ENTITY.sub("", markup if opened < 0 else markup[:opened])
+    markup = _sub_closed(_DECLARATION, "", markup)
+    markup = _sub_closed(_TAB, "\t", markup)
+    markup = _sub_closed(_PARAGRAPH_END, "\n", markup)
+    markup = _sub_closed(_ANY_TAG, "", markup)
     return _ENTITY.sub(_resolve_entity, markup)
 
 

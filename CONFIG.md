@@ -62,34 +62,65 @@ A directory ordo watches. Declare as many as you like; each has its own limits.
 | `path` | path | — | Directory to watch. |
 | `enabled` | bool | `true` | Turn one entry off without deleting it. **Not yet in effect** — see below. |
 | `recursive` | bool | `false` | Descend into subdirectories. **Not yet in effect** — see below. |
-| `stable_seconds` | float | `5.0` | How long size and mtime must stay unchanged before a download counts as finished. **Not yet in effect** — see below. |
+| `stable_seconds` | float | `5.0` | `ordo scan` leaves out a file that changed less than this many seconds ago, up to 600. `0` turns the check off. See below. |
 | `max_file_size_mb` | int | `2048` | Files larger than this are left alone. |
 | `ignore_globs` | list of strings | see below | Names that are never touched. |
 
-> **Three of these keys do nothing yet.** `enabled`, `recursive` and
-> `stable_seconds` describe a daemon that watches folders continuously, and the
-> daemon arrives in phase 5. They are accepted and validated today so that a
-> configuration written now stays valid, but nothing reads them: `ordo scan`
-> walks one directory, non-recursively, whenever you run it.
->
-> What this costs you in the meantime is `stable_seconds`. Until the daemon
-> exists, a download in progress is recognised only by its **name** — the
-> `ignore_globs` below cover `*.part`, `*.crdownload` and the rest, which is
-> every browser and most download managers. A tool that writes straight to the
-> final name (`curl -o relatorio.pdf`, `scp`) is not covered, so do not run
-> `ordo scan --apply` over a folder while something is still downloading into
-> it under its final name.
+> **Two of these keys do nothing yet.** `enabled` and `recursive` describe a
+> daemon that watches folders continuously, and the daemon arrives in phase 5.
+> They are accepted and validated today so that a configuration written now stays
+> valid, but nothing reads them: `ordo scan` walks one directory, non-recursively,
+> whenever you run it.
+
+### Files that are not finished yet
+
+`ordo scan` leaves a file where it is when:
+
+- its name matches `ignore_globs`, as `*.part` and `*.crdownload` do. That covers
+  every browser and most download managers;
+- it changed less than `stable_seconds` ago. This is for a tool that writes
+  straight to the final name, such as `curl -o relatorio.pdf` or `scp`. A date in
+  the future does not count;
+- it is empty and Firefox is still downloading to a `.part` file next to it.
+  Firefox reserves the final name this way. The age of the file does not matter,
+  and neither does `stable_seconds = 0`.
+
+For the last two, the output says how many files were left and names up to five.
+ordo does not wait for them: run the command again later. `ordo run` checks only
+the first of the three, because you named the file yourself.
+
+**What `stable_seconds` does not notice** is a download that is paused, or
+stalled, for longer than that. ordo treats the file as finished:
+
+- **On the same disk** the file is moved. A program that still has it open keeps
+  writing into the same file under its new name, and nothing is lost. A program
+  that closed it and opens the old name again may write the rest to a new file,
+  which leaves the download split in two.
+- **When the destination is on another disk**, or on a USB stick or memory card
+  in FAT or exFAT, ordo leaves the file where it is for as long as a program has
+  it open for writing, or if ordo cannot tell, as on some network folders or for a
+  file that belongs to another user. Without `--apply`, `ordo scan` already shows
+  such a file as `in_use`, except when the stick or card holds both folders: then
+  it shows `planned`, and `--apply` says why the file stayed. ordo cannot recognise
+  a download that was paused and closed its file, nor, on a folder mounted with
+  `sshfs`, a program running on another computer. A program that opens the file in
+  the instant ordo removes it is not noticed either.
+
+Do not run `ordo scan --apply` over a folder while any of these applies.
 
 Default `ignore_globs`:
 
 ```
 *.part  *.crdownload  *.download  *.opdownload  *.tmp  *.temp
 *.partial  *.aria2  *.!ut  *.!qb  .*  ~$*
+desktop.ini  thumbs.db  ehthumbs.db
 ```
 
-These are the suffixes browsers and torrent clients use for files still being
-written. Overriding this list replaces it entirely — include the ones you still
-want ignored.
+Most are the suffixes browsers and torrent clients use for files still being
+written. The last three are files Windows keeps about the folder they are in.
+Uppercase and lowercase are the same here, so `*.!qb` also covers `.!qB`, and
+`thumbs.db` covers `Thumbs.db`. Overriding this list replaces it entirely —
+include the ones you still want ignored.
 
 ## `[[categories]]`
 
@@ -159,6 +190,26 @@ Rejected destinations:
 Directories are created by `ordo init` and `ordo doctor` — never at runtime, and
 never from a classifier's answer.
 
+### Which disks work
+
+A destination can be on another disk than the watched folder, including a USB
+stick or a memory card. What matters is how it is formatted:
+
+| Format | As a destination |
+|---|---|
+| ext4, btrfs, xfs, or any other with hard links | Works. |
+| FAT (`vfat`) and exFAT, as most USB sticks and memory cards are | Works. Needs Linux 4.9 or later for FAT, 5.7 or later for exFAT. |
+| Neither hard links nor a rename that refuses to replace a file | Refused. The file stays where it is, and ordo says why. |
+
+The last row is about the promise that nothing is overwritten. On a disk like
+that, ordo could not keep it if another program saved a file under the same name
+at the last moment.
+
+FAT and exFAT number their files anew each time the disk is plugged in. If ordo
+was interrupted after it had copied a file there and before it removed the
+original, run `ordo doctor` before you take the disk out. Afterwards it can no
+longer tell that the copy is its own, so it keeps both.
+
 ## `[[rules]]`
 
 Deterministic rules: the cheapest layer of the cascade, evaluated in declaration
@@ -223,7 +274,7 @@ reads under.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `enabled` | bool | `true` | Whether any content is read at all. With `false`, files are routed by name and size only. |
+| `enabled` | bool | `true` | Whether ordo reads what a file says. With `false`, files are routed by name and size only, and no model is asked, even with `[classify]` on. |
 | `max_input_size_mb` | int | `64` | Files larger than this are never opened for extraction. |
 | `timeout_seconds` | float | `10` | Wall-clock budget for reading one file, shared across every attempt. |
 | `max_chars` | int | `4000` | The excerpt ceiling. |
@@ -237,7 +288,10 @@ reads under.
 | `allow_plugins` | bool | `false` | Whether third-party extractors are loaded. |
 | `disabled_extractors` | list of str | `[]` | Extractors to leave out by name. |
 
-These are not performance knobs. Each one bounds what a malformed or hostile
+With `enabled = false`, ordo still computes a hash of the bytes of each file, on
+this machine, to recognize duplicates and to move and undo safely.
+
+The limits are not performance knobs. Each one bounds what a malformed or hostile
 file is able to cost.
 
 **`max_chars` is the one that matters.** ordo never sends a file anywhere, only
@@ -282,10 +336,10 @@ document](#which-categories-work-without-a-model) settled it.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `enabled` | bool | `false` | Whether a model is asked. |
+| `enabled` | bool | `false` | Whether a model is asked. It also needs `enabled = true` under `[extract]`. |
 | `provider` | `"local"` \| `"remote"` | `"local"` | Ollama on this machine, or an OpenAI-compatible API. See below. |
-| `model` | str | `"qwen2.5:7b"` | The model to ask. |
-| `host` | str | `"http://127.0.0.1:11434"` | Where it is listening. |
+| `model` | str | `"qwen2.5:7b"` | The model to ask. With `local`, one that runs on this machine. |
+| `host` | str | `"http://127.0.0.1:11434"` | Where it is listening. The address alone: one with a user name, a password, a `?` or a `#` in it is refused, and so is one whose server name or port is not valid. |
 | `api_key_env` | str | `"ORDO_API_KEY"` | The **name** of the variable holding the API key. Never the key. |
 | `timeout_seconds` | float | `120` | Budget for one classification. |
 | `confidence_threshold` | float | `0.6` | Below this, the answer is treated as "I do not know". |
@@ -345,7 +399,9 @@ of those costs a few milliseconds and falls through to the classifier.
 **Always local.** An embedding is a lossy picture of your document, not a
 summary of it, so sending one would need the same consent a classification
 needs. Rather than build a second copy of that machinery, there is deliberately
-no remote embedder. The vectors are stored in the journal, expire with
+no remote embedder. The embedding model is reached at the same `host` as the
+classifier, so `neighbours = true` with a `host` on another machine is a
+configuration error. The vectors are stored in the journal, expire with
 `retention_days` like everything else, and `ordo purge` erases them.
 
 ### `local` and `remote`
@@ -363,11 +419,21 @@ pointed at another machine is a configuration error rather than a clever trick:
 excerpts would cross the network under a name that says they do not, and no
 consent would ever be asked for.
 
+The model has to run here too. Ollama also offers models that run on its own
+servers, and their names end in `:cloud` or `-cloud`: with `local`, or as the
+`embedding_model`, one of those is a configuration error. A copied model can
+have any name, so ordo also asks Ollama about the model once per run, before the
+first excerpt, and sends nothing if it runs elsewhere or if Ollama does not say.
+`ordo doctor` shows the same answer. To have Ollama refuse them as well, start
+it with `OLLAMA_NO_CLOUD=1`.
+
 **`remote` is a warning, so it is allowed to be over-cautious.** A loopback
 host is permitted, because running vLLM or llama.cpp behind an
 OpenAI-compatible API is a real deployment and a privacy-positive one. Calling
 it remote costs it a consent record and forced redaction — stricter than the
-truth, never looser. What `remote` refuses is plaintext `http://` to anywhere
+truth, never looser. ordo sees that first server only: if it passes the text on
+to another computer, as Ollama does with a cloud model, ordo cannot tell, and
+`ordo consent` and `ordo doctor` say so. What `remote` refuses is plaintext `http://` to anywhere
 that is not this machine, since the API key travels with the excerpt.
 
 ### The API key
@@ -456,10 +522,21 @@ de-duplicated source: there is nothing left to restore.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `retention_days` | int | `180` | How long finished operations are kept. |
+| `retention_days` | int | `180` | How long an operation is kept after it finished, and a plan after it was recorded. |
 | `enforce_retention` | bool | `true` | Whether that happens on its own. |
 
-Only finished operations are purged. One still in flight describes a file whose
+The days count from when the operation finished: when the file was moved, when
+you undid the move, or when you rejected it. A file that waited in the queue and
+was approved today can be undone for the whole period. An operation without such
+a date, such as one that failed, counts from when it was recorded. `ordo purge
+--older-than` and `ordo doctor` go by the same date. `--older-than` takes 1 day
+or more; to erase everything, use `ordo purge --all`.
+
+**A plan expires too**, counted from when it was recorded. `ordo scan` without
+`--apply` moves nothing, but it records each move it shows, with the file's name
+and path. The next scan after that records the plan again.
+
+Only finished operations and plans are purged. One still in flight describes a file whose
 fate is unresolved, and dropping it would strand that file with nothing to
 reconcile against. **An operation waiting for your approval is never purged
 either** — a question nobody answered is not stale, it is unanswered, and a
@@ -471,7 +548,8 @@ After `retention_days`, a move you declined long ago is forgotten and ordo will
 propose it again the next time it sees the file. Raise `retention_days`, or
 move the file, if you would rather it did not.
 
-**Remembered classifications expire on the same clock.** A cached `reasoning` is
+**Remembered classifications expire after `retention_days` too**, counted from
+when the model answered. A cached `reasoning` is
 a sentence the model wrote about one of your documents, which is the same
 category of data as the operation row that references it.
 

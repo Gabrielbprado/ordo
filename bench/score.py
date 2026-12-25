@@ -30,7 +30,7 @@ from typing import Final
 from bench.corpus.api import CATEGORIES, TRIAGE, Template
 from bench.corpus.noise import truncate_like_extraction
 from bench.corpus.pools import columns
-from bench.corpus.templates import load_templates
+from bench.corpus.templates import module_names, templates_in
 from ordo.classify.keywords import declared_slugs
 from ordo.classify.layer import KeywordLayer
 from ordo.cli.template import render_config
@@ -286,6 +286,10 @@ def load_factory(name: str) -> Factory:
     return factory
 
 
+#: How the name of every held-out module begins, so as a prefix it means all of them.
+_HELD_OUT: Final = "held_out_"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m bench.score",
@@ -301,8 +305,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--renders", type=int, default=5, help="documents per template (default 5)")
     parser.add_argument(
         "--held-out",
-        action="store_true",
-        help="also score the held-out templates: for a finished classifier, not while tuning it",
+        nargs="?",
+        const=_HELD_OUT,
+        metavar="PREFIX",
+        help="also score the held-out templates: for a finished classifier, not while tuning it. "
+        "PREFIX keeps only the held-out modules whose name starts with it, such as held_out_2",
     )
     args = parser.parse_args(argv)
     if args.renders < 1:
@@ -312,9 +319,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as exc:
         parser.error(str(exc))
 
-    templates = [one for one in load_templates() if args.held_out or not one.held_out]
+    templates = [
+        one
+        for name in module_names()
+        for one in templates_in(name)
+        if not one.held_out or (args.held_out is not None and name.startswith(args.held_out))
+    ]
+    if args.held_out is not None and not any(one.held_out for one in templates):
+        parser.error(f"no held-out module starts with {args.held_out!r}")
     results = score(factory, templates, seed=args.seed, renders=args.renders)
     print(f"classifier {args.classifier}, seed {args.seed}, {args.renders} documents per template")
+    if args.held_out not in (None, _HELD_OUT):
+        print(f"held-out templates only from the modules {args.held_out}*")
     print(f"\n{report(results)}\n")
     print("correct + wrong + triage = documents, and triage is neither correct nor wrong.")
     print("Synthetic documents: not real-world accuracy. The criterion is in bench/README.md.")

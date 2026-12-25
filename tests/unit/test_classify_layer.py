@@ -463,6 +463,16 @@ class TestBuildingTheLayer:
         assert layer.model.engine.provider.model == "qwen2.5:7b"
         assert layer.model.engine.confidence_threshold == 0.6
 
+    @pytest.mark.parametrize(
+        "provider", ["", "neighbours = true\n", 'provider = "remote"\nhost = "https://a.example"\n']
+    )
+    def test_it_is_nothing_when_extraction_is_off(
+        self, tmp_path: Path, journal: Journal, provider: str
+    ) -> None:
+        extra = f"\n[extract]\nenabled = false\n\n[classify]\nenabled = true\n{provider}"
+
+        assert build_content_layer(build_config(tmp_path, extra=extra), journal) is None
+
     def test_the_cache_can_be_turned_off(self, tmp_path: Path, journal: Journal) -> None:
         config = build_config(tmp_path, extra="\n[classify]\nenabled = true\ncache = false\n")
         layer = build_content_layer(config, journal)
