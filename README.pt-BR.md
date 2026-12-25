@@ -65,12 +65,26 @@ falta da fase 5.
 
 ## Começando
 
+Para instalar, o ordo precisa do `git` e de `pipx` ou `uv`. No Ubuntu 24.04:
+
+```bash
+sudo apt update && sudo apt install git pipx
+pipx ensurepath
+pipx install git+https://github.com/Gabrielbprado/ordo
+```
+
+Depois, abra um terminal novo, onde o `ordo` é encontrado.
+
+Se você já tem o `uv`, use isto no lugar do `pipx`:
+`uv tool install git+https://github.com/Gabrielbprado/ordo`.
+
+**`ordo: command not found`?** Abra outro terminal. Se não bastar, saia da sessão
+e entre de novo.
+
 Este projeto ainda não está no PyPI: o nome dele lá será `ordo-files`, porque
 o `ordo` que você encontraria hoje é um projeto sem relação com este.
 
 ```bash
-uv tool install git+https://github.com/Gabrielbprado/ordo
-# ou: pipx install git+https://github.com/Gabrielbprado/ordo
 ordo init                 # assistente: detecta suas pastas, gera uma config comentada
 ordo doctor               # verifica dependências, permissões e configuração
 ordo scan ~/Downloads     # mostra o plano inteiro; sem --apply, nada é movido
@@ -105,13 +119,18 @@ ordo stats                # qual camada está fazendo o trabalho
 Prefere uma janela? O `ordo gui` abre uma em que você escolhe a pasta e vê o
 mesmo plano do `ordo scan`: cada arquivo, o nome novo, para onde iria e por quê.
 Ela só mostra o plano: não há botão que mova um arquivo. Os textos dela estão em
-inglês. A janela precisa do Qt, que a instalação normal não traz:
+inglês. A janela é opcional e precisa do Qt, que a instalação normal não traz:
+com `pipx` no Ubuntu 24.04, o ordo ocupa 27 MB em disco sem a janela e 275 MB com
+ela.
 
 ```bash
-uv tool install "ordo-files[gui] @ git+https://github.com/Gabrielbprado/ordo"
-# ou: pipx install --force "ordo-files[gui] @ git+https://github.com/Gabrielbprado/ordo"
+# --force põe a janela no ordo que você instalou acima; do zero, tire essa opção
+pipx install --force "ordo-files[gui] @ git+https://github.com/Gabrielbprado/ordo"
+# ou: uv tool install "ordo-files[gui] @ git+https://github.com/Gabrielbprado/ordo"
 ordo gui
 ```
+
+Só em X11, a janela também precisa do `libxcb-cursor0`: `sudo apt install libxcb-cursor0`.
 
 Ou, se você preferir ser consultado antes — configure `mode = "assisted"`:
 
