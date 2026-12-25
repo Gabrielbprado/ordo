@@ -26,6 +26,7 @@ from ordo.config.defaults import SUGGESTED_CATEGORIES, SUGGESTED_RULES
 from ordo.config.loader import parse_config
 from ordo.config.models import Config, is_loopback
 from ordo.errors import ConfigError, ConsentError, JournalError, OrdoError
+from ordo.extract.builtins.ocr import OCR_NAME, OCR_TOOL, TESSERACT_HINT
 from ordo.extract.builtins.pdf import PDF_TOOL, POPPLER_HINT
 from ordo.extract.registry import Registry, build_registry
 from ordo.extract.sandbox import tool_available
@@ -389,6 +390,9 @@ def _check_extraction(config: Config) -> list[Check]:
         )
     )
 
+    if OCR_NAME in registry.names():
+        checks.append(_check_ocr())
+
     checks.extend(_check_plugins(config, registry))
 
     # A name here that matches nothing is almost always a typo, and a typo in
@@ -404,6 +408,21 @@ def _check_extraction(config: Config) -> list[Check]:
             )
         )
     return checks
+
+
+def _check_ocr() -> Check:
+    """Whether scanned PDFs can be read.  Without it they wait in triage."""
+    found = tool_available(OCR_TOOL)
+    return Check(
+        OCR_TOOL,
+        ok=found is not None,
+        detail=(
+            found
+            if found is not None
+            else f"not installed; scanned PDFs cannot be read. To fix: {TESSERACT_HINT}."
+        ),
+        fatal=False,
+    )
 
 
 #: Where files go while the model that was turned on cannot be asked.
@@ -524,8 +543,13 @@ def _check_privacy(context: AppContext, config: Config) -> list[Check]:
             "redaction",
             ok=True,
             detail=(
-                f"personal data is removed from {redacting}. "
-                "Run `ordo extract --redact <file>` to see it for yourself."
+                f"personal data is removed from {redacting}."
+                # The command refuses to read anything while [extract] is off.
+                + (
+                    " Run `ordo extract --redact <file>` to see it for yourself."
+                    if config.extract.enabled
+                    else ""
+                )
             ),
             fatal=False,
         )

@@ -43,6 +43,7 @@ from ordo.classify.providers import (
 from ordo.classify.schema import build_taxonomy
 from ordo.config.models import Config
 from ordo.errors import ConsentError
+from ordo.extract.builtins.ocr import OCR_NAME
 from ordo.extract.registry import Registry, build_registry
 from ordo.extract.runner import ExtractionOutcome, extract_text, limits_from_config
 from ordo.journal.cache import ClassificationCache
@@ -209,10 +210,13 @@ def build_content_layer(
     journal: Journal,
     *,
     state_dir: Path | None = None,
+    on_scan: Callable[[], None] | None = None,
 ) -> KeywordLayer | None:
     """Assemble what looks inside files, or `None` when nothing may.
 
     The words come first and the model, if there is one, gets the rest.
+
+    `on_scan` is called before a scanned document is read, which takes seconds.
 
     Returning `None` rather than a disabled object is deliberate: the cascade's
     "is there a content layer" question then has one answer rather than two,
@@ -232,9 +236,14 @@ def build_content_layer(
         return None
     registry = _registry_for(config)
     limits = limits_from_config(config)
+
+    def tell(extractor: str) -> None:
+        if on_scan is not None and extractor == OCR_NAME:
+            on_scan()
+
     return KeywordLayer(
         slugs=declared_slugs(config),
-        read=lambda path: extract_text(path, registry=registry, limits=limits),
+        read=lambda path: extract_text(path, registry=registry, limits=limits, on_try=tell),
         model=_model_layer(config, journal, state_dir) if config.asks_a_model else None,
     )
 

@@ -74,6 +74,21 @@ ordo scan ~/Downloads     # shows the whole plan; moves nothing without --apply
 ordo extract ~/Downloads/nota.pdf   # exactly what a classifier would ever see
 ```
 
+To read PDFs, ordo uses two programs that your system may not have yet:
+`pdftotext`, for the text of a PDF, and `tesseract`, for scanned pages. Without
+`pdftotext`, a PDF goes to triage unless one of your rules matches it. Without
+`tesseract`, the same happens to scanned PDFs only. `ordo doctor` says which one
+is missing.
+
+```bash
+sudo apt install poppler-utils tesseract-ocr tesseract-ocr-por     # Debian/Ubuntu
+sudo dnf install poppler-utils tesseract tesseract-langpack-por    # Fedora
+```
+
+A scanned PDF can take up to 10 seconds, and `ordo scan` shows which file it is
+reading. To leave scanned PDFs alone, put `disabled_extractors = ["ocr"]` under
+`[extract]` in the configuration.
+
 Then, once you trust it:
 
 ```bash

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import os
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -93,8 +94,12 @@ def extract_text(
     *,
     registry: Registry,
     limits: ExtractLimits,
+    on_try: Callable[[str], None] | None = None,
 ) -> ExtractionOutcome:
     """Read at most `limits.max_chars` characters of text out of `path`.
+
+    `on_try` is told the name of each extractor before it starts, for somebody
+    who is waiting: one of them takes seconds where the others take milliseconds.
 
     The file is opened once, with the same guarantees moving it would get, and
     every extractor is handed a `/proc/self/fd` handle on that one descriptor
@@ -126,6 +131,7 @@ def extract_text(
             limits=limits,
             deadline=deadline,
             started=started,
+            on_try=on_try,
         )
     finally:
         os.close(fd)
@@ -139,6 +145,7 @@ def _try_each(
     limits: ExtractLimits,
     deadline: float,
     started: float,
+    on_try: Callable[[str], None] | None,
 ) -> ExtractionOutcome:
     """Try each candidate in turn, sharing one deadline between them."""
     attempted: list[str] = []
@@ -150,6 +157,8 @@ def _try_each(
             attempted.append(f"{extractor.name}: no time left")
             break
 
+        if on_try is not None:
+            on_try(extractor.name)
         try:
             produced = extractor.extract(handle, replace(limits, timeout_seconds=remaining))
         except SafetyError:

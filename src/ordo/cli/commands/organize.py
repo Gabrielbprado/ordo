@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import typer
+from rich.live import Live
 from rich.table import Table
 from rich.text import Text
 
@@ -66,6 +69,46 @@ class _ScanCounts:
     elsewhere: int = 0
     left: list[Path] = field(default_factory=list)
     unfinished: list[str] = field(default_factory=list)
+
+
+class _Progress:
+    """One line that says which file is being read, for somebody at a terminal.
+
+    It is gone when the scan ends, and output that goes to a file or to another
+    program never has it.
+    """
+
+    def __init__(self, seconds: float) -> None:
+        self._seconds = seconds
+        self._number = 0
+        self._total = 0
+        self._live: Live | None = None
+
+    @contextmanager
+    def shown(self, total: int) -> Iterator[None]:
+        self._total = total
+        if not console.is_terminal:
+            yield
+            return
+        # Without refreshing by itself, which would take a thread, and every tool
+        # that reads a file is started with a fork.
+        with Live(console=console, auto_refresh=False, transient=True) as self._live:
+            yield
+        self._live = None
+
+    def reading(self, number: int) -> None:
+        self._number = number
+        self._say(f"Reading file {number} of {self._total}")
+
+    def scanned(self) -> None:
+        self._say(
+            f"Reading scanned document, file {self._number} of {self._total} "
+            f"(up to {self._seconds:g} seconds)"
+        )
+
+    def _say(self, line: str) -> None:
+        if self._live is not None:
+            self._live.update(Text(line, style="dim"), refresh=True)
 
 
 def _shadowed(config: Config) -> Config:
@@ -198,15 +241,20 @@ def scan_command(
     config = context.config if apply else _shadowed(context.config)
     _apply_retention(context, config)
     folder = folder_for(config, directory)
-    content = build_content_layer(config, context.journal, state_dir=context.state_dir)
+    progress = _Progress(config.extract.timeout_seconds)
+    content = build_content_layer(
+        config, context.journal, state_dir=context.state_dir, on_scan=progress.scanned
+    )
 
     rows: list[tuple[str, str, Text, str]] = []
     skipped: dict[str, int] = {}
     planned_targets: dict[Path, tuple[int, str]] = {}
     counts = _ScanCounts()
 
-    with listed_once(directory):
-        for path in sorted(directory.iterdir()):
+    paths = sorted(directory.iterdir())
+    with listed_once(directory), progress.shown(len(paths)):
+        for number, path in enumerate(paths, start=1):
+            progress.reading(number)
             try:
                 row = _scan_file(
                     path,

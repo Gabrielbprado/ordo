@@ -76,6 +76,21 @@ ordo scan ~/Downloads     # mostra o plano inteiro; sem --apply, nada é movido
 ordo extract ~/Downloads/nota.pdf   # exatamente o que um classificador veria
 ```
 
+Para ler PDFs, o ordo usa dois programas que o seu sistema talvez ainda não
+tenha: o `pdftotext`, para o texto de um PDF, e o `tesseract`, para páginas
+digitalizadas. Sem o `pdftotext`, um PDF vai para a triagem, a não ser que uma
+regra sua case com ele. Sem o `tesseract`, isso acontece só com os PDFs
+digitalizados. O `ordo doctor` diz qual deles está faltando.
+
+```bash
+sudo apt install poppler-utils tesseract-ocr tesseract-ocr-por     # Debian/Ubuntu
+sudo dnf install poppler-utils tesseract tesseract-langpack-por    # Fedora
+```
+
+Um PDF digitalizado pode levar até 10 segundos, e o `ordo scan` mostra qual
+arquivo está lendo. Para não ler PDFs digitalizados, ponha
+`disabled_extractors = ["ocr"]` em `[extract]` na configuração.
+
 Depois, quando você confiar:
 
 ```bash
