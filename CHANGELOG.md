@@ -392,6 +392,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ignore_globs` match whatever the case.** Unfinished qBittorrent downloads
   end in `.!qB`, and the default list has `*.!qb`, so they were organized like
   finished files.
+- **Files Windows keeps about a folder stay in it.** `desktop.ini`, `Thumbs.db`
+  and `ehthumbs.db` are now in the default `ignore_globs`. A list of your own
+  still replaces the default one, so add them there if you want the same.
 - **A file that changes while it is being moved is kept.** ordo looks at the
   original again right before removing it. If another program has changed or
   replaced it in the meantime, what is there now stays there and the output

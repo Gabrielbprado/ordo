@@ -93,11 +93,13 @@ Default `ignore_globs`:
 ```
 *.part  *.crdownload  *.download  *.opdownload  *.tmp  *.temp
 *.partial  *.aria2  *.!ut  *.!qb  .*  ~$*
+desktop.ini  thumbs.db  ehthumbs.db
 ```
 
-These are the suffixes browsers and torrent clients use for files still being
-written. Uppercase and lowercase are the same here, so `*.!qb` also covers
-`.!qB`. Overriding this list replaces it entirely — include the ones you still
+Most are the suffixes browsers and torrent clients use for files still being
+written. The last three are files Windows keeps about the folder they are in.
+Uppercase and lowercase are the same here, so `*.!qb` also covers `.!qB`, and
+`thumbs.db` covers `Thumbs.db`. Overriding this list replaces it entirely — include the ones you still
 want ignored.
 
 ## `[[categories]]`

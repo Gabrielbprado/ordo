@@ -84,7 +84,8 @@ _SERVER = re.compile(r"(?:\[[0-9A-Fa-f:.]+\]|[^\s\[\]:%@\\]+)(?::[0-9]{1,5})?")
 _UNSENDABLE = re.compile(r"[\x00-\x20\x7f]")
 
 #: Suffixes that mean "this download is still in flight".  Acting on one of
-#: these is how a file organizer corrupts a download.
+#: these is how a file organizer corrupts a download.  The last three are files
+#: Windows keeps about the folder they are in, of no use anywhere else.
 DEFAULT_IGNORE_GLOBS: tuple[str, ...] = (
     "*.part",
     "*.crdownload",
@@ -98,6 +99,9 @@ DEFAULT_IGNORE_GLOBS: tuple[str, ...] = (
     "*.!qb",
     ".*",
     "~$*",
+    "desktop.ini",
+    "thumbs.db",
+    "ehthumbs.db",
 )
 
 
