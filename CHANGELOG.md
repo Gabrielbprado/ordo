@@ -540,6 +540,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does not.
 - **Documents with many unclosed tags are read in reasonable time.** So are
   those with very long runs of blanks, control characters or accents.
+- **Redaction looks at what stands next to an identifier more carefully.**
+  `PRIVACY.md` says which forms it recognises.
 - **The project's links lead to the repository.** Eight of them named a GitHub
   organisation that was never created: the
   package metadata, `NOTICE`, the issue tracker in `PRIVACY.md` and

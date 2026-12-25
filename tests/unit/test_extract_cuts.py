@@ -176,6 +176,25 @@ def test_no_cut_goes_through_an_identifier(
         assert normalize_text(shown) == "nota", at
 
 
+@pytest.mark.parametrize(
+    ("before", "identifier", "after"),
+    [
+        ("", "4111 1111 1111 1111", " 12/27 123"),
+        ("2024 ", "5555 5555 5555 4444", ""),
+        ("", "3782 822463 10005", " 1234"),
+        ("", "GB82 WEST 1234 5698 7654 32", " BIC CGDIPTPL"),
+        ("NF12 ", "GB82 WEST 1234 5698 7654 32", ""),
+    ],
+)
+@every_reader
+def test_a_neighbour_does_not_hide_what_the_cut_goes_through(
+    tmp_path: Path, read: Reader, *, before: str, identifier: str, after: str
+) -> None:
+    for at in range(1, len(identifier)):
+        shown = read(tmp_path, f" nota {before}{identifier[:at]}", f"{identifier[at:]}{after} fim")
+        assert normalize_text(shown) == f"nota {before}".strip(), at
+
+
 @every_reader
 def test_an_ordinary_text_is_cut_where_it_always_was(tmp_path: Path, read: Reader) -> None:
     for at in range(1, len("palavra")):

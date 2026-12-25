@@ -117,6 +117,21 @@ pattern only proposes and the checksum decides. That is what keeps redaction
 from eating the meaning out of a receipt — and it means an identifier written in
 a form ordo does not recognise will survive.
 
+**A card or an IBAN in an unusual form.** A card is found with single spaces or
+hyphens between its groups, or with nothing between them; not with a line break,
+a tab, dots or two spaces there. An IBAN is not found with hyphens, or with a
+capital letter right before it or a capital or a digit right after it. Next to
+another number, a card is only found if its groups are the ones printed on cards
+(4-4-4-4, 4-4-4-4-3, 4-6-5 or 4-6-4), if it starts as cards do today, and if it
+is not inside a long row of groups of four digits, so three or more cards on one
+line, each followed by four digits, usually leave one or more in sight. Next to
+a word in capitals or another number, an IBAN is only found if its country is in
+the ISO 13616 register.
+
+**Some numbers that are not cards do go.** One in ten numbers of the right
+length agrees with Luhn by chance, so a table of four-digit numbers with one
+space between them, or the access key of an invoice, may lose some to `[CARD]`.
+
 **Dates, amounts and addresses.** They are usually what makes a document
 classifiable at all.
 

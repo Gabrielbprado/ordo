@@ -108,6 +108,22 @@ aritmética, então o padrão apenas propõe e o checksum decide. É isso que im
 a redação de comer o sentido de um recibo — e significa que um identificador
 escrito numa forma que o ordo não reconhece vai sobreviver.
 
+**Um cartão ou um IBAN escrito de um jeito incomum.** Um cartão é achado com um
+espaço ou um hífen entre os grupos, ou sem nada entre eles; não com quebra de
+linha, tabulação, pontos ou dois espaços ali. Um IBAN não é achado com hífens, nem
+com uma letra maiúscula colada antes ou uma maiúscula ou um dígito colado depois. Ao
+lado de outro número, um cartão só é achado se os grupos são os impressos nos
+cartões (4-4-4-4, 4-4-4-4-3, 4-6-5 ou 4-6-4), se começa como os cartões começam
+hoje e se não está dentro de uma fila longa de grupos de quatro dígitos. Por isso,
+três ou mais cartões na mesma linha, cada um seguido de quatro dígitos, costumam
+deixar um ou mais à vista. Ao lado de uma palavra em maiúsculas ou de
+outro número, um IBAN só é achado se o país está no registro da ISO 13616.
+
+**Alguns números que não são cartões saem.** Um em cada dez números do tamanho
+certo fecha com Luhn por acaso, então uma tabela de números de quatro dígitos com
+um espaço entre eles, ou a chave de acesso de uma nota fiscal, pode perder alguns
+para `[CARD]`.
+
 **Datas, valores e endereços.** Costumam ser exatamente o que torna um documento
 classificável.
 
