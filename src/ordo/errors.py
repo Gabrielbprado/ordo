@@ -46,6 +46,10 @@ class ConfigError(OrdoError):
     """The configuration file is missing, malformed or semantically invalid."""
 
 
+class NoWindowError(OrdoError):
+    """`ordo gui` cannot open a window, for a reason the person can act on."""
+
+
 class JournalError(OrdoError):
     """The operation journal could not be read or written."""
 

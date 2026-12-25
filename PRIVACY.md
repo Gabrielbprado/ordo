@@ -199,7 +199,9 @@ reconcile, then purge.
 
 Retention runs on its own: operations that finished more than `[journal]
 retention_days` (180) days ago are removed by `ordo run`, `ordo scan` and `ordo
-doctor`. Never by a command that only reads. The days count from when the file
+doctor`. Never by a command that only reads. `ordo gui` records no plan, and
+removes old operations only when a model is on, because its answers may then be
+remembered. The days count from when the file
 was moved, or from when you undid or rejected the move. Without such a date,
 they count from when the operation was recorded. That includes the plans `ordo
 scan` records without moving anything. An operation waiting for your approval

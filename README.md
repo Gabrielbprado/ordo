@@ -84,6 +84,17 @@ ordo undo --last          # verifies the hash before reversing anything
 ordo stats                # which layer is doing the work
 ```
 
+Prefer a window? `ordo gui` opens one where you pick a folder and see the same
+plan as `ordo scan`: each file, its new name, where it would go and why. It only
+shows the plan: there is no button that moves a file. The window needs Qt, which
+a normal install does not bring:
+
+```bash
+uv tool install "ordo-files[gui] @ git+https://github.com/Gabrielbprado/ordo"
+# or: pipx install --force "ordo-files[gui] @ git+https://github.com/Gabrielbprado/ordo"
+ordo gui
+```
+
 Or, if you would rather be asked first — set `mode = "assisted"`:
 
 ```bash

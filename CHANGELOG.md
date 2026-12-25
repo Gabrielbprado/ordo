@@ -245,6 +245,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   through OCR, which can take up to `[extract] timeout_seconds`. Set
   `[extract] enabled = false` to go by rules alone.
   ([#4](https://github.com/Gabrielbprado/ordo/issues/4))
+- **`ordo gui` shows the plan in a window.** Pick a folder and see what `ordo
+  scan` would do with each file: its new name, where it would go and why. The
+  window moves nothing and records no operation. It needs Qt, which comes only
+  with the optional `gui` extra; without it, the command says how to install it.
+  A missing screen or system library is named in the terminal, where Qt alone
+  would end the process with an abort.
 
 ### Changed
 
@@ -289,6 +295,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`ordo init` no longer leaves a configuration that ordo cannot load.** An
+  answer such as `Downloads`, which is not a whole path, is asked again with an
+  example. The new configuration is checked before it is written, so if anything
+  is wrong with it no file is left, and with `--force` the old one stays as it
+  was.
 - **A scan can continue when another scan starts moving a file.** Automatic
   retention waits for the next run if a move starts just before cleanup.
   An explicit `ordo purge` still refuses while a move is pending.

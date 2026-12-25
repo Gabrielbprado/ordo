@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import typer
-from rich.prompt import Confirm, Prompt
+from rich.prompt import Confirm, InvalidResponse, Prompt
 from rich.table import Table
 from rich.text import Text
 
@@ -23,7 +23,7 @@ from ordo.cli.context import AppContext
 from ordo.cli.render import console, error, shorten, styled
 from ordo.cli.template import render_config
 from ordo.config.defaults import SUGGESTED_CATEGORIES, SUGGESTED_RULES
-from ordo.config.loader import load_config
+from ordo.config.loader import parse_config
 from ordo.config.models import Config, is_loopback
 from ordo.errors import ConfigError, ConsentError, JournalError, OrdoError
 from ordo.extract.builtins.pdf import PDF_TOOL, POPPLER_HINT
@@ -46,10 +46,38 @@ _USER_DIRS = Path(".config/user-dirs.dirs")
 
 
 class _FolderPrompt(Prompt):
-    """A question whose default is a path.  What it returns is the path as it is."""
+    """A question whose default is a path.  What it returns is the path as it is.
+
+    An answer is asked again unless it is a whole path: `Downloads` could mean
+    the one in the home folder or the one in the current folder, and ordo does
+    not guess.  Accepting the default is not an answer, so it never loops.
+    """
+
+    example = ""
 
     def render_default(self, default: object) -> Text:
         return Text(f"({one_line(str(default))})", "prompt.default")
+
+    def process_response(self, value: str) -> str:
+        answer = super().process_response(value)
+        try:
+            whole = Path(answer).expanduser().is_absolute()
+        except RuntimeError:  # `~somebody`, and there is nobody with that name
+            whole = False
+        if not whole:
+            raise InvalidResponse(
+                Text(
+                    f"Please type the whole path, starting with / or ~/, such as {self.example}",
+                    "prompt.invalid",
+                )
+            )
+        return answer
+
+
+def _ask_folder(question: str, default: Path, *, home: Path) -> Path:
+    prompt = _FolderPrompt(question, console=console)
+    prompt.example = shorten(default, home=home)
+    return Path(prompt(default=str(default))).expanduser()
 
 
 def xdg_user_dir(name: str, fallback: str, *, home: Path | None = None) -> Path:
@@ -103,14 +131,8 @@ def init_command(
     documents = xdg_user_dir("DOCUMENTS", "Documents", home=home)
 
     if not accept_defaults:
-        downloads = Path(
-            _FolderPrompt.ask("Folder to watch", default=str(downloads), console=console)
-        ).expanduser()
-        documents = Path(
-            _FolderPrompt.ask(
-                "Where organized files should go", default=str(documents), console=console
-            )
-        ).expanduser()
+        downloads = _ask_folder("Folder to watch", downloads, home=home)
+        documents = _ask_folder("Where organized files should go", documents, home=home)
 
     chosen = _choose_categories(documents, accept_defaults=accept_defaults)
     slugs = {slug for slug, _, _, _ in chosen}
@@ -124,19 +146,24 @@ def init_command(
         rules=rules,
     )
 
-    context.config_path.parent.mkdir(parents=True, exist_ok=True)
-    context.config_path.write_text(body, encoding="utf-8")
+    # Checked before it is written, so that what is there stays until ordo has
+    # something it can load to put in its place.
+    try:
+        config = parse_config(body)
+        content = body.encode()
+    except (ConfigError, UnicodeEncodeError) as exc:
+        error(
+            f"No configuration was written, because ordo could not load it afterwards.\n\n{exc}",
+            multiline=True,
+        )
+        raise typer.Exit(code=1) from exc
+
+    _write_config(context.config_path, content)
     console.print(
         styled(
             "\n", ("✓", "green"), f" configuration written to {one_line(str(context.config_path))}"
         )
     )
-
-    try:
-        config = load_config(context.config_path)
-    except ConfigError as exc:  # pragma: no cover — the template is always valid
-        error(str(exc), multiline=True)
-        raise typer.Exit(code=1) from exc
 
     created = _create_destinations(config.allowed_roots)
     console.print(styled(("✓", "green"), f" {created} destination folder(s) ready"))
@@ -154,6 +181,24 @@ def init_command(
             "          list the decisions it recorded",
         )
     )
+
+
+def _write_config(path: Path, content: bytes) -> None:
+    """Put `content` at `path` whole, or leave what was there."""
+    path = path.resolve()  # a link, as people who keep their settings in git have, stays one
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}")
+    try:
+        with temporary.open("xb") as file:
+            file.write(content)
+            file.flush()
+            os.fsync(file.fileno())
+        if path.exists():
+            shutil.copymode(path, temporary)
+        temporary.replace(path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def _choose_categories(

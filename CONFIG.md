@@ -558,7 +558,8 @@ category of data as the operation row that references it.
 **There is no daemon yet, so the sweep rides along.** With `enforce_retention =
 true`, `ordo run`, `ordo scan` and `ordo doctor` apply it once per invocation —
 never `history`, `explain`, `stats` or `export`, because a command that reads
-should not delete. On a machine where ordo never runs again, nothing expires;
+should not delete. `ordo gui` applies it each time it works out a plan with a
+model on, because answers may then be remembered, and not otherwise. On a machine where ordo never runs again, nothing expires;
 `ordo purge` is the answer when that matters.
 
 ## Forbidden zones

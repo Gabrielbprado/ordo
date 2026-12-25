@@ -86,6 +86,17 @@ ordo undo --last          # confere o hash antes de reverter
 ordo stats                # qual camada está fazendo o trabalho
 ```
 
+Prefere uma janela? O `ordo gui` abre uma em que você escolhe a pasta e vê o
+mesmo plano do `ordo scan`: cada arquivo, o nome novo, para onde iria e por quê.
+Ela só mostra o plano: não há botão que mova um arquivo. Os textos dela estão em
+inglês. A janela precisa do Qt, que a instalação normal não traz:
+
+```bash
+uv tool install "ordo-files[gui] @ git+https://github.com/Gabrielbprado/ordo"
+# ou: pipx install --force "ordo-files[gui] @ git+https://github.com/Gabrielbprado/ordo"
+ordo gui
+```
+
 Ou, se você preferir ser consultado antes — configure `mode = "assisted"`:
 
 ```bash
