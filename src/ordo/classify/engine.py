@@ -50,6 +50,7 @@ from ordo.errors import ClassificationError, ConsentError
 from ordo.extract.base import ExtractLimits
 from ordo.extract.registry import Registry
 from ordo.extract.runner import ExtractionOutcome, extract_text
+from ordo.extract.text import normalize_text
 from ordo.pipeline.decision import Decision
 from ordo.privacy.redaction import Redaction, Redactor
 
@@ -278,6 +279,10 @@ class Engine:
         (`cpf-52998224725-2024.pdf`), and the metadata carries a PDF's author
         and a photograph's EXIF — redacting the body and forwarding those would
         be a control that looks complete and is not.
+
+        The runner cleaned the excerpt already.  The other two are cleaned here,
+        before any detector looks: an invisible character inside a number hides
+        it from a pattern and from nobody else.
         """
         assert extraction.text is not None
         text = extraction.text
@@ -289,9 +294,11 @@ class Engine:
                 redacted=False,
             )
 
-        name = self.redactor.redact(path.name)
+        name = self.redactor.redact(_one_clean_line(path.name))
         excerpt = self.redactor.redact(text.text)
-        metadata, metadata_counts = self.redactor.redact_pairs(text.metadata)
+        metadata, metadata_counts = self.redactor.redact_pairs(
+            [(key, _one_clean_line(value)) for key, value in text.metadata]
+        )
         combined = Redaction(text="", counts=name.merge_counts(excerpt)).merge_counts(
             Redaction(text="", counts=metadata_counts)
         )
@@ -429,6 +436,11 @@ def _corroborated_date(proposed: date | None, excerpt: str) -> date | None:
     if proposed is None:
         return None
     return proposed if str(proposed.year) in excerpt else None
+
+
+def _one_clean_line(value: str) -> str:
+    """`value` as the excerpt would be cleaned, on the one line a prompt gives it."""
+    return normalize_text(value).replace("\n", " ")
 
 
 def _elapsed(started: float) -> int:

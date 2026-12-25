@@ -278,6 +278,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An invisible character no longer hides personal data in a file name or in
+  document metadata.** When redaction is on, both are cleaned the way the
+  excerpt already was, before anything is looked for. The file on disk keeps its
+  name.
 - **An e-mail address with accents is redacted whole.** `joão@exemplo.com.br`
   and `maria@açúcar.com.br` now become `[EMAIL]`, in the excerpt, the file name
   and the document metadata. So do addresses in Greek or Cyrillic letters, with
