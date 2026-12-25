@@ -303,6 +303,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by you or another program, `ordo doctor` leaves both files where they are,
   and undo does not touch the one ordo did not put there. Existing histories
   are upgraded the next time ordo opens them.
+- **`ordo scan` previews the final destination.** The plan now shows the
+  numbered name a taken destination would get, marks identical content as a
+  duplicate, reports a file already at its destination as `in_place`, and
+  accounts for earlier rows in the same scan. Execution still claims the name
+  atomically.
 - **Undo after an interrupted run leaves your own files where they were.** The
   journal now records whether ordo placed a file or found an identical one
   already there, so a file that was in the destination before the run stays

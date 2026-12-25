@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import typer
 from rich.table import Table
 from rich.text import Text
 
-from ordo.classify.layer import build_content_layer
+from ordo.classify.layer import ContentClassifier, build_content_layer
 from ordo.cli.context import AppContext
 from ordo.cli.render import (
     console,
@@ -24,11 +25,21 @@ from ordo.config.models import Config, WatchFolder
 from ordo.errors import OrdoError
 from ordo.pipeline.decision import FileCandidate
 from ordo.pipeline.executor import execute
-from ordo.pipeline.planner import plan_operation
+from ordo.pipeline.planner import plan_operation, preview_operation
 from ordo.pipeline.router import route, should_consider
 from ordo.privacy.retention import enforce_retention
 
 __all__ = ["run_command", "scan_command"]
+
+
+@dataclass
+class _ScanCounts:
+    applied: int = 0
+    failures: int = 0
+    queued: int = 0
+    declined: int = 0
+    in_place: int = 0
+    left: list[Path] = field(default_factory=list)
 
 
 def _shadowed(config: Config) -> Config:
@@ -144,74 +155,116 @@ def scan_command(
 
     rows: list[tuple[str, str, Text, str]] = []
     skipped: dict[str, int] = {}
-    left: list[Path] = []
-    applied = failures = 0
-    queued = declined = in_place = 0
+    planned_targets: dict[Path, tuple[int, str]] = {}
+    counts = _ScanCounts()
 
     for path in sorted(directory.iterdir()):
-        skip = should_consider(path, folder)
-        if skip is not None:
-            skipped[skip.code] = skipped.get(skip.code, 0) + 1
-            continue
-
-        # `from_path` stats the file again, so it belongs inside the guard: a
-        # file that vanishes between `should_consider` and here is one file to
-        # skip, not a reason to abandon the rest of the directory.
-        try:
-            candidate = FileCandidate.from_path(path)
-            outcome = route(candidate, config, content=content)
-            decision = outcome.decision
-            operation = plan_operation(
-                candidate, decision, config, content_hash=outcome.content_hash
-            )
-        except FileNotFoundError:
-            skipped["vanished"] = skipped.get("vanished", 0) + 1
-            continue
-        except (OrdoError, OSError) as exc:
-            failures += 1
-            rows.append((printable(path.name), "—", Text("error", style="red"), str(exc)))
-            continue
-
-        result = execute(operation, journal=context.journal, config=config)
-        if result.error is not None:
-            failures += 1
-            status = Text("failed", style="red")
-        elif result.moved:
-            applied += 1
-            status = Text("moved", style="green")
-            left += [path] if result.source_left else []
-        else:
-            # The state the journal actually holds, rather than a hardcoded
-            # word: `planned` in shadow, `awaiting_approval` in assisted,
-            # `rejected` for a move the user has already declined, and
-            # `in_place` for a file that is already where it belongs.
-            queued += result.record.state == "awaiting_approval"
-            declined += result.was_declined
-            in_place += result.already_in_place
-            status = Text(result.record.state, style=state_style(result.record.state))
-
-        rows.append(
-            (
-                path.name,
-                decision.category,
-                status,
-                shorten(result.record.final_path),
-            )
+        row = _scan_file(
+            path,
+            context=context,
+            config=config,
+            folder=folder,
+            content=content,
+            planned_targets=planned_targets,
+            skipped=skipped,
+            counts=counts,
         )
+        if row is None:
+            continue
+        rows.append(row)
         if limit is not None and len(rows) >= limit:
             break
 
     _print_scan(
         rows,
         directory=directory,
-        applied=applied,
-        in_place=in_place,
-        failures=failures,
+        applied=counts.applied,
+        in_place=counts.in_place,
+        failures=counts.failures,
         skipped=skipped,
-        left=left,
+        left=counts.left,
     )
     if rows:
-        _print_next_step(context, config, directory, apply=apply, queued=queued, declined=declined)
+        _print_next_step(
+            context,
+            config,
+            directory,
+            apply=apply,
+            queued=counts.queued,
+            declined=counts.declined,
+        )
+
+
+def _scan_file(
+    path: Path,
+    *,
+    context: AppContext,
+    config: Config,
+    folder: WatchFolder,
+    content: ContentClassifier | None,
+    planned_targets: dict[Path, tuple[int, str]],
+    skipped: dict[str, int],
+    counts: _ScanCounts,
+) -> tuple[str, str, Text, str] | None:
+    skip = should_consider(path, folder)
+    if skip is not None:
+        skipped[skip.code] = skipped.get(skip.code, 0) + 1
+        return None
+
+    # `from_path` stats the file again, so it belongs inside the guard: a
+    # file that vanishes between `should_consider` and here is one file to
+    # skip, not a reason to abandon the rest of the directory.
+    try:
+        candidate = FileCandidate.from_path(path)
+        outcome = route(candidate, config, content=content)
+        decision = outcome.decision
+        operation = plan_operation(candidate, decision, config, content_hash=outcome.content_hash)
+    except FileNotFoundError:
+        skipped["vanished"] = skipped.get("vanished", 0) + 1
+        return None
+    except (OrdoError, OSError) as exc:
+        counts.failures += 1
+        return (printable(path.name), "—", Text("error", style="red"), str(exc))
+
+    result = execute(operation, journal=context.journal, config=config)
+    destination = result.record.final_path
+    if result.error is not None:
+        counts.failures += 1
+        state = "failed"
+    elif result.moved:
+        counts.applied += 1
+        counts.left += [path] if result.source_left else []
+        state = "moved"
+    else:
+        # The state the journal actually holds, rather than a hardcoded
+        # word: `planned` in shadow, `awaiting_approval` in assisted,
+        # `rejected` for a move the user has already declined, and
+        # `in_place` for a file that is already where it belongs.
+        counts.queued += result.record.state == "awaiting_approval"
+        counts.declined += result.was_declined
+        counts.in_place += result.already_in_place
+        state = result.record.state
+        if state in ("planned", "awaiting_approval"):
+            try:
+                preview = preview_operation(operation, occupied=planned_targets)
+            except OrdoError as exc:
+                counts.failures += 1
+                return (path.name, decision.category, Text("error", style="red"), str(exc))
+            destination = preview.final_path
+            planned_targets[destination] = (
+                operation.size_bytes,
+                operation.content_hash,
+            )
+            if state == "planned":
+                state = preview.state
+                counts.in_place += state == "in_place"
+
+    return (
+        path.name,
+        decision.category,
+        Text(state, style=state_style(state)),
+        shorten(destination),
+    )
 
 
 def _print_next_step(
