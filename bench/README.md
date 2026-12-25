@@ -37,25 +37,26 @@ by:** sending more to triage does not dilute it, and it counts the distractors t
 
 What keeps the figures honest:
 
-- **The figures to quote are the held-out ones.** Seven of the nine templates of every
+- **The figures to quote are the held-out ones.** Ten of the twelve templates of every
   category live in modules named `held_out_*`. Do not read them, and do not choose a
   keyword or a threshold by looking at their score. Tune on the others. The command scores
   them only when asked, with `--held-out`: ask once the classifier is finished. A held-out
   template that somebody read to fix an error moves to the tuning modules, and a new one
   replaces it.
-- **There are three held-out sets, and a set wears out.** Whoever sees a score and then
+- **There are four held-out sets, and a set wears out.** Whoever sees a score and then
   changes the classifier has learned something from that set. `held_out_2_*` was written
-  after the first had been used, and `held_out_3_*`, as large as the first, after the
-  second had. `--held-out held_out_3` scores the third alone; what the classifier learns
-  from stays the same. Say which sets a figure is from.
+  after the first had been used, `held_out_3_*`, as large as the first, after the second
+  had, and `held_out_4_*`, as large again, after the third had. `--held-out held_out_4`
+  scores the fourth alone; what the classifier learns from stays the same. Say which sets
+  a figure is from.
 - **No classifier is scored on a template it learned from.** The held-out templates are
   scored by a classifier built from all the tuning ones; the tuning ones are scored in two
   halves, each by a classifier built from the other half.
 - **It sees what ordo would show it**: the text normalized and cut at 4000 characters, the
   file name and the media type. No label, no template id.
-- **A hundred and forty held-out templates are few.** 98 of them have a category, 49 per
-  language, so one template that always goes to the wrong folder is 1.0% of the total, and
-  2.4% of the third set alone, which has 42. Raising `--renders` repeats the same
+- **Two hundred held-out templates are few.** 140 of them have a category, 70 per
+  language, so one template that always goes to the wrong folder is 0.7% of the total, and
+  2.4% of the fourth set alone, which has 42. Raising `--renders` repeats the same
   templates; it does not add evidence. So this benchmark can show that a classifier is bad.
   It cannot show that one is wrong less than 1% of the time.
 - **Read each language, not only the total.** A classifier that files everything in one
@@ -66,18 +67,19 @@ Where ordo starts from, without a language model (`python -m bench.score --held-
 
 | | documents | correct | wrong | triage | distractors | distractors filed |
 | --- | --- | --- | --- | --- | --- | --- |
-| Portuguese | 245 | 0 (0.0%) | 0 (0.0%) | 245 (100.0%) | 105 | 0 (0.0%) |
-| English | 245 | 0 (0.0%) | 0 (0.0%) | 245 (100.0%) | 105 | 0 (0.0%) |
-| **total** | 490 | 0 (0.0%) | 0 (0.0%) | 490 (100.0%) | 210 | 0 (0.0%) |
+| Portuguese | 350 | 0 (0.0%) | 0 (0.0%) | 350 (100.0%) | 150 | 0 (0.0%) |
+| English | 350 | 0 (0.0%) | 0 (0.0%) | 350 (100.0%) | 150 | 0 (0.0%) |
+| **total** | 700 | 0 (0.0%) | 0 (0.0%) | 700 (100.0%) | 300 | 0 (0.0%) |
 
 That is the default configuration doing what it says: its rules look at the file's type,
 and no document type has a rule, so every document waits in triage.
 
 ## What is in the corpus
 
-Synthetic documents, in Portuguese (Brazil) and English (United States and United
-Kingdom), each labelled with one of the seven categories of [TAXONOMY.md](TAXONOMY.md) or
-with `triage`. A triage document is a *distractor*: a CV, a recipe, a boarding pass,
+Synthetic documents, in Portuguese (Brazil) and English (United States and United Kingdom,
+and in the fourth held-out set also Australia, Canada, India, Ireland and New Zealand),
+each labelled with one of the seven categories of [TAXONOMY.md](TAXONOMY.md) or with
+`triage`. A triage document is a *distractor*: a CV, a recipe, a boarding pass,
 something that belongs in no category. Filing one anyway is the worst error the benchmark
 counts, because it is the one a user does not see happen.
 
@@ -86,8 +88,8 @@ number generator and writes one document, differently each time, with sections t
 and go, blocks that change places and wording that varies the way it does between two real
 issuers. Each template declares what real-world document it imitates and whether it is
 `hard`: atypical, noisy, short, or easy to confuse with another category, while still
-having exactly one right answer under the taxonomy. There are 180: per language, nine for
-each category and twenty-seven distractors. Seven of each nine are held out.
+having exactly one right answer under the taxonomy. There are 240: per language, twelve
+for each category and thirty-six distractors. Ten of each twelve are held out.
 
 ```
 bench/
@@ -101,7 +103,8 @@ bench/
       pt.py, en.py        the tuning templates
       held_out_pt.py, held_out_en.py   the held-out ones: for scoring alone
       held_out_2_pt.py, held_out_2_en.py   the second held-out set
-      held_out_3_pt.py, held_out_3_en.py   the third, the newest
+      held_out_3_pt.py, held_out_3_en.py   the third
+      held_out_4_pt.py, held_out_4_en.py   the fourth, the newest
       _example.py         two worked templates; not part of the corpus
     __main__.py           check, build, show
 ```
@@ -113,7 +116,7 @@ From the repository root, with the project's virtualenv:
 ```sh
 python -m bench.score                              # score ordo as it is, on the tuning templates
 python -m bench.score --held-out                   # the figures to quote, for a finished classifier
-python -m bench.score --held-out held_out_3        # the same, with the third held-out set alone
+python -m bench.score --held-out held_out_4        # the same, with the fourth held-out set alone
 python -m bench.score --classifier my.module:build --seed 0 --renders 5   # score another
 python -m bench.corpus check                       # every template, every rule; exit 1 on any problem
 python -m bench.corpus check --only pt             # one module of bench/corpus/templates
@@ -240,8 +243,8 @@ than none.
 
 - **The documents are synthetic, and a language model wrote them.** Each template imitates
   the layout and wording of a real kind of document from the model's knowledge of such
-  documents, not from a sample of real ones. The hundred held-out ones added since the
-  first templates also follow the structure of public documents. The links are kept out of
+  documents, not from a sample of real ones. The hundred and sixty held-out ones added since
+  the first templates also follow the structure of public documents. The links are kept out of
   this file: once a set is published, its pull request lists them, so do not open that
   either if you write a classifier. That is still a weaker test than real documents. Real
   paperwork is stranger than anyone's idea of it: unexpected issuers, broken extractions,
@@ -271,8 +274,9 @@ than none.
   that none can be a real person's, and the check digits of a boleto line are random. A
   classifier that verifies them finds nothing to verify here, and scores lower than it
   would on real paperwork.
-- **Two languages, three countries.** Brazilian Portuguese and US/UK English. Nothing is
-  claimed about any other.
+- **Two languages, eight countries, unevenly.** Brazilian Portuguese, and English that is
+  mostly from the United States and the United Kingdom: Australia, Canada, India, Ireland
+  and New Zealand have a few templates each. Nothing is claimed about any other.
 - **Reproducible, within limits.** The same seed gives the same corpus for the same code.
   Across Python versions that is an observation, not a promise: the worked examples build
   byte for byte the same under 3.11, 3.12 and 3.14, but Python guarantees only
