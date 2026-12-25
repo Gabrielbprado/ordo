@@ -154,9 +154,11 @@ def enforce_retention(
     """
     if not config.journal.enforce_retention:
         return None
-    if pending_blocking_purge(journal):
+    try:
+        report = purge_older_than(journal, config.journal.retention_days, now=now)
+    except PurgeRefusedError:
+        # A separate pending check could go stale before the purge starts.
         return None
-    report = purge_older_than(journal, config.journal.retention_days, now=now)
     return report if report else None
 
 

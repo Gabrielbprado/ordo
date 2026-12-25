@@ -279,6 +279,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A scan can continue when another scan starts moving a file.** Automatic
+  retention waits for the next run if a move starts just before cleanup.
+  An explicit `ordo purge` still refuses while a move is pending.
 - **More invisible characters are removed from what a model is shown.** The list
   now covers every character Unicode marks as ignorable, such as variation
   selectors and the blank Hangul letters. File names on disk are not touched.
