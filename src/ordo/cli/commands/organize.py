@@ -20,13 +20,14 @@ from ordo.cli.render import (
     state_style,
     warn,
     warn_source_left,
+    warn_unfinished,
 )
 from ordo.config.models import Config, WatchFolder
 from ordo.errors import OrdoError
 from ordo.pipeline.decision import FileCandidate
 from ordo.pipeline.executor import execute
 from ordo.pipeline.planner import plan_operation, preview_operation
-from ordo.pipeline.router import route, should_consider
+from ordo.pipeline.router import may_still_change, route, should_consider
 from ordo.privacy.retention import enforce_retention
 
 __all__ = ["run_command", "scan_command"]
@@ -40,6 +41,7 @@ class _ScanCounts:
     declined: int = 0
     in_place: int = 0
     left: list[Path] = field(default_factory=list)
+    unfinished: list[str] = field(default_factory=list)
 
 
 def _shadowed(config: Config) -> Config:
@@ -65,7 +67,8 @@ def run_command(context: AppContext, path: Path, *, dry_run: bool, force: bool =
     # The same guards `scan` applies, for the same reasons.  Without them a
     # half-written download named `filme.mkv.part` gets hashed and moved — and
     # `run` is the more dangerous of the two commands to skip them in, because
-    # its default is to act while `scan`'s default is to plan.
+    # its default is to act while `scan`'s default is to plan.  Only `scan` asks
+    # `may_still_change`: a file somebody names is one they consider finished.
     if not force:
         skip = should_consider(path, _folder_for(config, path.parent))
         if skip is not None:
@@ -185,6 +188,7 @@ def scan_command(
         failures=counts.failures,
         skipped=skipped,
         left=counts.left,
+        unfinished=counts.unfinished,
     )
     if rows:
         _print_next_step(
@@ -213,6 +217,9 @@ def _scan_file(
     if skip is not None:
         skipped[skip.code] = skipped.get(skip.code, 0) + 1
         return None
+    if may_still_change(path, folder):
+        counts.unfinished.append(path.name)
+        return None
 
     # `from_path` stats the file again, so it belongs inside the guard: a
     # file that vanishes between `should_consider` and here is one file to
@@ -231,6 +238,7 @@ def _scan_file(
 
     result = execute(operation, journal=context.journal, config=config)
     destination = result.record.final_path
+    reason = result.error
     if result.error is not None:
         counts.failures += 1
         state = "failed"
@@ -254,10 +262,12 @@ def _scan_file(
                 counts.failures += 1
                 return (path.name, decision.category, Text("error", style="red"), str(exc))
             destination = preview.final_path
-            planned_targets[destination] = (
-                operation.size_bytes,
-                operation.content_hash,
-            )
+            reason = preview.reason
+            if preview.state != "in_use":
+                planned_targets[destination] = (
+                    operation.size_bytes,
+                    operation.content_hash,
+                )
             if state == "planned":
                 state = preview.state
                 counts.in_place += state == "in_place"
@@ -266,9 +276,9 @@ def _scan_file(
         path.name,
         decision.category,
         Text(state, style=state_style(state)),
-        # A failure has no destination to show, so this says why instead,
+        # A file that stays has no destination to show, so this says why instead,
         # like a file that could not be planned above.
-        result.error or shorten(destination),
+        reason or shorten(destination),
     )
 
 
@@ -351,6 +361,7 @@ def _print_scan(
     failures: int,
     skipped: dict[str, int],
     left: list[Path],
+    unfinished: list[str],
 ) -> None:
     """The plan, one row per file.
 
@@ -358,9 +369,9 @@ def _print_scan(
     directory somebody else filled, and Rich would read `[bold red]nota.pdf` as
     markup.  Same rule as `extraction_panel`, same reason.
     """
-    if not rows:
+    if not rows and not unfinished:
         warn(f"no eligible files in {shorten(directory)}")
-    else:
+    if rows:
         table = Table(title=f"{shorten(directory)} — {len(rows)} file(s)", header_style="bold")
         table.add_column("file", overflow="fold")
         table.add_column("category", no_wrap=True)
@@ -381,6 +392,8 @@ def _print_scan(
         console.print(f"[red]{failures} failed[/red]")
     for path in left:
         warn_source_left(path)
+    if unfinished:
+        warn_unfinished(unfinished)
 
 
 def _apply_retention(context: AppContext, config: Config) -> None:

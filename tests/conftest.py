@@ -1,6 +1,6 @@
 """Shared fixtures.
 
-Three matter here.  `other_fs`: several guarantees in ordo only hold if the
+Four matter here.  `other_fs`: several guarantees in ordo only hold if the
 cross-filesystem code path is exercised for real, and mocking `st_dev` would
 test the mock rather than the kernel.  `/dev/shm` is a tmpfs on every Linux
 system we target, including GitHub's runners, so it gives us a genuine second
@@ -9,9 +9,10 @@ device without needing privileges to mount anything.
 `no_hard_links` is the exception: a FAT disk cannot be had without mounting one,
 so the one call that it refuses is made to fail the way it fails there.
 
-And `trash_mounts`, which every test gets: the trash code under test is the
+And two that every test gets.  `trash_mounts`: the trash code under test is the
 real one, and whoever runs the tests has a real trash too.  It keeps the two
-apart.
+apart.  `an_hour_later`: `ordo scan` leaves out a file that was just written, and
+every file here was.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from __future__ import annotations
 import errno
 import os
 import tempfile
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import NoReturn
@@ -26,6 +28,7 @@ from typing import NoReturn
 import pytest
 
 from ordo import trash
+from ordo.pipeline import router
 
 TMPFS = Path("/dev/shm")
 
@@ -67,6 +70,16 @@ def trash_mounts(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> It
         patch.setattr(trash, "_top_directory", top_of_a_test_mount)
         patch.setattr(trash, "_reserve", reserve_in_a_test_trash)
         yield mounts
+
+
+@pytest.fixture(autouse=True)
+def an_hour_later(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let `ordo scan` see the files of a test as finished.
+
+    A test can set the mtime of a file, but nothing sets a ctime.  So it is the
+    clock that moves, for this one check.
+    """
+    monkeypatch.setattr(router, "time_ns", lambda: time.time_ns() + 3600 * 10**9)
 
 
 @pytest.fixture
