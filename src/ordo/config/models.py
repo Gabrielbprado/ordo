@@ -478,7 +478,8 @@ class ClassifyConfig(_Strict):
         if not value.startswith(("http://", "https://")):
             msg = f"host {value!r} must start with http:// or https://"
             raise ValueError(msg)
-        if _server_name(value) is None:
+        server = _server_name(value)
+        if server is None:
             msg = (
                 "host is not a usable address; after http:// or https:// it needs one "
                 "server name or IP address, then a port up to 65535 if there is one, "
@@ -488,6 +489,15 @@ class ClassifyConfig(_Strict):
             if _is_ipv6_without_brackets(value):
                 msg += "; write IPv6 in brackets, as in http://[::1]:11434"
             raise ValueError(msg)
+        try:
+            # What `http.client` does with the name when it writes the request.
+            server.encode("latin-1")
+        except UnicodeEncodeError:
+            msg = (
+                "host has a server name in letters that cannot be sent; write that "
+                f"name as {server.encode('idna').decode('ascii')}"
+            )
+            raise ValueError(msg) from None
         return value
 
     @model_validator(mode="after")

@@ -302,6 +302,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A `remote` provider on this computer comes with one more sentence.** `ordo
   consent` and `ordo doctor` say that such a server can pass the text on to
   another computer, as Ollama does with a cloud model.
+- **A server name in letters a request cannot carry, such as `例え.example`, is a
+  configuration error.** The message gives the form to write instead (`xn--…`).
 - **The user name and password in a web address are redacted** when the server
   name has no dot in it too, as in `https://key@intranet`.
 - **An invisible character no longer hides personal data in a file name or in

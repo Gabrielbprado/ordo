@@ -647,6 +647,25 @@ class TestTheRemoteProvider:
         extra = f'\n[classify]\nprovider = "remote"\nhost = "{host}"\n'
         assert parse_config(minimal(tmp_path, extra=extra)).classify.host == host
 
+    @pytest.mark.parametrize("provider", ["local", "remote"])
+    @pytest.mark.parametrize(
+        ("server", "written_as"),
+        [
+            ("例え.invalid", "xn--r8jz45g.invalid"),
+            ("модель.invalid:8443", "xn--d1acsbk1g.invalid"),
+        ],
+    )
+    def test_a_server_name_the_request_cannot_carry_is_refused_with_the_one_it_can(
+        self, tmp_path: Path, provider: str, server: str, written_as: str
+    ) -> None:
+        extra = f'\n[classify]\nprovider = "{provider}"\nhost = "https://{server}/v1"\n'
+        with pytest.raises(ConfigError, match=f"write that name as {written_as}") as refused:
+            parse_config(minimal(tmp_path, extra=extra))
+        assert "classify.host" in str(refused.value)
+
+        extra = f'\n[classify]\nprovider = "remote"\nhost = "https://{written_as}/v1"\n'
+        assert parse_config(minimal(tmp_path, extra=extra)).classify.host.endswith("invalid/v1")
+
     def test_the_key_variable_is_a_name_not_a_key(self, tmp_path: Path) -> None:
         extra = '\n[classify]\napi_key_env = "sk-not-a-variable-name"\n'
         with pytest.raises(ConfigError, match="api_key_env"):
