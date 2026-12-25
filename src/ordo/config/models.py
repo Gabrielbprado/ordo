@@ -282,7 +282,7 @@ class WatchFolder(_Strict):
     path: Path
     enabled: bool = True
     recursive: bool = False
-    stable_seconds: float = Field(default=5.0, gt=0, le=600)
+    stable_seconds: float = Field(default=5.0, ge=0, le=600)
     max_file_size_mb: int = Field(default=2048, gt=0)
     ignore_globs: tuple[str, ...] = DEFAULT_IGNORE_GLOBS
 

@@ -443,9 +443,9 @@ def test_finishing_an_interrupted_move_leaves_a_source_in_use(
 # -- saying so ---------------------------------------------------------------
 
 
-def test_scan_says_why_a_file_was_not_moved(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, writing: Callable[..., Writer]
-) -> None:
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A home where ordo is set up to move files on its own."""
     home = tmp_path / "home"
     (home / "Downloads").mkdir(parents=True)
     for name, value in {
@@ -457,16 +457,25 @@ def test_scan_says_why_a_file_was_not_moved(
     }.items():
         monkeypatch.setenv(name, str(value))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-
-    def ordo(*args: str, code: int = 0) -> str:
-        result = CliRunner().invoke(app, list(args))
-        assert result.exit_code == code, result.output
-        return result.output
-
     ordo("init", "--yes")
     config = home / ".config" / "ordo" / "config.toml"
     text = config.read_text(encoding="utf-8")
-    config.write_text(text.replace('mode = "shadow"', 'mode = "auto"'), encoding="utf-8")
+    for old, new in {'mode = "shadow"': 'mode = "auto"', "rename = true": "rename = false"}.items():
+        assert old in text
+        text = text.replace(old, new)
+    config.write_text(text, encoding="utf-8")
+    return home
+
+
+def ordo(*args: str, code: int = 0) -> str:
+    result = CliRunner().invoke(app, list(args))
+    assert result.exit_code == code, result.output
+    return result.output
+
+
+def test_scan_says_why_a_file_was_not_moved(
+    home: Path, monkeypatch: pytest.MonkeyPatch, writing: Callable[..., Writer]
+) -> None:
     cannot_link(monkeypatch)
     source = home / "Downloads" / "[bold]foto.png"
     source.write_bytes(FIRST)
@@ -482,3 +491,75 @@ def test_scan_says_why_a_file_was_not_moved(
     assert "1 moved" in ordo("scan", str(source.parent), "--apply")
     [filed] = home.rglob("*foto.png")
     assert filed.read_bytes() == writer.whole
+
+
+@pytest.mark.parametrize("unsure", ["in use", "cannot tell"])
+def test_the_preview_says_what_a_move_to_another_disk_would(
+    home: Path,
+    other_fs: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    writing: Callable[..., Writer],
+    unsure: str,
+) -> None:
+    source = other_fs / "foto.png"
+    source.write_bytes(FIRST)
+    assert "planned" in ordo("scan", str(other_fs))
+    if unsure == "in use":
+        writing(source)
+        reason = f"another program may still be writing to {source}"
+    else:
+        cannot_tell(monkeypatch)
+        reason = f"cannot tell whether another program is still writing to {source}"
+
+    preview = ordo("scan", str(other_fs))
+
+    assert "in_use" in preview
+    assert "planned" not in preview
+    assert reason in preview
+    assert reason in ordo("scan", str(other_fs), "--apply", code=1)
+    assert source.read_bytes() == FIRST
+
+
+def test_the_preview_says_so_for_a_duplicate_on_the_same_disk(
+    home: Path, writing: Callable[..., Writer]
+) -> None:
+    source = home / "Downloads" / "foto.png"
+    source.write_bytes(FIRST)
+    (home / "Documents" / "imagens" / "foto.png").write_bytes(FIRST)
+    assert "duplicate" in ordo("scan", str(source.parent))
+    writing(source)
+
+    assert "in_use" in ordo("scan", str(source.parent))
+    assert "may still be writing" in ordo("scan", str(source.parent), "--apply", code=1)
+
+
+def test_the_preview_of_a_move_on_one_disk_is_as_before(
+    home: Path, writing: Callable[..., Writer]
+) -> None:
+    source = home / "Downloads" / "foto.png"
+    source.write_bytes(FIRST)
+    writer = writing(source)
+
+    assert "planned" in ordo("scan", str(source.parent))
+    assert "1 moved" in ordo("scan", str(source.parent), "--apply")
+
+    writer.finish()
+    assert (home / "Documents" / "imagens" / "foto.png").read_bytes() == writer.whole
+
+
+def test_a_file_that_stays_does_not_take_a_name_in_the_preview(
+    home: Path, other_fs: Path, writing: Callable[..., Writer]
+) -> None:
+    config = home / ".config" / "ordo" / "config.toml"
+    text = config.read_text(encoding="utf-8")
+    config.write_text(text.replace("rename = false", "rename = true"), encoding="utf-8")
+    (other_fs / "Foto.png").write_bytes(FIRST)
+    (other_fs / "foto.png").write_bytes(REST)
+    assert "foto-2.png" in ordo("scan", str(other_fs))
+    writing(other_fs / "Foto.png")
+
+    assert "foto-2.png" not in ordo("scan", str(other_fs))
+    ordo("scan", str(other_fs), "--apply", code=1)
+    [filed] = (home / "Documents" / "imagens").iterdir()
+    assert filed.read_bytes() == REST
+    assert "foto-2" not in filed.name

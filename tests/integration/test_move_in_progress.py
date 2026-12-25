@@ -45,6 +45,11 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("ORDO_STATE_DIR", str(root / "state"))
     monkeypatch.setenv("COLUMNS", "200")
     ordo("init", "--yes")
+    # These run in a process of their own, where the files really are this new.
+    config = root / ".config" / "ordo" / "config.toml"
+    text = config.read_text(encoding="utf-8")
+    assert "stable_seconds = 5" in text
+    config.write_text(text.replace("stable_seconds = 5", "stable_seconds = 0"), encoding="utf-8")
     return root
 
 
