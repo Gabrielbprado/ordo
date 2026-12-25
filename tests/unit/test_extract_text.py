@@ -121,6 +121,10 @@ class TestNormalizing:
         assert len(result) == 9
         assert result == unicodedata.normalize("NFC", result)
 
+    @pytest.mark.parametrize(("char", "why"), DANGEROUS, ids=[w for _, w in DANGEROUS])
+    def test_composes_an_accent_the_removed_character_kept_apart(self, char: str, why: str) -> None:
+        assert normalize_text(f"relato{char}\u0301rio") == "relat\u00f3rio", why
+
     def test_is_idempotent(self) -> None:
         messy = "  a\u202eb\r\n\r\n\r\nc   d\t\u200b\n\n\n\ne  "
         once = normalize_text(messy)

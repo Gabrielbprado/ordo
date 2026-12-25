@@ -278,6 +278,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An invisible character no longer keeps an accent apart from its letter.**
+  Text read from a document has its invisible characters removed, and `a` and
+  `´` with one between them stayed two characters instead of becoming `á`. The
+  word did not compare equal to the same word written normally.
+  ([#39](https://github.com/Gabrielbprado/ordo/issues/39))
 - **A file name that is not valid UTF-8 no longer stops a scan.** Archives made
   on other systems can leave names like that behind. `ordo scan` now lists the
   file as an error, with the odd bytes written as `\xe9`, leaves it where it is
