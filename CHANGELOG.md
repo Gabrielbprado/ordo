@@ -365,6 +365,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   could be taken for an old leftover. A move whose process really ended is
   still settled as before.
   ([#30](https://github.com/Gabrielbprado/ordo/issues/30))
+- **`ordo doctor` keeps naming a file that an interrupted move left under a
+  temporary name.** When that `.ordo-tmp-*` is the only copy, `doctor` said so
+  once, and the next run reported no problem while the file was still there. Now
+  every run names it and exits with 1, until you rename, move or delete it, or
+  its operation is no longer in the history. Cleaning up after another
+  interrupted move no longer deletes such a file once the history has forgotten
+  it. ([#49](https://github.com/Gabrielbprado/ordo/issues/49))
 - **`ordo scan --apply` exits with 1 when a file failed.** It used to exit with
   0, so a script could not tell. The other files are still processed. A name
   that is not valid UTF-8 counts as a failure too.

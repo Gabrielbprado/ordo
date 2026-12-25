@@ -12,6 +12,7 @@ import os
 import shutil
 import time
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from pathlib import Path
 
@@ -543,6 +544,15 @@ class TestContentMissingEverywhere:
         assert len(report.unresolved) == 1
 
 
+def only_copy(journal: Journal, workspace: tuple[Path, Path]) -> Path:
+    """An interrupted move that left the file under its temporary name, and only there."""
+    downloads, documents = workspace
+    source = downloads / "nota.pdf"
+    source.write_text(CONTENT, encoding="utf-8")
+    pending_operation(journal, source, documents / "nota.pdf")
+    return source.rename(documents / ".ordo-tmp-deadbeef")
+
+
 class TestTemporaryFileSweep:
     def test_removes_abandoned_temporaries(
         self, journal: Journal, workspace: tuple[Path, Path]
@@ -609,6 +619,58 @@ class TestTemporaryFileSweep:
         assert report.removed_temp_files == []
         if not applied:
             assert [str(temporary) in result.detail for result in report.unresolved] == [True]
+
+    def test_the_only_copy_is_reported_on_every_run(
+        self, journal: Journal, workspace: tuple[Path, Path]
+    ) -> None:
+        """Also right after the interruption, when it could still be a running move's."""
+        temporary = only_copy(journal, workspace)
+        for later in (0, 0, 7200, 7200):
+            report = reconcile(journal, now=time.time() + later)
+            assert report.only_copies == [temporary]
+            assert not report.is_clean
+        assert temporary.read_text(encoding="utf-8") == CONTENT
+
+        temporary.rename(temporary.with_name("nota.pdf"))
+        assert reconcile(journal).is_clean
+
+    @pytest.mark.parametrize("interrupted", [False, True], ids=["nothing", "another move"])
+    def test_a_copy_the_journal_has_forgotten_is_kept(
+        self, journal: Journal, workspace: tuple[Path, Path], interrupted: bool
+    ) -> None:
+        downloads, documents = workspace
+        temporary = only_copy(journal, workspace)
+        reconcile(journal)
+        assert journal.purge_older_than(0) == 1
+        other = downloads / "outra.pdf"
+        other.write_text("outra", encoding="utf-8")
+        operation_id = pending_operation(journal, other, documents / "outra.pdf")
+        if not interrupted:
+            journal.mark_failed(operation_id, "a reason")
+        with journal.transaction() as cursor:  # as if the copy had been there for a while
+            began = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+            cursor.execute("UPDATE operations SET created_at = ?", (began,))
+
+        report = reconcile(journal, now=time.time() + 7200)
+
+        assert len(report.rolled_back) == interrupted
+        assert report.removed_temp_files == []
+        assert temporary.read_text(encoding="utf-8") == CONTENT
+
+    @pytest.mark.parametrize("content", [CONTENT, CONTENT[:5]], ids=["whole", "cut short"])
+    def test_nothing_is_deleted_where_nothing_was_interrupted(
+        self, journal: Journal, workspace: tuple[Path, Path], content: str
+    ) -> None:
+        downloads, documents = workspace
+        source = downloads / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        operation_id = pending_operation(journal, source, documents / "nota.pdf")
+        journal.mark_failed(operation_id, "a reason")
+        temporary = documents / ".ordo-tmp-deadbeef"
+        temporary.write_text(content, encoding="utf-8")
+
+        assert reconcile(journal, now=time.time() + 7200).is_clean
+        assert temporary.read_text(encoding="utf-8") == content
 
     @pytest.mark.parametrize("copy", ["source", "destination", "trash"])
     def test_a_copy_that_is_not_the_only_one_is_swept(

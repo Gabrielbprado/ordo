@@ -668,6 +668,12 @@ class Journal:
             ).fetchall()
         return [_to_record(row) for row in rows]
 
+    def destinations(self) -> set[Path]:
+        """Every folder an operation was going to file something into."""
+        with self._lock:
+            rows = self._connection.execute("SELECT planned_path FROM operations").fetchall()
+        return {Path(row["planned_path"]).parent for row in rows}
+
     def awaiting_approval(self) -> list[OperationRecord]:
         """The queue assisted mode fills, oldest first.
 

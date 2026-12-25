@@ -696,7 +696,8 @@ def _check_journal(context: AppContext, config: Config) -> list[Check]:
     if report.only_copies:
         kept = ", ".join(shorten(path) for path in report.only_copies)
         detail = (
-            f"An interrupted move left the only copy ordo can find in {kept}. Rename it to keep it"
+            f"An interrupted move left the only copy ordo can find in {kept}. "
+            "Rename it to keep it, or delete it"
         )
         checks.append(Check("leftover copy", ok=False, detail=detail))
     return checks
