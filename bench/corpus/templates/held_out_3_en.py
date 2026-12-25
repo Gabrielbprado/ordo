@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 import random
+import re
 
 from bench.corpus import noise, pools
 from bench.corpus.api import TRIAGE, Doc, Lang, Template
@@ -70,6 +71,24 @@ def _next(day: dt.date, weekday: int) -> dt.date:
     return day + _days((weekday - day.weekday()) % 7)
 
 
+def _address_outside(rng: random.Random, region: Region, shunned: tuple[str, ...]) -> pools.Address:
+    """An address in none of the `shunned` cities or states."""
+    place = pools.address(rng, region)
+    while place.city in shunned or place.state in shunned:
+        place = pools.address(rng, region)
+    return place
+
+
+def _has_card_number(text: str) -> bool:
+    """Whether 13 to 19 digits in `text`, in groups or not, pass the checksum of a card."""
+    for found in re.findall(r"\d(?:[ -]?\d){12,18}", text):
+        numbers = [int(char) for char in reversed(found) if char.isdigit()]
+        doubled = [sum(divmod(number * 2, 10)) for number in numbers[1::2]]
+        if (sum(numbers[::2]) + sum(doubled)) % 10 == 0:
+            return True
+    return False
+
+
 def _plate(rng: random.Random) -> str:
     letters = "ABCDEFGHJKLMNOPRSTUVWXY"
     return f"{''.join(rng.choices(letters, k=2))}{rng.randint(10, 73)} {''.join(rng.choices(letters, k=3))}"
@@ -100,7 +119,7 @@ def _subscription_receipt(rng: random.Random) -> Doc:
         return pools.money(value, region)
 
     text = page(
-        f"{pools.brand(rng, region)} App Store\n{rng.choice(('Receipt', 'Your receipt', 'Thanks for your purchase'))}",
+        f"{pools.brand(rng, region)} App Market\n{rng.choice(('Receipt', 'Your receipt', 'Thanks for your purchase'))}",
         maybe(rng, 0.6, f"Hi {person.split()[0]}, your payment went through. Here are the details for your records."),
         pools.columns(
             [
@@ -134,7 +153,7 @@ def _subscription_receipt(rng: random.Random) -> Doc:
 _CORRIDORS = (
     ("Mexico", "MXN", 17.2, ("Itzel Barragán", "Ramiro Zavaleta", "Xóchitl Arriaga")),
     ("Philippines", "PHP", 56.4, ("Marites Dimaculangan", "Rodel Pangilinan", "Lourdes Macaraeg")),
-    ("India", "INR", 83.1, ("Sunita Deshpande", "Harish Vaidyanathan", "Meenal Kulkarni")),
+    ("India", "INR", 83.1, ("Sunita Joshi", "Harish Vaidyanathan", "Meenal Kulkarni")),
     ("Guatemala", "GTQ", 7.8, ("Wendy Ajanel", "Selvin Tzoc", "Marleny Xicará")),
     ("Ghana", "GHS", 12.6, ("Akosua Frimpong", "Kwabena Asiedu", "Efua Quansah")),
 )
@@ -207,7 +226,8 @@ def _childcare_receipt(rng: random.Random) -> Doc:
 def _parking_penalty(rng: random.Random) -> Doc:
     seen = pools.date(rng)
     served = seen + _days(rng.choice((0, 0, 9, 12)))
-    place = pools.address(rng, "uk")
+    # The act and the amounts are those of England and Wales, outside London.
+    place = _address_outside(rng, "uk", ("Edinburgh", "Glasgow", "London"))
     full, reason = rng.choice(
         (
             (7000, "01 - Waiting on a yellow line at a time when it is not allowed"),
@@ -279,7 +299,9 @@ def _insurance_premium_bill(rng: random.Random) -> Doc:
 
 def _state_tax_notice(rng: random.Random) -> Doc:
     issued = pools.date(rng)
-    home, person = pools.address(rng, "us"), pools.person(rng, "us")
+    # These four states do not tax wages.
+    home = _address_outside(rng, "us", ("FL", "TN", "TX", "WA"))
+    person = pools.person(rng, "us")
     year = issued.year - rng.randint(1, 2)
     due = issued + _days(30)
     tax = rng.randrange(18_000, 420_000, 100)
@@ -371,7 +393,7 @@ def _college_savings_statement(rng: random.Random) -> Doc:
     last = _month_end(dt.date(year, quarter * 3, 1))
     owner = pools.person(rng, "us")
     child = f"{pools.person(rng, 'us').split()[0]} {owner.split()[-1]}"
-    funds = rng.sample(("Age-Based 2036 Portfolio", "U.S. Stock Index Portfolio", "International Index Portfolio", "Bond Index Portfolio", "Principal Plus Portfolio"), rng.randint(1, 3))  # fmt: skip
+    funds = rng.sample(("Age-Based 2036 Portfolio", "U.S. Stock Index Portfolio", "International Index Portfolio", "Bond Index Portfolio", "Steady Harbor Portfolio"), rng.randint(1, 3))  # fmt: skip
     rows, total = [["Portfolio", "Units", "Unit value", "Market value"]], 0
     for fund in funds:
         units, price = rng.randint(40_000, 900_000), rng.randint(1_050, 3_900)  # thousandths; cents
@@ -379,7 +401,8 @@ def _college_savings_statement(rng: random.Random) -> Doc:
         total += value
         rows.append([fund, f"{units / 1000:,.3f}", _usd(price), _usd(value)])
     rows.append(["Total", "", "", _usd(total)])
-    monthly = rng.randrange(5_000, 40_000, 2_500)
+    # Never more than a fifth of the total, so that the quarter opens above zero.
+    monthly = rng.randrange(5_000, min(40_000, total // 5), 2_500)
     out = rng.choice((0, 0, 0, total // 12))
     change = total * rng.randint(-60, 80) // 1000
     opening = total - 3 * monthly + out - change
@@ -396,7 +419,7 @@ def _college_savings_statement(rng: random.Random) -> Doc:
             [
                 [f"Value on {_day(first)}", _usd(opening)],
                 ["Contributions", _usd(3 * monthly)],
-                ["Withdrawals", f"-{_usd(out)}"],
+                ["Withdrawals", f"-{_usd(out)}" if out else _usd(0)],
                 ["Change in market value", f"{'-' if change < 0 else ''}{_usd(abs(change))}"],
                 [f"Value on {_day(last)}", _usd(total)],
             ],
@@ -619,7 +642,7 @@ def _name_change_order(rng: random.Random) -> Doc:
         f"IT IS ORDERED that the name of the petitioner is changed\nfrom  {old.upper()}\nto    {new.upper()}",
         maybe(rng, 0.6, "The petitioner may use a certified copy of this order to have other records corrected, including the birth record, driver license and passport."),
         f"Dated {_long(heard)}\n\n______________________________\n{pools.person(rng, 'us')}, Judge",
-        maybe(rng, 0.6, f"CERTIFIED COPY\nI certify that this is a true copy of the order kept in this office.\n{pools.person(rng, 'us')}, Clerk of the Court"),
+        f"CERTIFIED COPY\nI certify that this is a true copy of the order kept in this office.\n{pools.person(rng, 'us')}, Clerk of the Court",
     )  # fmt: skip
     if rng.random() < 0.3:
         text = noise.ocr_noise(text, rng, 0.01)
@@ -633,10 +656,15 @@ def _divorce_certificate(rng: random.Random) -> Doc:
         ended += _days(1)
     married = ended - _days(rng.randint(2 * 365, 32 * 365))
     one, two = pools.person(rng, region, True), pools.person(rng, region, False)
-    place, away = pools.address(rng, region), pools.address(rng, "us")
+    # Scotland has courts of its own; the Family Court sits in England and Wales.
+    place = _address_outside(rng, region, ("Edinburgh", "Glasgow"))
+    away = pools.address(rng, "us")
     if region == "uk":
+        case = "-".join(pools.digits(rng, 4) for _ in range(4))
+        while _has_card_number(case):
+            case = "-".join(pools.digits(rng, 4) for _ in range(4))
         text = page(
-            f"In the Family Court at {place.city}\nCase number: {pools.digits(rng, 4)}-{pools.digits(rng, 4)}-{pools.digits(rng, 4)}-{pools.digits(rng, 4)}",
+            f"In the Family Court at {place.city}\nCase number: {case}",
             rng.choice(("CERTIFICATE OF MAKING DECREE NISI ABSOLUTE (DIVORCE)", "FINAL ORDER OF DIVORCE")),
             pools.columns([["Applicant", one], ["Respondent", two]]),
             f"The marriage that took place on {_long(married, 'uk')} at {rng.choice(('the Register Office', 'St Mark`s Church', 'the Parish Church')).replace('`', chr(39))}, {pools.address(rng, 'uk').city}, was brought to an end by this court on {_long(ended, 'uk')}.",
@@ -671,7 +699,10 @@ def _divorce_certificate(rng: random.Random) -> Doc:
             maybe(rng, 0.4, "Void if altered or without the raised seal."),
         )  # fmt: skip
     if rng.random() < 0.3:
-        text = noise.ocr_noise(text, rng, rng.choice((0.01, 0.02)))
+        clean, rate = text, rng.choice((0.01, 0.02))
+        text = noise.ocr_noise(clean, rng, rate)
+        while _has_card_number(text):  # a misread digit can put the checksum right
+            text = noise.ocr_noise(clean, rng, rate)
     return Doc(text, pools.filename(rng, _EN, rng.choice(("divorce certificate", "divorce decree", "divorce papers"))))  # fmt: skip
 
 
@@ -712,7 +743,7 @@ def _hearing_aid_guide(rng: random.Random) -> Doc:
 
 def _lawn_mower_manual(rng: random.Random) -> Doc:
     cut = rng.choice((18, 20, 21, 22))
-    model = f"{pools.brand(rng, 'us')} {rng.choice(('LM', 'WB', 'GX'))}{cut}{rng.randint(10, 99)}"
+    model = f"{pools.brand(rng, 'us')} {rng.choice(('LM', 'WB', 'NV'))}{cut}{rng.randint(10, 99)}"
     oil, gap = rng.choice((15, 18, 20)), rng.choice(("0.030", "0.028"))
     safety = [
         "Clear stones, toys and branches from the grass before you start.",
@@ -781,8 +812,8 @@ def _help_article(rng: random.Random) -> Doc:
                 "Set up mail on your phone",
                 "Add your account to the mail app that came with your phone.",
                 [
-                    ("On an Android phone", ["Open Settings, then Accounts, then Add account.", "Choose Other and type your full address.", "Pick IMAP and enter the server names from the table below."]),
-                    ("On an iPhone", ["Open Settings, then Apps, then Mail.", "Tap Accounts, Add Account, Other.", "Fill in your name, address and password and tap Next."]),
+                    ("From the phone's settings", ["Open Settings, then Accounts, then Add account.", "Choose Other and type your full address.", "Pick IMAP and enter the server names from your welcome message."]),
+                    ("From the mail app", ["Open the app and tap the menu, then Accounts.", "Tap Add account, then Other.", "Fill in your name, address and password and tap Next."]),
                     ("Server settings", ["Incoming: IMAP, port 993, SSL on.", "Outgoing: SMTP, port 465, SSL on.", "The user name is your whole address."]),
                 ],
                 ("Mail is not arriving", "Add a signature", "Send large attachments"),
@@ -1147,7 +1178,7 @@ def _benefits_explanation(rng: random.Random) -> Doc:
         pools.side_by_side(f"{member}\n{home.street}\n{home.city}, {home.state} {home.postcode}", f"Date: {_day(sent)}\nMember ID: {''.join(rng.choices('ABCDEFGHJK', k=3))}{pools.digits(rng, 8)}\nClaim: {pools.reference(rng)}\nGroup: {pools.digits(rng, 5)}"),
         f"Patient: {member}\nProvider: Dr. {pools.person(rng, 'us')}\nDate of service: {_day(seen)}",
         pools.columns(rows, align="lrrrr"),
-        f"What you may owe your provider: {_usd(totals[3])}\nWait for the provider's own bill and check that it matches.",
+        f"What you may owe your provider: {_usd(totals[3])}\n" + ("Wait for the provider's own bill and check that it matches." if totals[3] else "Your plan covered this visit in full, so there is nothing for you to pay."),
         maybe(rng, 0.6, f"Deductible so far this year: {_usd(rng.randrange(0, 150_000, 500))} of {_usd(150_000)}"),
         maybe(rng, 0.6, "Not happy with this decision? You have 180 days to ask for a review."),
         maybe(rng, 0.4, "Did not get this care? Tell our fraud line. It costs you nothing to ask."),
@@ -1252,7 +1283,7 @@ def _property_listing(rng: random.Random) -> Doc:
             ]
         ),
         maybe(rng, 0.7, f"Open house: {_WEEKDAYS[show.weekday()]}, {_long(show)}, {rng.choice(('11 am to 1 pm', '1 to 3 pm', '2 to 4 pm'))}"),
-        f"{pools.person(rng, 'us')}, {rng.choice(('Realtor', 'Listing Agent', 'Broker'))}\n{pools.brand(rng, 'us')} Realty  {pools.phone(rng, 'us')}",
+        f"{pools.person(rng, 'us')}, {rng.choice(('Real Estate Agent', 'Listing Agent', 'Broker'))}\n{pools.brand(rng, 'us')} Realty  {pools.phone(rng, 'us')}",
         maybe(rng, 0.4, "Room sizes are approximate. Buyers should check anything that matters to them."),
     )  # fmt: skip
     return Doc(text, pools.filename(rng, _EN, rng.choice(("listing", f"listing {home.street}", "house flyer"))))  # fmt: skip

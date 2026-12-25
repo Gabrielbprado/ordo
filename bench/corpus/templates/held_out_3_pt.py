@@ -324,7 +324,7 @@ def _mei_tax_slip(rng: random.Random) -> Doc:
 def _meal_card_statement(rng: random.Random) -> Doc:
     first = pools.date(rng).replace(day=1)
     kind = rng.choice(("Alimentação", "Refeição"))
-    shops = ("Supermercado Bom Preço da Vila", "Padaria Flor do Trigo", "Hortifruti Quintal", "Açougue do Nando", "Mercearia Dona Cida", "Atacado Ponto Certo") if kind == "Alimentação" else ("Restaurante Panela de Barro", "Lanchonete Esquina 12", "Cantina da Nena", "Sushi da Praça", "Quilo e Sabor", "Café do Largo")  # fmt: skip
+    shops = ("Supermercado da Ladeira", "Padaria Flor do Trigo", "Hortifruti Quintal", "Açougue do Nando", "Mercearia Dona Cida", "Atacado Ponto Certo") if kind == "Alimentação" else ("Restaurante Panela de Barro", "Lanchonete Esquina 12", "Cantina da Nena", "Sushi da Praça", "Quilo e Sabor", "Café do Largo")  # fmt: skip
     balance = opening = rng.randint(0, 9_000)
     credit = rng.randrange(40_000, 120_000, 1_000)
     credited = rng.randint(1, 5)
@@ -358,13 +358,19 @@ def _meal_card_statement(rng: random.Random) -> Doc:
     return Doc(text, pools.filename(rng, _PT, rng.choice((f"extrato vale {kind.lower()}", "extrato cartao beneficio", "extrato VA VR"))))  # fmt: skip
 
 
+def _nit(rng: random.Random) -> str:
+    """A worker's NIT with a check digit that is always wrong, as `pools.cpf` does."""
+    plain = f"1{pools.digits(rng, 9)}"
+    total = sum(int(n) * weight for n, weight in zip(plain, (3, 2, 9, 8, 7, 6, 5, 4, 3, 2), strict=True))  # fmt: skip
+    right = -total % 11 % 10
+    return f"{plain[:3]}.{plain[3:8]}.{plain[8:]}-{(right + 1) % 10}"
+
+
 def _social_security_history(rng: random.Random) -> Doc:
     issued = pools.date(rng)
     woman = rng.random() < 0.5
     born = issued - _days(rng.randint(28 * 365, 42 * 365))
-    nit = (
-        f"1{pools.digits(rng, 2)}.{pools.digits(rng, 5)}.{pools.digits(rng, 2)}-{rng.randrange(10)}"
-    )
+    nit = _nit(rng)
     blocks, start = [], born + _days(rng.randint(18 * 365, 22 * 365))
     for number in range(1, rng.randint(3, 6)):
         end = start + _days(rng.randint(200, 2_400))
@@ -498,7 +504,7 @@ def _property_sale(rng: random.Random) -> Doc:
         f"DA DESISTÊNCIA. Se o(a) {roles[1]} desistir, perde o sinal; se a desistência for do(a) {roles[0]}, o sinal será devolvido em dobro, corrigido pelo IPCA.",
         f"DO ATRASO. Parcela paga fora do prazo terá multa de {rng.choice((2, 5, 10))}% e juros de 1% ao mês, calculados dia a dia.",
         f"DA CORRETAGEM. A comissão de {rng.choice((5, 6))}% é devida à imobiliária {pools.brand(rng, 'br')} e será paga por quem vende.",
-        "DOS HERDEIROS. O que foi ajustado aqui obriga também os herdeiros e sucessores das partes e não admite arrependimento, salvo o previsto acima.",
+        "DOS HERDEIROS. O que foi ajustado aqui obriga também os herdeiros e sucessores das partes.",
     ]  # fmt: skip
     head, tail = clauses[:4], clauses[4:]
     chosen = head + [clause for clause in tail if rng.random() < 0.75]
@@ -662,7 +668,7 @@ _FOREIGN = (
     ("VENEZUELANA", ("Yuleisy", "Wilmer", "Marbelis", "Jhonatan"), ("Quintero", "Rondón", "Villasmil", "Urdaneta")),
     ("HAITIANA", ("Wideline", "Jean Robert", "Mirlande", "Frantz"), ("Desrosiers", "Beauvil", "Estimable", "Charlot")),
     ("BOLIVIANA", ("Nilda", "Rubén", "Maribel", "Edwin"), ("Mamani", "Choque", "Quisbert", "Condori")),
-    ("PORTUGUESA", ("Matilde", "Afonso", "Leonor", "Duarte"), ("Queirós", "Bragança", "Falcão", "Sequeira")),
+    ("PORTUGUESA", ("Matilde", "Afonso", "Leonor", "Duarte"), ("Queirós", "Ferreira", "Falcão", "Sequeira")),
     ("ANGOLANA", ("Edna", "Osvaldo", "Yara", "Nelson"), ("Kiala", "Domingos", "Cassoma", "Tchipilica")),
 )  # fmt: skip
 
@@ -1305,10 +1311,18 @@ def _lesson_slides(rng: random.Random) -> Doc:
     return Doc(text, pools.filename(rng, _PT, rng.choice((f"aula {title.lower()}", f"slides {subject.lower()}", title)), rng.choice(("pptx", "pptx", "odp"))))  # fmt: skip
 
 
+def _parcel_code(rng: random.Random) -> str:
+    """A postal tracking code with a check digit that is always wrong, so it is no parcel's."""
+    serial = pools.digits(rng, 8)
+    total = sum(int(n) * weight for n, weight in zip(serial, (8, 6, 4, 2, 3, 5, 9, 7), strict=True))
+    right = {0: 5, 1: 0}.get(total % 11, 11 - total % 11)
+    return f"{''.join(rng.choices('ABCDEFGHJKLNOPQRS', k=2))}{serial}{(right + 1) % 10}BR"
+
+
 def _parcel_tracking(rng: random.Random) -> Doc:
     posted = pools.date(rng)
     origin, target = pools.address(rng, "br"), pools.address(rng, "br")
-    code = f"{''.join(rng.choices('ABCDEFGHJKLNOPQRS', k=2))}{pools.digits(rng, 9)}BR"
+    code = _parcel_code(rng)
     # Never as far as the door: a delivery that is confirmed would be a receipt.
     events = [
         ("Objeto postado", f"{origin.city} - {origin.state}"),

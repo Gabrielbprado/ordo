@@ -240,13 +240,13 @@ than none.
 
 - **The documents are synthetic, and a language model wrote them.** Each template imitates
   the layout and wording of a real kind of document from the model's knowledge of such
-  documents, not from a sample of real ones. The hundred held-out ones added
-  since the first templates also follow the structure of public documents. The pull
-  requests that add them list the links, so do not open those either if you write a
-  classifier. That is still a weaker test than real documents.
-  Real paperwork is stranger than anyone's idea of it: unexpected issuers, broken
-  extractions, three languages on one page. A score here is closer to an upper bound than
-  to a prediction of what happens in somebody's downloads folder.
+  documents, not from a sample of real ones. The hundred held-out ones added since the
+  first templates also follow the structure of public documents. The links are kept out of
+  this file: once a set is published, its pull request lists them, so do not open that
+  either if you write a classifier. That is still a weaker test than real documents. Real
+  paperwork is stranger than anyone's idea of it: unexpected issuers, broken extractions,
+  three languages on one page. A score here is closer to an upper bound than to a
+  prediction of what happens in somebody's downloads folder.
 - **The same kind of author wrote both sides.** A classifier tuned against this corpus is
   tuned against one writer's notion of a bill. Vocabulary the writer did not think of is
   vocabulary the benchmark does not test.
