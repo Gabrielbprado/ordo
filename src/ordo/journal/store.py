@@ -652,6 +652,22 @@ class Journal:
             ).fetchall()
         return [_to_record(row) for row in rows]
 
+    def with_content(self, digest: str, *, size: int, algorithm: str) -> list[OperationRecord]:
+        """Operations on a file with this content, in any state.
+
+        One hashed with another algorithm cannot be compared.  It counts if the
+        size is the same, because it may be about this content.
+        """
+        with self._lock:
+            rows = self._connection.execute(
+                """
+                SELECT * FROM operations
+                 WHERE size_bytes = ? AND (content_hash = ? OR hash_algorithm != ?)
+                """,
+                (size, digest, algorithm),
+            ).fetchall()
+        return [_to_record(row) for row in rows]
+
     def awaiting_approval(self) -> list[OperationRecord]:
         """The queue assisted mode fills, oldest first.
 
