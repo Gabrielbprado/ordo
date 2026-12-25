@@ -18,8 +18,9 @@ runs at temperature zero, so asking again about identical bytes under an
 unchanged taxonomy and an unchanged prompt is paying for a result we already
 have.
 
-The file is hashed once, here, and the digest travels back out in the
-`RouteOutcome` so the planner does not read the whole file again.
+The file is hashed once, here, and before it is read.  The digest travels back
+out in the `RouteOutcome`: the planner does not read the whole file again, and a
+file that changed in the meantime is not filed by what it used to say.
 """
 
 from __future__ import annotations
@@ -90,12 +91,17 @@ class ContentClassifier:
         return effective_prompt_version(redacted=self.engine.redactor is not None)
 
     def decide(
-        self, candidate: FileCandidate, *, extraction: ExtractionOutcome | None = None
+        self,
+        candidate: FileCandidate,
+        *,
+        extraction: ExtractionOutcome | None = None,
+        content_hash: str | None = None,
     ) -> RouteOutcome | None:
         """Classify `candidate`, or `None` if this layer has nothing to offer.
 
         `extraction` is what an earlier layer already read out of the file, so
-        that a scanned page does not go through OCR twice.
+        that a scanned page does not go through OCR twice, and `content_hash` the
+        digest it took before it did.
 
         Never returns `None` in practice today: the engine always produces a
         decision, falling back to triage with a reason.  The option exists
@@ -103,7 +109,7 @@ class ContentClassifier:
         abstains — one that only handles PDFs, say — should be able to say so
         without pretending to be uncertain.
         """
-        digest, _ = hash_file(candidate.path)
+        digest = _digest(candidate.path) if content_hash is None else content_hash
 
         remembered = self._remembered(digest)
         if remembered is not None:
@@ -151,6 +157,10 @@ class ContentClassifier:
         return None if hit is None else hit.as_decision()
 
 
+def _digest(path: Path) -> str:
+    return hash_file(path)[0]
+
+
 #: Extractors whose text describes a file rather than being what it says: the
 #: names inside an archive, the camera that took a photo.  No document is
 #: written there, so there are no words to file it by.
@@ -167,8 +177,11 @@ class KeywordLayer:
     #: What to ask next.  `None` while `[classify]` is off, and then what the
     #: words do not settle goes to triage.
     model: ContentClassifier | None = None
+    digest: Callable[[Path], str] = _digest
 
     def decide(self, candidate: FileCandidate) -> RouteOutcome | None:
+        # Before the text is read, so that the digest is never of a later version.
+        content_hash = self.digest(candidate.path)
         extraction = self.read(candidate.path)
         text = extraction.text
         if text is not None and text.extractor not in _NOT_A_DOCUMENT:
@@ -181,11 +194,12 @@ class KeywordLayer:
                         category=self.slugs[verdict.category],
                         decided_by="keywords",
                         detail=verdict.detail,
-                    )
+                    ),
+                    content_hash=content_hash,
                 )
         if self.model is None:
             return None
-        return self.model.decide(candidate, extraction=extraction)
+        return self.model.decide(candidate, extraction=extraction, content_hash=content_hash)
 
 
 def consent_terms(config: Config) -> ConsentTerms:

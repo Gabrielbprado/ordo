@@ -208,7 +208,9 @@ def ordo_today(_documents: Sequence[Labelled]) -> Classifier:
     canonical[TRIAGE_SLUG] = TRIAGE
 
     def classify(seen: Seen) -> str:
-        content = KeywordLayer(slugs=slugs, read=lambda path: _as_extracted(seen, path))
+        content = KeywordLayer(
+            slugs=slugs, read=lambda path: _as_extracted(seen, path), digest=lambda _path: ""
+        )
         candidate = FileCandidate(
             path=_ROOT / seen.filename, size_bytes=len(seen.text.encode()), mtime_ns=0
         )

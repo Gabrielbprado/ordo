@@ -316,6 +316,10 @@ RECEIPT = (
     "RECIBO DE PAGAMENTO\nRecebemos de Fulano de Tal a importancia de R$ 200,00\n"
     "referente a aula de musica, pelo que damos plena quitacao.\n"
 )
+SALE = (
+    "CUPOM FISCAL ELETRONICO\nMercado Modelo\nCNPJ 12.345.678-0001-90\n"
+    "Arroz 1 UN 8,90\nValor total R$ 8,90\nForma de pagamento Dinheiro\nTroco R$ 1,10\n"
+)
 LETTER = "Oi, tudo bem? A gente se fala na semana que vem.\nAbraco\n"
 
 
@@ -357,6 +361,43 @@ class TestTheWordsInTheDocument:
         outcome = route(a_file(tmp_path, "a.txt", RECEIPT), config, content=layer)
 
         assert (outcome.decision.category, reads) == ("imagens", [])
+
+    def test_the_digest_is_of_the_version_that_was_read(self, tmp_path: Path) -> None:
+        """A file replaced while it is read must not be filed by what it used to say."""
+        config = build_config(tmp_path)
+        candidate = a_file(tmp_path, "a.txt", RECEIPT)
+        digest = hash_file(candidate.path)[0]
+
+        def read(path: Path) -> ExtractionOutcome:
+            extraction = extract_text(path, registry=build_registry(), limits=ExtractLimits())
+            path.write_text(LETTER, encoding="utf-8")
+            return extraction
+
+        layer = KeywordLayer(slugs=declared_slugs(config), read=read)
+        outcome = route(candidate, config, content=layer)
+
+        assert outcome.decision.category == "nf"
+        assert outcome.content_hash == digest
+        assert hash_file(candidate.path)[0] != digest
+
+    def test_a_model_gets_the_digest_instead_of_taking_it_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        config = build_config(tmp_path)
+        candidate = a_file(tmp_path, "a.txt", LETTER)
+        digest = hash_file(candidate.path)[0]
+        model = ContentClassifier(engine=build_engine(config, FakeProvider()))
+        hashed: list[Path] = []
+
+        def count(path: Path) -> tuple[str, int]:
+            hashed.append(path)
+            return hash_file(path)
+
+        monkeypatch.setattr("ordo.classify.layer.hash_file", count)
+        outcome = route(candidate, config, content=words_layer(config, model))
+
+        assert outcome.content_hash == digest
+        assert hashed == [candidate.path]
 
     def test_without_a_model_the_rest_goes_to_triage(self, tmp_path: Path) -> None:
         config = build_config(tmp_path)
@@ -424,7 +465,7 @@ class TestTheWordsInTheDocument:
         config = build_config(tmp_path)
         path = tmp_path / "a.zip"
         with zipfile.ZipFile(path, "w") as archive:
-            for name in RECEIPT.splitlines():
+            for name in SALE.splitlines():
                 archive.writestr(name.replace("/", "-"), "")
         layer = words_layer(config)
         text = layer.read(path).text
