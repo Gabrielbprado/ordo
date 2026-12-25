@@ -115,8 +115,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   removal would break your file manager's restore.
 - **`ordo export`**, one JSON document with everything on record and your
   consent record, written `0600`, with `--redact` for bug reports.
-- **`ordo extract --redact`**, which shows an excerpt exactly as it would leave
-  the machine, with a count by kind and never a value.
+- **`ordo extract --redact`**, which shows a file's name, metadata and excerpt
+  exactly as they would leave the machine, with a count by kind and never a
+  value.
 - **Retention finally has a caller.** `retention_days` is applied by `run`,
   `scan` and `doctor` — the commands that already open the journal to write —
   and never by one that only reads.
@@ -278,6 +279,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`ordo extract --redact` shows everything that would leave, not only the
+  excerpt.** The metadata is masked too, the name is shown as it would be sent
+  (`name sent` in the table, `redacted.name` in `--json`), and the count covers
+  all three. The path you asked about is still shown as it is.
+- **`ordo export --redact` also finds personal data split by an invisible
+  character**, in paths, reasons and errors. A run of spaces in those fields may
+  come out as one. The short title a model gave a document is covered as well.
+  Without `--redact` the export is unchanged.
+- **A `host` with a user name or password in it is refused.** The message says
+  where the key goes instead (`api_key_env`) and does not repeat the value. If a
+  consent record from before has one, `ordo export --redact` leaves it out.
+- **An invisible character no longer hides personal data in a file name or in
+  document metadata.** When redaction is on, both are cleaned the way the
+  excerpt already was, before anything is looked for. The file on disk keeps its
+  name.
+- **An e-mail address with accents is redacted whole.** `joão@exemplo.com.br`
+  and `maria@açúcar.com.br` now become `[EMAIL]`, in the excerpt, the file name
+  and the document metadata. So do addresses in Greek or Cyrillic letters, with
+  an apostrophe in the name, or right after a long dotted line.
+- **A model on this machine is always reached directly.** ordo used to follow
+  `http_proxy` for the local model too, unless `no_proxy` listed the exact
+  address in `host`. Behind a proxy that meant classification failed, or that
+  the request took a detour through the network. A `remote` provider on another
+  machine still uses the proxy you have set.
+- **A redirect from the model's server is reported instead of followed.** The
+  message says to set `host` to the final address. Following it never worked:
+  the request arrived there without its content.
+- **`neighbours = true` needs a model on this machine, and the configuration now
+  says so.** Together with a `remote` provider on another machine it is a
+  configuration error, because the embedding model is asked at the same `host`.
+  Set `neighbours = false` to keep using that provider.
+- **A `host` that is not a usable address is a configuration error.** A doubled
+  `http://`, a port that is not a number or a `%` in the server name is now
+  reported when the configuration is read. An IPv6 address now needs its
+  brackets: write `http://[::1]:11434` instead of `http://::1:11434`.
+  `http://[::1]` without a port and `http://LOCALHOST` are now recognized as
+  this machine.
+- **`provider = "local"` now asks for a model that runs on this machine.** The
+  models Ollama runs on its own servers, such as `name:cloud`, are a
+  configuration error there and as the `embedding_model`. ordo also asks Ollama
+  about the model once per run, before the first excerpt. If it runs elsewhere,
+  or Ollama does not say, nothing is sent to it: the file goes to triage with
+  the reason, and `ordo doctor` shows it. A server that imitates Ollama has to
+  answer `/api/show` as well.
 - **An invisible character no longer keeps an accent apart from its letter.**
   Text read from a document has its invisible characters removed, and `a` and
   `´` with one between them stayed two characters instead of becoming `á`. The

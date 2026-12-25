@@ -109,6 +109,11 @@ _ANCHOR_WINDOW = 48
 #: emits it between digit groups.
 _SEP = r"[.\-/\s\u00a0]?"
 
+#: What a name or a domain is written with, as a character class fragment: ASCII,
+#: then the Latin, Greek and Cyrillic letters, with the combining marks between
+#: them.  File names and metadata may hold an accent as a mark of its own.
+_LETTER = r"A-Za-z0-9\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u052f\u1e00-\u1fff"
+
 #: Below this, a long alphanumeric run is a word, a path or an identifier
 #: somebody chose.  Above it, nobody typed it by hand.
 _SECRET_ENTROPY = 3.5
@@ -306,8 +311,12 @@ DEFAULT_DETECTORS: tuple[Detector, ...] = (
         name="email",
         kind="EMAIL",
         # No checksum exists, so shape is the whole test.  It is a narrow shape.
+        # An apostrophe counts only between letters, so quotes stay outside.
+        # Nothing is asked of what comes before: a dotted line that runs into
+        # the address would make the name too long, and nothing would match.
         pattern=re.compile(
-            r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,4}"
+            rf"(?:[{_LETTER}._%+-]|(?<=[{_LETTER}])['\u2019](?=[{_LETTER}])){{1,64}}"
+            rf"@[{_LETTER}-]{{1,63}}(?:\.[{_LETTER}-]{{1,63}}){{1,4}}"
         ),
     ),
     Detector(

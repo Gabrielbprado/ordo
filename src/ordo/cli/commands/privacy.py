@@ -40,6 +40,7 @@ from ordo.journal.cache import ClassificationCache
 from ordo.journal.store import Journal, OperationRecord
 from ordo.privacy.consent import (
     POLICY_VERSION,
+    ConsentRecord,
     ConsentTerms,
     consent_path,
     describe_mismatch,
@@ -47,7 +48,8 @@ from ordo.privacy.consent import (
     revoke_consent,
     store_consent,
 )
-from ordo.privacy.redaction import Redactor
+from ordo.privacy.outbound import one_clean_line
+from ordo.privacy.redaction import Redactor, placeholder_for
 from ordo.privacy.retention import (
     UNTOUCHED,
     PurgeRefusedError,
@@ -320,19 +322,32 @@ def _export_document(context: AppContext, *, redact: bool) -> dict[str, Any]:
         "ordo_version": __version__,
         "policy_version": POLICY_VERSION,
         "redacted": redact,
-        "consent": None if record is None else record.as_json(),
+        "consent": None if record is None else _consent_json(record, redact=redact),
         "operations": [_operation_json(row, redactor) for row in journal.iter_all()],
         "classifications": _classifications_json(journal, redactor),
     }
+
+
+def _consent_json(record: ConsentRecord, *, redact: bool) -> dict[str, Any]:
+    """The consent record, without any credentials an old one has in its host.
+
+    The configuration refuses such a host now, but a record written before it
+    did is still on disk.  The rest of the record is what the person chose, and
+    says nothing about a document.
+    """
+    document = record.as_json()
+    credentials, found, address = record.terms.host.rpartition("@")
+    if redact and found:
+        scheme, _, _ = credentials.partition("://")
+        document["host"] = f"{scheme}://{placeholder_for('TOKEN')}@{address}"
+    return document
 
 
 def _operation_json(record: OperationRecord, redactor: Redactor | None) -> dict[str, Any]:
     """One journal row, with its free text optionally redacted."""
 
     def clean(value: str | None) -> str | None:
-        if value is None or redactor is None:
-            return value
-        return redactor.redact(value).text
+        return value if value is None or redactor is None else _shareable(value, redactor)
 
     return {
         "id": record.id,
@@ -358,6 +373,16 @@ def _operation_json(record: OperationRecord, redactor: Redactor | None) -> dict[
     }
 
 
+def _shareable(value: str, redactor: Redactor) -> str:
+    """Free text for a copy that somebody else will read.
+
+    Cleaned before any detector looks, as a file's name is before it is sent.
+    That may close up a run of spaces in a path, which is fine here: this copy
+    is for reading, and nothing is ever restored from it.
+    """
+    return redactor.redact(one_clean_line(value)).text
+
+
 def _classifications_json(journal: Journal, redactor: Redactor | None) -> list[dict[str, Any]]:
     """The remembered answers, read without disturbing their hit counts.
 
@@ -378,8 +403,8 @@ def _classifications_json(journal: Journal, redactor: Redactor | None) -> list[d
     return [
         {
             key: (
-                redactor.redact(row[key]).text
-                if redactor is not None and key == "reasoning" and row[key]
+                _shareable(row[key], redactor)
+                if redactor is not None and key in {"reasoning", "title_slug"} and row[key]
                 else row[key]
             )
             for key in row.keys()  # noqa: SIM118 — sqlite3.Row has no __iter__ over keys

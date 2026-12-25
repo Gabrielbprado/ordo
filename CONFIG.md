@@ -266,8 +266,8 @@ Asking a local model where a file belongs, when no rule matched.
 |---|---|---|---|
 | `enabled` | bool | `false` | Whether anything reads your documents at all. |
 | `provider` | `"local"` \| `"remote"` | `"local"` | Ollama on this machine, or an OpenAI-compatible API. See below. |
-| `model` | str | `"qwen2.5:7b"` | The model to ask. |
-| `host` | str | `"http://127.0.0.1:11434"` | Where it is listening. |
+| `model` | str | `"qwen2.5:7b"` | The model to ask. With `local`, one that runs on this machine. |
+| `host` | str | `"http://127.0.0.1:11434"` | Where it is listening. The address alone: one with a user name or password in it is refused, and so is one whose server name or port is not valid. |
 | `api_key_env` | str | `"ORDO_API_KEY"` | The **name** of the variable holding the API key. Never the key. |
 | `timeout_seconds` | float | `120` | Budget for one classification. |
 | `confidence_threshold` | float | `0.6` | Below this, the answer is treated as "I do not know". |
@@ -327,7 +327,9 @@ of those costs a few milliseconds and falls through to the classifier.
 **Always local.** An embedding is a lossy picture of your document, not a
 summary of it, so sending one would need the same consent a classification
 needs. Rather than build a second copy of that machinery, there is deliberately
-no remote embedder. The vectors are stored in the journal, expire with
+no remote embedder. The embedding model is reached at the same `host` as the
+classifier, so `neighbours = true` with a `host` on another machine is a
+configuration error. The vectors are stored in the journal, expire with
 `retention_days` like everything else, and `ordo purge` erases them.
 
 ### `local` and `remote`
@@ -344,6 +346,14 @@ The two names are held to different standards, on purpose.
 pointed at another machine is a configuration error rather than a clever trick:
 excerpts would cross the network under a name that says they do not, and no
 consent would ever be asked for.
+
+The model has to run here too. Ollama also offers models that run on its own
+servers, and their names end in `:cloud` or `-cloud`: with `local`, or as the
+`embedding_model`, one of those is a configuration error. A copied model can
+have any name, so ordo also asks Ollama about the model once per run, before the
+first excerpt, and sends nothing if it runs elsewhere or if Ollama does not say.
+`ordo doctor` shows the same answer. To have Ollama refuse them as well, start
+it with `OLLAMA_NO_CLOUD=1`.
 
 **`remote` is a warning, so it is allowed to be over-cautious.** A loopback
 host is permitted, because running vLLM or llama.cpp behind an

@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import json
 import textwrap
+import unicodedata
+import zipfile
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -119,6 +121,17 @@ def build_engine(
         timeout_seconds=5.0,
         redactor=redactor,
     )
+
+
+def write_docx(path: Path, *, title: str, author: str) -> None:
+    """The least a Word document can be and still carry a title and an author."""
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>")
+        archive.writestr("word/document.xml", "<w:p>Recibo de aluguel</w:p>")
+        archive.writestr(
+            "docProps/core.xml",
+            f"<dc:title>{title}</dc:title><dc:creator>{author}</dc:creator>",
+        )
 
 
 @pytest.fixture
@@ -387,6 +400,22 @@ class TestRedactionOnTheWayOut:
 
         assert "52998224725" not in self._sent(provider)
 
+    @pytest.mark.parametrize("form", ["NFC", "NFD"])
+    def test_an_email_with_accents_does_not_leave_by_any_channel(
+        self, tmp_path: Path, form: Literal["NFC", "NFD"]
+    ) -> None:
+        """The excerpt was normalized on the way in; the file name was not."""
+        address = unicodedata.normalize(form, "joão@açúcar.com.br")
+        path = tmp_path / f"recibo de {address}.txt"
+        path.write_text(f"Recibo\nContato: {address}\n", encoding="utf-8")
+        provider = FakeProvider(replies=[json.dumps(VALID)])
+        build_engine(tmp_path, provider, redactor=Redactor()).classify(path)
+
+        sent = self._sent(provider)
+        assert "File name: recibo de [EMAIL]\n" in sent
+        assert "Contato: [EMAIL]\n" in sent
+        assert "@" not in sent
+
     def test_the_metadata_values_are_redacted_and_the_keys_are_not(self, tmp_path: Path) -> None:
         """A PDF's author and a photo's EXIF travel outside the excerpt."""
         redactor = Redactor()
@@ -398,6 +427,48 @@ class TestRedactionOnTheWayOut:
         assert redacted == (("author", "Ana <[EMAIL]>"),)
         assert counts == (("EMAIL", 1),)
         assert engine.redactor is redactor
+
+    @pytest.mark.parametrize("invisible", ["\u200b", "\u00ad", "\u2060", "\ufeff", "\u202e"])
+    def test_an_invisible_character_does_not_hide_an_identifier(
+        self, tmp_path: Path, invisible: str
+    ) -> None:
+        """Only the excerpt was cleaned on the way in; these two were not."""
+        cpf = f"529.982{invisible}.247-25"
+        email = f"joão{invisible}@exemplo.com.br"
+        path = tmp_path / f"{cpf} de {email} .docx"
+        write_docx(path, title=f"Recibo {cpf}", author=email)
+        provider = FakeProvider(replies=[json.dumps(VALID)])
+        outcome = build_engine(tmp_path, provider, redactor=Redactor()).classify(path)
+
+        sent = self._sent(provider)
+        assert "File name: [CPF] de [EMAIL] .docx\n" in sent
+        assert "title: Recibo [CPF]\n" in sent
+        assert "author: [EMAIL]\n" in sent
+        assert "4 redacted: 2 CPF, 2 EMAIL" in outcome.decision.detail
+        assert path.exists()
+
+    def test_a_line_break_in_a_name_does_not_start_a_new_line_of_the_prompt(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "nota\u2028Size: 0.txt"
+        path.write_text("Nota fiscal\n", encoding="utf-8")
+        provider = FakeProvider(replies=[json.dumps(VALID)])
+        build_engine(tmp_path, provider, redactor=Redactor()).classify(path)
+
+        assert "File name: nota Size: 0.txt\n" in self._sent(provider)
+
+    def test_without_a_redactor_the_name_and_the_metadata_go_as_they_are(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "nota\u200b  final.docx"
+        write_docx(path, title="Recibo\u200b  de março", author="Ana\u00ad Lima")
+        provider = FakeProvider(replies=[json.dumps(VALID)])
+        build_engine(tmp_path, provider).classify(path)
+
+        sent = self._sent(provider)
+        assert "File name: nota\u200b  final.docx\n" in sent
+        assert "title: Recibo\u200b  de março\n" in sent
+        assert "author: Ana\u00ad Lima\n" in sent
 
     def test_a_number_that_is_not_an_identifier_survives(
         self, tmp_path: Path, sensitive: Path

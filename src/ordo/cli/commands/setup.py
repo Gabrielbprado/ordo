@@ -14,7 +14,12 @@ from rich.table import Table
 from rich.text import Text
 
 from ordo.classify.layer import consent_terms
-from ordo.classify.providers import OllamaProvider
+from ordo.classify.providers import (
+    CloudModelError,
+    LocalModelCheck,
+    OllamaProvider,
+    ProviderError,
+)
 from ordo.cli.context import AppContext
 from ordo.cli.render import console, error, shorten
 from ordo.cli.template import render_config
@@ -360,6 +365,7 @@ def _check_classification(config: Config) -> list[Check]:
 
     provider = OllamaProvider(model=section.model, host=section.host)
     reachable = provider.available()
+    refusal = _why_nothing_is_sent(section.host, section.model) if reachable else None
     return [
         Check(
             "classification",
@@ -369,9 +375,11 @@ def _check_classification(config: Config) -> list[Check]:
         ),
         Check(
             "model",
-            ok=reachable,
+            ok=reachable and refusal is None,
             detail=(
-                "reachable, and the model is pulled"
+                f"{refusal}. As it stands, every file goes to triage."
+                if refusal is not None
+                else "reachable, and the model is pulled"
                 if reachable
                 else (
                     f"{section.host} did not answer, or does not have {section.model}. "
@@ -382,6 +390,15 @@ def _check_classification(config: Config) -> list[Check]:
             fatal=False,
         ),
     ]
+
+
+def _why_nothing_is_sent(host: str, model: str) -> ProviderError | None:
+    """Why a scan would send no text to `model`, or `None` when it would."""
+    try:
+        LocalModelCheck().require(host=host, model=model, timeout_seconds=2.0)
+    except ProviderError as exc:
+        return exc
+    return None
 
 
 def _check_privacy(context: AppContext, config: Config) -> list[Check]:
@@ -610,6 +627,16 @@ def _check_neighbours(context: AppContext, config: Config) -> list[Check]:
         _, usable = EmbeddingStore(context.journal).totals(model=model)
     except OrdoError as exc:  # pragma: no cover — the journal check reports it
         return [Check("resemblance", ok=False, detail=str(exc))]
+
+    # With `enabled = false` nothing is embedded, so nothing is asked either.
+    if config.classify.enabled:
+        refusal = _why_nothing_is_sent(config.classify.host, model)
+        if refusal is not None:
+            detail = str(refusal)
+            # After any other failure the classifier is still asked.
+            if isinstance(refusal, CloudModelError):
+                detail += ". As it stands, every file goes to triage."
+            return [Check("resemblance", ok=False, detail=detail, fatal=False)]
 
     detail = f"{model} on this machine — {usable} filed document(s) to compare against"
     if usable == 0:
