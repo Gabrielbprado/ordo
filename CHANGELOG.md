@@ -301,6 +301,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   operations already exists` or `duplicate column name`. A journal that really
   cannot be opened is now reported in a sentence that names it.
   ([#17](https://github.com/Gabrielbprado/ordo/issues/17))
+- **A file another program is still writing stays where it is.** When the
+  destination or the trash is on another disk, or an identical file is already
+  there, organizing removed the original even while a download was still writing
+  to it, and the rest of the download was lost. ordo now asks the system first,
+  and leaves the file in place if a program has it open for writing or if ordo
+  cannot tell, as on some network folders or for a file that belongs to another
+  user. Such a file could be moved to another disk before, and now stays where
+  it is. `ordo undo` still brings a file back in that case, and says where the
+  other copy is. `ordo scan` now prints why a file was not moved.
+- **`ignore_globs` match whatever the case.** Unfinished qBittorrent downloads
+  end in `.!qB`, and the default list has `*.!qb`, so they were organized like
+  finished files.
 - **A file that changes while it is being moved is kept.** ordo looks at the
   original again right before removing it. If another program has changed or
   replaced it in the meantime, what is there now stays there and the output
@@ -315,6 +327,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by you or another program, `ordo doctor` leaves both files where they are,
   and undo does not touch the one ordo did not put there. Existing histories
   are upgraded the next time ordo opens them.
+- **`ordo scan` previews the final destination.** The plan now shows the
+  numbered name a taken destination would get, marks identical content as a
+  duplicate, reports a file already at its destination as `in_place`, and
+  accounts for earlier rows in the same scan. Execution still claims the name
+  atomically.
 - **Undo after an interrupted run leaves your own files where they were.** The
   journal now records whether ordo placed a file or found an identical one
   already there, so a file that was in the destination before the run stays

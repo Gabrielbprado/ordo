@@ -65,7 +65,7 @@ def file_away(
             decided_by="rule",
             mode="auto",
         ),
-        state="pending",
+        state="awaiting_approval" if state == "rejected" else "pending",
     )
     if state == "applied":
         journal.mark_applied(record.id, applied_path=Path("/tmp/y") / content_hash)
@@ -73,7 +73,7 @@ def file_away(
         journal.mark_applied(record.id, applied_path=Path("/tmp/y") / content_hash)
         journal.mark_undone(record.id)
     elif state == "rejected":
-        journal.mark_rejected(record.id)
+        assert journal.mark_rejected(record.id)
     store.put(content_hash=content_hash, model="fake-embed", vector=vector, redacted=False)
 
 

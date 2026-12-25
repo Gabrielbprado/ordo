@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 import pytest
@@ -19,7 +19,9 @@ from typer.testing import CliRunner
 from ordo import __version__
 from ordo.cli.main import app, main
 from ordo.config.models import WatchFolder
-from ordo.journal.store import Journal
+from ordo.errors import FileSystemError
+from ordo.journal.store import Journal, PlannedOperation
+from ordo.pipeline.planner import PreviewOutcome, preview_operation
 from ordo.pipeline.router import SkipReason, should_consider
 
 runner = CliRunner()
@@ -465,6 +467,108 @@ class TestFileAlreadyAtItsDestination:
 
         assert (home / "Downloads" / "foto.png").read_text(encoding="utf-8") == "imagem"
         assert not filed.exists()
+
+
+class TestScanPlanOutcomes:
+    """The plan shows what `--apply` would actually do (#12)."""
+
+    def keep_original_names(self, home: Path) -> None:
+        config = home / ".config" / "ordo" / "config.toml"
+        text = config.read_text(encoding="utf-8")
+        assert "rename = true" in text
+        config.write_text(text.replace("rename = true", "rename = false"), encoding="utf-8")
+
+    def test_plan_suffixes_a_destination_that_already_exists(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        self.keep_original_names(home)
+        (home / "Downloads" / "foto.png").write_text("nova", encoding="utf-8")
+        (home / "Documents" / "imagens" / "foto.png").write_text("antiga", encoding="utf-8")
+
+        output = invoke("scan", str(home / "Downloads"))
+
+        assert "foto-2.png" in output
+        assert "collision" in output
+        assert (home / "Downloads" / "foto.png").exists()
+
+    def test_plan_marks_identical_content_as_duplicate(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        self.keep_original_names(home)
+        (home / "Downloads" / "foto.png").write_text("igual", encoding="utf-8")
+        (home / "Documents" / "imagens" / "foto.png").write_text("igual", encoding="utf-8")
+
+        output = invoke("scan", str(home / "Downloads"))
+
+        assert "duplicate" in output
+        assert "foto-2.png" not in output
+
+    def test_plan_marks_a_file_already_at_its_destination_in_place(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        self.keep_original_names(home)
+        filed = home / "Documents" / "imagens" / "foto.png"
+        filed.write_text("imagem", encoding="utf-8")
+
+        output = invoke("scan", str(filed.parent))
+
+        assert "in_place" in output
+        assert "1 already in place" in output
+        assert filed.exists()
+
+    def test_plan_accounts_for_earlier_rows_in_the_same_scan(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        self.keep_original_names(home)
+        (home / "Downloads" / "Foto.png").write_text("primeira", encoding="utf-8")
+        (home / "Downloads" / "foto.png").write_text("segunda", encoding="utf-8")
+
+        output = invoke("scan", str(home / "Downloads"))
+
+        assert "foto.png" in output
+        assert "foto-2.png" in output
+        assert "collision" in output
+
+    def test_scan_reports_a_preview_error_without_aborting(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        initialized(home)
+        self.keep_original_names(home)
+        downloads = home / "Downloads"
+        (downloads / "a.png").write_text("primeira", encoding="utf-8")
+        (downloads / "b.png").write_text("segunda", encoding="utf-8")
+
+        def failing_preview(
+            operation: PlannedOperation,
+            *,
+            occupied: Mapping[Path, tuple[int, str]] | None = None,
+        ) -> PreviewOutcome:
+            if operation.source_path.name == "b.png":
+                raise FileSystemError("no free name")
+            return preview_operation(operation, occupied=occupied)
+
+        monkeypatch.setattr("ordo.cli.commands.organize.preview_operation", failing_preview)
+
+        output = invoke("scan", str(downloads))
+
+        assert "a.png" in output
+        assert "error" in output
+        assert "no free name" in output
+        assert "1 failed" in output
+
+    def test_scan_keeps_awaiting_approval_in_assisted_mode(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "assisted")
+        self.keep_original_names(home)
+        (home / "Downloads" / "foto.png").write_text("nova", encoding="utf-8")
+        (home / "Documents" / "imagens" / "foto.png").write_text("antiga", encoding="utf-8")
+
+        output = invoke("scan", str(home / "Downloads"), "--apply")
+
+        assert "awaiting_approval" in output
+        assert "foto-2.png" in output
+        assert "1 move(s) above are waiting" in output
+        assert "already in place" not in output
 
 
 class TestHistoryExplainUndo:

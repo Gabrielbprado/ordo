@@ -561,31 +561,31 @@ class Journal:
             (_now(), operation_id),
         )
 
-    def mark_rejected(self, operation_id: int) -> None:
-        """Record that the user declined this move in `ordo review`."""
-        self._update(
-            operation_id,
-            "UPDATE operations SET state = 'rejected', rejected_at = ? WHERE id = ?",
-            (_now(), operation_id),
-        )
+    def mark_rejected(self, operation_id: int) -> bool:
+        """Decline a move only if it is still queued; report whether it changed."""
+        with self.transaction() as cursor:
+            cursor.execute(
+                """
+                UPDATE operations
+                   SET state = 'rejected', rejected_at = ?
+                 WHERE id = ? AND state = 'awaiting_approval'
+                """,
+                (_now(), operation_id),
+            )
+            return cursor.rowcount == 1
 
-    def mark_requeued(self, operation_id: int) -> None:
-        """Undo a rejection: back in the queue, and no longer rejected.
-
-        `rejected_at` is cleared rather than kept as history, the same way
-        `mark_applied` clears `error`.  A row holds one state, and one that
-        said `awaiting_approval` while also reporting when it was rejected
-        would be describing two situations at once.
-        """
-        self._update(
-            operation_id,
-            """
-            UPDATE operations
-               SET state = 'awaiting_approval', rejected_at = NULL
-             WHERE id = ?
-            """,
-            (operation_id,),
-        )
+    def mark_requeued(self, operation_id: int) -> bool:
+        """Put a still-rejected move back in the queue; report whether it changed."""
+        with self.transaction() as cursor:
+            cursor.execute(
+                """
+                UPDATE operations
+                   SET state = 'awaiting_approval', rejected_at = NULL
+                 WHERE id = ? AND state = 'rejected'
+                """,
+                (operation_id,),
+            )
+            return cursor.rowcount == 1
 
     def _update(self, operation_id: int, sql: str, parameters: tuple[object, ...]) -> None:
         with self.transaction() as cursor:

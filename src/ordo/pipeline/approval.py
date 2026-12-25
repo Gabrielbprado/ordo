@@ -56,8 +56,8 @@ class ApprovalResult:
     outcome: ApprovalOutcome
     final_path: Path | None = None
     deduplicated: bool = False
-    #: Where a file is still sitting because another program put it there
-    #: during the move.
+    #: Where a file is still sitting because another program changed it
+    #: during the move, or may still be writing to it.
     left_at: Path | None = None
     refusal: str | None = None
 
@@ -236,7 +236,10 @@ def reject_operation(record: OperationRecord, *, journal: Journal) -> ApprovalRe
             refusal=f"only a queued operation can be rejected; this one is {record.state}",
         )
 
-    journal.mark_rejected(record.id)
+    if not journal.mark_rejected(record.id):
+        return ApprovalResult(
+            record.id, outcome="refused", refusal="this operation is no longer queued"
+        )
     return ApprovalResult(record.id, outcome="rejected")
 
 
@@ -254,5 +257,8 @@ def requeue_operation(record: OperationRecord, *, journal: Journal) -> ApprovalR
             refusal=f"only a rejected operation can be requeued; this one is {record.state}",
         )
 
-    journal.mark_requeued(record.id)
+    if not journal.mark_requeued(record.id):
+        return ApprovalResult(
+            record.id, outcome="refused", refusal="this operation is no longer rejected"
+        )
     return ApprovalResult(record.id, outcome="requeued")
