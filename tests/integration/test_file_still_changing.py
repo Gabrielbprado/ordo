@@ -7,17 +7,27 @@ some seconds after that instead.
 
 from __future__ import annotations
 
+import ctypes
 import os
+import random
 from collections.abc import Callable, Iterator
+from importlib import import_module
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
 
 from ordo.cli.main import app
 from ordo.config.models import WatchFolder
+from ordo.journal.store import PlannedOperation
 from ordo.pipeline import router
+from ordo.pipeline.executor import ExecutionResult
 from ordo.pipeline.router import may_still_change
+from ordo.safety import firefox
+from ordo.safety.firefox import is_reserved, listed_once
+
+organize = import_module("ordo.cli.commands.organize")
 
 SECOND = 10**9
 SALT = "Xk3_9a-z"
@@ -135,6 +145,144 @@ class TestPlaceholder:
         assert not may_still_change(tmp_path / "report.pdf", WatchFolder(path=tmp_path))
 
 
+class TestOneListing:
+    """A folder is listed once in the block, and changes after that still count."""
+
+    @pytest.fixture(autouse=True)
+    def reserved(self, tmp_path: Path) -> Path:
+        """An empty file that no download needs when the folder is listed."""
+        path = tmp_path / "report.pdf"
+        path.touch()
+        return path
+
+    @pytest.mark.parametrize("part", ["report.pdf.part", f"report.{SALT}.pdf.part"])
+    @pytest.mark.parametrize("arrives", ["created", "renamed", "moved in"])
+    def test_a_download_that_starts_after_the_listing_is_noticed(
+        self, tmp_path: Path, reserved: Path, part: str, arrives: str
+    ) -> None:
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        before = {"renamed": tmp_path / f"{SALT}.pdf.part", "moved in": elsewhere / "x"}
+        if arrives in before:
+            before[arrives].touch()
+
+        with listed_once(tmp_path):
+            assert not is_reserved(reserved)
+            if arrives in before:
+                before[arrives].rename(tmp_path / part)
+            else:
+                (tmp_path / part).touch()
+            assert is_reserved(reserved)
+
+    def test_a_download_that_starts_during_the_listing_is_noticed(
+        self, tmp_path: Path, reserved: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        iterdir = Path.iterdir
+
+        def starting(folder: Path) -> Iterator[Path]:
+            entries = list(iterdir(folder))
+            (folder / "report.pdf.part").touch()
+            return iter(entries)
+
+        monkeypatch.setattr(Path, "iterdir", starting)
+
+        with listed_once(tmp_path):
+            assert is_reserved(reserved)
+
+    def test_a_file_stays_when_its_download_goes_away(self, tmp_path: Path, reserved: Path) -> None:
+        part = write(tmp_path, "report.pdf.part")
+
+        with listed_once(tmp_path):
+            part.unlink()
+            assert not is_reserved(reserved), "nothing was listed before it went away"
+        part.touch()
+        with listed_once(tmp_path):
+            assert is_reserved(reserved)
+            part.unlink()
+            assert is_reserved(reserved)
+        assert not is_reserved(reserved), "the next scan starts over"
+
+    def test_a_folder_that_never_stops_changing(self, tmp_path: Path) -> None:
+        """Whatever happens, no file is free here that a new listing would hold."""
+        choose = random.Random(55)
+        names = [f"{letter}.pdf" for letter in "abcdefgh"]
+        parts = [f"{name}.part" for name in names]
+        parts += [f"{letter}.{SALT}.pdf.part" for letter in "abcdefgh"]
+        for name in names:
+            (tmp_path / name).touch()
+        held = 0
+
+        for _ in range(20):
+            with listed_once(tmp_path):
+                for _ in range(20):
+                    part = tmp_path / choose.choice(parts)
+                    if part.exists():
+                        part.unlink()
+                    else:
+                        part.touch()
+                    path = tmp_path / choose.choice(names)
+                    inside = is_reserved(path)
+                    if path.name in firefox._reserved_in(tmp_path):
+                        held += 1
+                        assert inside
+        assert held
+
+    @pytest.mark.parametrize("function", ["inotify_init1", "inotify_add_watch"])
+    def test_a_file_stays_when_the_kernel_cannot_report_changes(
+        self, tmp_path: Path, reserved: Path, monkeypatch: pytest.MonkeyPatch, function: str
+    ) -> None:
+        libc = ctypes.CDLL(None, use_errno=True)
+        monkeypatch.setattr(libc, function, lambda *_: -1)
+        monkeypatch.setattr(ctypes, "CDLL", lambda *_, **__: libc)
+        before = open_files()
+
+        with listed_once(tmp_path):
+            assert is_reserved(reserved)
+        assert not is_reserved(reserved)
+        assert open_files() == before
+
+    def test_a_file_stays_when_the_report_has_a_gap(
+        self, tmp_path: Path, reserved: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        with listed_once(tmp_path):
+            assert not is_reserved(reserved)
+            overflow = iter([firefox._EVENT.pack(-1, 0x4000, 0, 0)])
+            with monkeypatch.context() as patch:
+                patch.setattr(os, "read", lambda *_: next(overflow, None) or blocked())
+                assert is_reserved(reserved)
+            assert is_reserved(reserved), "a gap is not forgotten"
+
+    def test_a_file_stays_when_its_folder_was_replaced(
+        self, tmp_path: Path, reserved: Path
+    ) -> None:
+        folder = tmp_path / "Downloads"
+        folder.mkdir()
+        write(folder, "other.pdf")
+
+        with listed_once(folder):
+            assert not is_reserved(folder / "report.pdf")
+            folder.rename(tmp_path / "old")
+            folder.mkdir()
+            write(folder, "report.pdf.part")
+            assert is_reserved(folder / "report.pdf")
+            assert not is_reserved(reserved), "another folder is listed as usual"
+
+    def test_nothing_stays_open(self, tmp_path: Path, reserved: Path) -> None:
+        before = open_files()
+        with listed_once(tmp_path):
+            is_reserved(reserved)
+            assert len(open_files()) == len(before) + 1
+        assert open_files() == before
+
+
+def blocked() -> bytes:
+    raise BlockingIOError
+
+
+def open_files() -> list[str]:
+    return sorted(path.name for path in Path("/proc/self/fd").iterdir())
+
+
 # -- the command -------------------------------------------------------------
 
 
@@ -202,6 +350,56 @@ def test_scan_leaves_them_names_five_and_says_to_run_it_again(
     assert "7 moved" in output
     assert "may still be changing" not in output
     assert list(downloads.iterdir()) == []
+
+
+@APPLY
+def test_scan_lists_the_folder_once_for_all_the_empty_files(
+    downloads: Path, later: Later, monkeypatch: pytest.MonkeyPatch, apply: tuple[str, ...]
+) -> None:
+    names = [f"{number}.png" for number in range(50)]
+    for name in names:
+        (downloads / name).touch()
+    write(downloads, "7.png.part")
+    later(downloads / "7.png.part", 60)
+    iterdir = Path.iterdir
+    listings: list[Path] = []
+
+    def counting(folder: Path) -> Iterator[Path]:
+        if folder == downloads:
+            listings.append(folder)
+        return iterdir(folder)
+
+    monkeypatch.setattr(Path, "iterdir", counting)
+
+    output = ordo("scan", str(downloads), *apply)
+
+    assert len(listings) == 2, "one to know which files there are, and one for this check"
+    assert "1 file(s) may still be changing and were left where they are: 7.png." in output
+    assert "Downloads — 49 file(s)" in output
+
+
+@pytest.mark.parametrize("part", ["b.png.part", f"b.{SALT}.png.part"])
+def test_a_download_that_starts_during_a_scan_is_left_alone(
+    downloads: Path, later: Later, monkeypatch: pytest.MonkeyPatch, part: str
+) -> None:
+    for name in ("a.png", "b.png", "c.png"):
+        (downloads / name).touch()
+    later(downloads / "c.png", 60)
+    execute = organize.execute
+
+    def moving(operation: PlannedOperation, **options: Any) -> ExecutionResult:
+        """Firefox starts right after ordo took the first file out of the folder."""
+        result: ExecutionResult = execute(operation, **options)
+        if operation.source_path.name == "a.png":
+            (downloads / part).touch()
+        return result
+
+    monkeypatch.setattr(organize, "execute", moving)
+
+    output = ordo("scan", str(downloads), "--apply")
+
+    assert "1 file(s) may still be changing and were left where they are: b.png." in output
+    assert sorted(path.name for path in downloads.iterdir()) == sorted(["b.png", part])
 
 
 @APPLY

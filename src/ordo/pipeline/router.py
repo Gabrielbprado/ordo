@@ -31,6 +31,7 @@ from typing import Protocol
 from ordo.config.models import TRIAGE_SLUG, Config, WatchFolder
 from ordo.pipeline.decision import Decision, FileCandidate
 from ordo.pipeline.rules import match_rules
+from ordo.safety.firefox import is_reserved
 
 __all__ = [
     "ContentLayer",
@@ -40,9 +41,6 @@ __all__ = [
     "route",
     "should_consider",
 ]
-
-#: How many random characters Firefox puts in the name of an unfinished download.
-_FIREFOX_SALT = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,27 +121,7 @@ def may_still_change(path: Path, folder: WatchFolder) -> bool:
     ages = [now - date for date in (info.st_mtime_ns, info.st_ctime_ns) if date <= now]
     if ages and min(ages) < folder.stable_seconds * 1e9:
         return True
-    return info.st_size == 0 and _is_placeholder(path)
-
-
-def _is_placeholder(path: Path) -> bool:
-    """Whether the empty file at `path` reserves the name of a Firefox download.
-
-    The content goes to `report.pdf.part` after "Save Link As", and to a name
-    with eight random characters, `report.Xk3_9aBz.pdf.part`, after a click.
-    """
-    stem, dot, extensions = path.name.partition(".")
-    start, end = f"{stem}.", f"{dot}{extensions}.part"
-    length = len(start) + _FIREFOX_SALT + len(end)
-    try:
-        names = [entry.name for entry in path.parent.iterdir()]
-    except OSError:
-        return False
-    return any(
-        name == f"{path.name}.part"
-        or (len(name) == length and name.startswith(start) and name.endswith(end))
-        for name in names
-    )
+    return info.st_size == 0 and is_reserved(path)
 
 
 def route(

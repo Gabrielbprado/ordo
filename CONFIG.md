@@ -83,7 +83,9 @@ A directory ordo watches. Declare as many as you like; each has its own limits.
   the future does not count;
 - it is empty and Firefox is still downloading to a `.part` file next to it.
   Firefox reserves the final name this way. The age of the file does not matter,
-  and neither does `stable_seconds = 0`.
+  and neither does `stable_seconds = 0`. A download that starts during the scan
+  is noticed too. If the kernel cannot tell ordo what changes in the folder, all
+  empty files stay.
 
 For the last two, the output says how many files were left and names up to five.
 ordo does not wait for them: run the command again later. `ordo run` checks only
@@ -101,10 +103,11 @@ stalled, for longer than that. ordo treats the file as finished:
   it open for writing, or if ordo cannot tell, as on some network folders or for a
   file that belongs to another user. Without `--apply`, `ordo scan` already shows
   such a file as `in_use`, except when the stick or card holds both folders: then
-  it shows `planned`, and `--apply` says why the file stayed. ordo cannot recognise
-  a download that was paused and closed its file, nor, on a folder mounted with
-  `sshfs`, a program running on another computer. A program that opens the file in
-  the instant ordo removes it is not noticed either.
+  it shows `planned`, and `--apply` says why the file stayed. In `assisted` mode,
+  `--apply` shows where the file would go and that the move waits for approval.
+  ordo cannot recognise a download that was paused and closed its file, nor, on a
+  folder mounted with `sshfs`, a program running on another computer. A program
+  that opens the file in the instant ordo removes it is not noticed either.
 
 Do not run `ordo scan --apply` over a folder while any of these applies.
 

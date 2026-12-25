@@ -30,6 +30,7 @@ from ordo.pipeline.executor import execute
 from ordo.pipeline.planner import PreviewOutcome, plan_operation, preview_operation
 from ordo.pipeline.router import SkipReason, may_still_change, route, should_consider
 from ordo.privacy.retention import enforce_retention
+from ordo.safety.firefox import listed_once
 from ordo.visible import one_line
 
 __all__ = [
@@ -204,26 +205,27 @@ def scan_command(
     planned_targets: dict[Path, tuple[int, str]] = {}
     counts = _ScanCounts()
 
-    for path in sorted(directory.iterdir()):
-        try:
-            row = _scan_file(
-                path,
-                context=context,
-                config=config,
-                folder=folder,
-                content=content,
-                planned_targets=planned_targets,
-                skipped=skipped,
-                counts=counts,
-            )
-        except HandledElsewhereError:
-            counts.elsewhere += 1
-            continue
-        if row is None:
-            continue
-        rows.append(row)
-        if limit is not None and len(rows) >= limit:
-            break
+    with listed_once(directory):
+        for path in sorted(directory.iterdir()):
+            try:
+                row = _scan_file(
+                    path,
+                    context=context,
+                    config=config,
+                    folder=folder,
+                    content=content,
+                    planned_targets=planned_targets,
+                    skipped=skipped,
+                    counts=counts,
+                )
+            except HandledElsewhereError:
+                counts.elsewhere += 1
+                continue
+            if row is None:
+                continue
+            rows.append(row)
+            if limit is not None and len(rows) >= limit:
+                break
 
     _print_scan(
         rows,
@@ -373,10 +375,21 @@ def _scan_file(
         path.name,
         decision.category,
         Text(state, style=state_style(state)),
-        # A file that stays has no destination to show, so this says why instead,
-        # like a file that could not be planned above.
-        reason or shorten(destination),
+        _where(state, destination, reason),
     )
+
+
+def _where(state: str, destination: Path, reason: str | None) -> str:
+    if reason is None:
+        return shorten(destination)
+    if state == "awaiting_approval":
+        return (
+            f"{shorten(destination)} (the move waits for approval; "
+            "another program may still be writing to the file)"
+        )
+    # A file that stays has no destination to show, so this says why instead,
+    # like a file that could not be planned at all.
+    return reason
 
 
 def _print_next_step(
