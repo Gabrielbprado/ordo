@@ -19,6 +19,7 @@ import os
 import re
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -67,7 +68,17 @@ _DEFAULT_OLLAMA_HOST = "http://127.0.0.1:11434"
 
 #: Every spelling of "this machine".  A hostname outside this set means the
 #: bytes reach a network interface, whatever the provider is called.
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+#: The server part of an address: one name, or an IPv6 address in brackets,
+#: then maybe a port.  Narrow on purpose.  `urlsplit` and the code that opens
+#: the connection split anything stranger in different places, and `%` is undone
+#: only by the second, so each could be looking at a different machine.
+_SERVER = re.compile(r"(?:\[[0-9A-Fa-f:.]+\]|[^\s\[\]:%@\\]+)(?::[0-9]{1,5})?")
+
+#: What cannot be sent in a request line.  `urlsplit` drops some of these
+#: without a word, which would leave us judging a different address.
+_UNSENDABLE = re.compile(r"[\x00-\x20\x7f]")
 
 #: Suffixes that mean "this download is still in flight".  Acting on one of
 #: these is how a file organizer corrupts a download.
@@ -100,10 +111,28 @@ def is_loopback(host: str) -> bool:
     make the meaning of the configuration depend on what a resolver says at
     validation time, and would let a name that resolves to 127.0.0.1 today
     stand in for `local` tomorrow.
+
+    An address that cannot be used is not this machine.
     """
-    without_scheme = host.removeprefix("https://").removeprefix("http://")
-    hostname = without_scheme.split("/")[0].rsplit(":", 1)[0] or without_scheme.split("/")[0]
-    return hostname in _LOOPBACK_HOSTS
+    return _server_name(host) in _LOOPBACK_HOSTS
+
+
+def _server_name(host: str) -> str | None:
+    """The machine `host` connects to, or `None` if it is not a usable address."""
+    if _UNSENDABLE.search(host):
+        return None
+    try:
+        parts = urlsplit(host)
+        name, _ = parts.hostname, parts.port  # reading the port checks its range
+        if name is None or not _SERVER.fullmatch(parts.netloc):
+            return None
+        # Both happen when the request is made: a name goes out in its ASCII
+        # form, and the rest of the address has to be ASCII already.
+        name.encode("idna")
+        (parts.path + parts.query + parts.fragment).encode("ascii")
+    except ValueError:
+        return None
+    return name
 
 
 class _Strict(BaseModel):
@@ -375,7 +404,7 @@ class ClassifyConfig(_Strict):
     @field_validator("host")
     @classmethod
     def _host_must_be_an_address_and_nothing_else(cls, value: str) -> str:
-        """Refuse a user name or a password in the address, then a bad scheme.
+        """Refuse credentials in the address, a bad scheme, then a bad server.
 
         The host is printed, and it is written into the consent record, so a
         password in it would be too.  Any `@` counts, not only one before the
@@ -392,6 +421,14 @@ class ClassifyConfig(_Strict):
             raise ValueError(msg)
         if not value.startswith(("http://", "https://")):
             msg = f"host {value!r} must start with http:// or https://"
+            raise ValueError(msg)
+        if _server_name(value) is None:
+            msg = (
+                "host is not a usable address; after http:// or https:// it needs one "
+                "server name or IP address, then a port up to 65535 if there is one, "
+                "with no spaces and no '%' in that part (accents in the path are "
+                "written with '%')"
+            )
             raise ValueError(msg)
         return value
 

@@ -259,7 +259,7 @@ Asking a local model where a file belongs, when no rule matched.
 | `enabled` | bool | `false` | Whether anything reads your documents at all. |
 | `provider` | `"local"` \| `"remote"` | `"local"` | Ollama on this machine, or an OpenAI-compatible API. See below. |
 | `model` | str | `"qwen2.5:7b"` | The model to ask. |
-| `host` | str | `"http://127.0.0.1:11434"` | Where it is listening. The address alone: one with a user name or password in it is refused. |
+| `host` | str | `"http://127.0.0.1:11434"` | Where it is listening. The address alone: one with a user name or password in it is refused, and so is one whose server name or port is not valid. |
 | `api_key_env` | str | `"ORDO_API_KEY"` | The **name** of the variable holding the API key. Never the key. |
 | `timeout_seconds` | float | `120` | Budget for one classification. |
 | `confidence_threshold` | float | `0.6` | Below this, the answer is treated as "I do not know". |

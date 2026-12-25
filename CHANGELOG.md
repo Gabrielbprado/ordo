@@ -310,6 +310,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   says so.** Together with a `remote` provider on another machine it is a
   configuration error, because the embedding model is asked at the same `host`.
   Set `neighbours = false` to keep using that provider.
+- **A `host` that is not a usable address is a configuration error.** A doubled
+  `http://`, a port that is not a number or a `%` in the server name is now
+  reported when the configuration is read.
+  `http://[::1]` without a port and `http://LOCALHOST` are now recognized as
+  this machine.
 - **A file name that is not valid UTF-8 no longer stops a scan.** Archives made
   on other systems can leave names like that behind. `ordo scan` now lists the
   file as an error, with the odd bytes written as `\xe9`, leaves it where it is

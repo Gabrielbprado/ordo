@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import http.client
 import re
 import textwrap
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -459,6 +461,100 @@ class TestTheRemoteProvider:
 
         assert "classify.host" in str(refused.value)
         assert "segredo" not in str(refused.value)
+
+    @pytest.mark.parametrize("neighbours", ["true", "false"])
+    @pytest.mark.parametrize("provider", ["local", "remote"])
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "https://http://localhost",
+            "http://http://localhost:11434",
+            "http://localhost:80.evil.example",
+            "http://localhost:x%40evil.example%3A80",
+            "http://evil.example%2F:80",
+            "http://%6cocalhost:11434",
+            "http://[::1%25eth0]:11434",
+            "http://localhost:",
+            "http://localhost:99999",
+            "http://localhost:-1",
+            "http://localhost:11434:80",
+            "http://[::1]evil.example",
+            "http://evil.example[::1]",
+            "http://[::1",
+            "http://local\\thost:11434",
+            "http://localhost :11434",
+            "http://localhost\\\\evil.example",
+            "http://localhost:11434/a b",
+            "http://localhost:11434/v1/é",
+            "https://a..example",
+            "http://",
+            "http:///v1",
+        ],
+    )
+    def test_a_host_that_is_not_a_usable_address_is_refused(
+        self, tmp_path: Path, provider: str, host: str, neighbours: str
+    ) -> None:
+        """Refused here, because later it is a traceback or another machine."""
+        extra = (
+            f'\n[classify]\nprovider = "{provider}"\nhost = "{host}"\nneighbours = {neighbours}\n'
+        )
+        with pytest.raises(ConfigError, match="not a usable address") as refused:
+            parse_config(minimal(tmp_path, extra=extra))
+
+        assert "classify.host" in str(refused.value)
+        assert "evil" not in str(refused.value)
+        assert "11434" not in str(refused.value)
+
+    @pytest.mark.parametrize("path", ["", "/", "/v1", "/ana%40exemplo/v1"])
+    @pytest.mark.parametrize(
+        "server",
+        ["127.0.0.1", "localhost", "LOCALHOST", "LocalHost:11434", "[::1]", "[::1]:11434"],
+    )
+    def test_every_spelling_of_this_machine_is_local(
+        self, tmp_path: Path, server: str, path: str
+    ) -> None:
+        """And the connection really goes there: `urllib` reads the same name."""
+        host = f"http://{server}{path}"
+        extra = f'\n[classify]\nprovider = "local"\nhost = "{host}"\n'
+        assert parse_config(minimal(tmp_path, extra=extra)).classify.host == host
+
+        request = urllib.request.Request(f"{host}/api/chat")
+        connection = http.client.HTTPConnection(request.host)
+        assert connection.host.lower() in {"127.0.0.1", "localhost", "::1"}
+
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "http://localhost.evil.example",
+            "http://127.0.0.1.evil.example:11434",
+            "http://evil.example/localhost",
+            "http://evil.example#localhost",
+            "http://evil.example?localhost:80",
+            "http://ｌocalhost",  # noqa: RUF001 — a full-width letter
+            "http://127.0.0.2",
+        ],
+    )
+    def test_a_name_that_only_resembles_this_machine_is_not_local(
+        self, tmp_path: Path, host: str
+    ) -> None:
+        extra = f'\n[classify]\nprovider = "local"\nhost = "{host}"\n'
+        with pytest.raises(ConfigError, match=r"classify"):
+            parse_config(minimal(tmp_path, extra=extra))
+
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "https://api.example.com",
+            "https://api.example.com:8443/v1",
+            "https://api.example.com/ana%40exemplo/v1",
+            "https://my_gateway.example/v1",
+            "https://modelo-açaí.example/v1",
+            "https://[2001:db8::1]:8443/v1",
+        ],
+    )
+    def test_an_ordinary_remote_address_is_accepted(self, tmp_path: Path, host: str) -> None:
+        extra = f'\n[classify]\nprovider = "remote"\nhost = "{host}"\n'
+        assert parse_config(minimal(tmp_path, extra=extra)).classify.host == host
 
     def test_the_key_variable_is_a_name_not_a_key(self, tmp_path: Path) -> None:
         extra = '\n[classify]\napi_key_env = "sk-not-a-variable-name"\n'
