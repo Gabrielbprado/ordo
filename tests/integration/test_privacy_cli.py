@@ -12,6 +12,8 @@ import errno
 import json
 import os
 import stat
+import subprocess
+import sys
 import textwrap
 from collections.abc import Iterator
 from dataclasses import replace
@@ -524,27 +526,34 @@ class TestExport:
         res_force = invoke(home, "export", "--output", str(existing), "--force")
         assert res_force.exit_code == 1
         assert existing.read_text(encoding="utf-8") == '{"previous": true}\n'
-        assert not list(home.glob(".existing.json.*.tmp"))
+        assert not list(home.glob(".ordo-export-*.tmp"))
 
         # Case 2: new file is not created and no temporary file is left behind.
         fresh = home / "fresh.json"
         res_fresh = invoke(home, "export", "--output", str(fresh))
         assert res_fresh.exit_code == 1
         assert not fresh.exists()
-        assert not list(home.glob(".fresh.json.*.tmp"))
+        assert not list(home.glob(".ordo-export-*.tmp"))
 
-    def test_unknown_home_tilde_exits_cleanly_without_traceback(
-        self, home: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setattr(
-            Path,
-            "expanduser",
-            lambda self: (_ for _ in ()).throw(RuntimeError("Could not determine home directory.")),
-        )
+    def test_unknown_home_tilde_exits_cleanly_without_traceback(self, home: Path) -> None:
         result = invoke(home, "export", "--output", "~nosuchuser/a.json")
         assert result.exit_code == 1
         assert "Traceback" not in result.stdout
         assert "Could not determine home directory" in result.stdout
+
+    def test_export_to_dev_stdout_in_pipe_works(self, home: Path) -> None:
+        if not Path("/dev/stdout").exists():
+            pytest.skip("/dev/stdout is not available on this platform")
+        env = {**os.environ, "HOME": str(home)}
+        proc = subprocess.run(
+            [sys.executable, "-m", "ordo.cli.main", "export", "--output", "/dev/stdout", "--force"],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert '"ordo_version"' in proc.stdout
 
     def test_export_through_symlink_updates_target_without_replacing_link(
         self, home: Path
