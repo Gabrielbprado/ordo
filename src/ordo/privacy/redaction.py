@@ -333,6 +333,14 @@ DEFAULT_DETECTORS: tuple[Detector, ...] = (
         reach=0,
     ),
     Detector(
+        name="address-credentials",
+        kind="TOKEN",
+        # The user name and password of an address.  Next to a server name with
+        # a dot in it they look like an e-mail; `https://key@intranet` does not.
+        pattern=re.compile(r"(?<=://)(?!\[[A-Z]+\]@)[^\s/?#<>\"]{1,1024}(?=@)"),
+        reach=0,
+    ),
+    Detector(
         name="cep",
         kind="CEP",
         # Hyphenated only.  A bare eight-digit run is a CEP exactly as often as

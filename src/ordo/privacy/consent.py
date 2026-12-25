@@ -43,6 +43,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from ordo.config.models import printable_host
 from ordo.errors import ConsentError
 from ordo.state import prepare_state_dir
 
@@ -283,7 +284,7 @@ def describe_mismatch(record: ConsentRecord | None, terms: ConsentTerms) -> str 
         ),
         (
             agreed.host != terms.host,
-            f"you agreed to send this to {agreed.host}, not {terms.host}",
+            _different_host(agreed.host, terms.host),
         ),
         (
             agreed.model != terms.model,
@@ -308,6 +309,17 @@ def describe_mismatch(record: ConsentRecord | None, terms: ConsentTerms) -> str 
         ),
     )
     return next((message for differs, message in differences if differs), None)
+
+
+def _different_host(agreed: str, configured: str) -> str:
+    """Which two addresses differ, without the secret one of them may hold."""
+    before, now = printable_host(agreed), printable_host(configured)
+    if before == now:
+        return (
+            f"the address you agreed to, {before}, also had a user name, a password "
+            "or a value after a '?' in it, which is not shown"
+        )
+    return f"you agreed to send this to {before}, not {now}"
 
 
 def _record_from(payload: dict[str, Any]) -> ConsentRecord:

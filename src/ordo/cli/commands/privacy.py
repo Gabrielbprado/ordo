@@ -36,6 +36,7 @@ from ordo import __version__
 from ordo.classify.layer import consent_terms
 from ordo.cli.context import AppContext
 from ordo.cli.render import console, error, warn
+from ordo.config.models import printable_host
 from ordo.journal.cache import ClassificationCache
 from ordo.journal.store import Journal, OperationRecord
 from ordo.privacy.consent import (
@@ -194,7 +195,7 @@ def _show_consent(context: AppContext) -> None:
         return
 
     console.print(f"Agreed at {record.granted_at}, under policy {record.policy_version}.")
-    console.print(f"  host  {record.terms.host}")
+    console.print(f"  host  {printable_host(record.terms.host)}")
     console.print(f"  model {record.terms.model}")
     console.print(f"  up to {record.terms.max_excerpt_chars} characters per file, redacted")
 
@@ -328,17 +329,21 @@ def _export_document(context: AppContext, *, redact: bool) -> dict[str, Any]:
 
 
 def _consent_json(record: ConsentRecord, *, redact: bool) -> dict[str, Any]:
-    """The consent record, without any credentials an old one has in its host.
+    """The consent record, without any secret an old one has in its host.
 
     The configuration refuses such a host now, but a record written before it
     did is still on disk.  The rest of the record is what the person chose, and
     says nothing about a document.
     """
     document = record.as_json()
-    credentials, found, address = record.terms.host.rpartition("@")
-    if redact and found:
-        scheme, _, _ = credentials.partition("://")
-        document["host"] = f"{scheme}://{placeholder_for('TOKEN')}@{address}"
+    host = printable_host(record.terms.host)
+    if redact and host != record.terms.host:
+        hidden = placeholder_for("TOKEN")
+        document["host"] = (
+            host.replace("://", f"://{hidden}@", 1)
+            if "@" in record.terms.host
+            else f"{host}?{hidden}"
+        )
     return document
 
 

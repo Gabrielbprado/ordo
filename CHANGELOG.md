@@ -295,9 +295,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   character**, in paths, reasons and errors. A run of spaces in those fields may
   come out as one. The short title a model gave a document is covered as well.
   Without `--redact` the export is unchanged.
-- **A `host` with a user name or password in it is refused.** The message says
-  where the key goes instead (`api_key_env`) and does not repeat the value. If a
-  consent record from before has one, `ordo export --redact` leaves it out.
+- **A `host` with a user name or password in it is refused, and so is one with a
+  `?` or a `#`.** The message says where the key goes instead (`api_key_env`) and
+  does not repeat the value. If a consent record from before has one, no command
+  prints it and `ordo export --redact` leaves it out.
+- **The user name and password in a web address are redacted** when the server
+  name has no dot in it too, as in `https://key@intranet`.
 - **An invisible character no longer hides personal data in a file name or in
   document metadata.** When redaction is on, both are cleaned the way the
   excerpt already was, before anything is looked for. The file on disk keeps its

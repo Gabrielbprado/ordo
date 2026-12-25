@@ -351,6 +351,7 @@ class TestExport:
             ("https://api.example.com/v1", "https://api.example.com/v1"),
             ("https://ana:segredo@api.example.com/v1", "https://[TOKEN]@api.example.com/v1"),
             ("https://ana:seg/re@do@intranet", "https://[TOKEN]@intranet"),
+            ("https://api.example.com/v1?key=segredo", "https://api.example.com/v1?[TOKEN]"),
         ],
     )
     def test_redact_leaves_out_credentials_in_an_old_consent_record(
@@ -365,6 +366,24 @@ class TestExport:
 
         assert redacted == complete | {"host": shown_as}
         assert complete["host"] == host
+
+    @pytest.mark.parametrize(
+        "host", ["https://ana:segredo@api.example.com/v1", "https://api.example.com/v1?k=segredo"]
+    )
+    @pytest.mark.parametrize("command", [["consent", "--show"], ["run", "{file}"], ["doctor"]])
+    def test_no_command_prints_the_secret_of_an_old_consent_record(
+        self, home: Path, host: str, command: list[str]
+    ) -> None:
+        terms = ConsentTerms(
+            provider="remote", host=host, model="gpt-4o-mini", max_excerpt_chars=4000
+        )
+        store_consent(home / "state", terms)
+        file = home / "Downloads" / "a.txt"
+        file.write_text("recibo", encoding="utf-8")
+        result = invoke(home, *(part.format(file=file) for part in command), extra=REMOTE)
+
+        assert "https://api.example.com/v1" in shown(result)
+        assert "segredo" not in shown(result) + result.output
 
     def _record_hidden(self, home: Path) -> None:
         """One operation and one remembered answer, in every free-text field.

@@ -42,6 +42,7 @@ __all__ = [
     "WatchFolder",
     "is_cloud_model",
     "is_loopback",
+    "printable_host",
 ]
 
 #: The destination every uncertain decision falls back to.  A user category
@@ -117,6 +118,23 @@ def is_loopback(host: str) -> bool:
     An address that cannot be used is not this machine.
     """
     return _server_name(host) in _LOOPBACK_HOSTS
+
+
+def printable_host(host: str) -> str:
+    """`host` without user name, password, or anything after a `?` or a `#`.
+
+    The configuration refuses such an address, but a consent record from before
+    it did can still hold one, and every message that names it is shown.
+    """
+    scheme, separator, rest = host.partition("://")
+    if not separator:
+        scheme, rest = "", host
+    credentials, _, address = rest.rpartition("@")
+    if "?" in credentials or "#" in credentials:
+        # A password with a `?` in it, or a value after the `?` with an `@`.
+        # Nothing says which, so neither side is shown.
+        address = "(not shown)"
+    return f"{scheme}{separator}{re.split('[?#]', address)[0]}"
 
 
 def is_cloud_model(name: str) -> bool:
@@ -439,14 +457,22 @@ class ClassifyConfig(_Strict):
         The host is printed, and it is written into the consent record, so a
         password in it would be too.  Any `@` counts, not only one before the
         first slash: a password may hold a slash of its own, and `localhost:x@`
-        in front of another machine's name reads as this one.  This check comes
-        first and does not repeat the value, because the next one does.
+        in front of another machine's name reads as this one.  A key can also
+        come after a `?`, where the path of the API would be glued to it.  These
+        checks come first and do not repeat the value, because the next one does.
         """
         if "@" in value:
             msg = (
                 "host must be the address alone, with no user name or password in it; "
                 "put the key in an environment variable and name it in api_key_env "
                 "(an '@' that belongs to the path is written %40)"
+            )
+            raise ValueError(msg)
+        if "?" in value or "#" in value:
+            msg = (
+                "host must be the address alone, with nothing after a '?' or a '#', "
+                "as in https://api.example.com/v1; put the key in an environment "
+                "variable and name it in api_key_env"
             )
             raise ValueError(msg)
         if not value.startswith(("http://", "https://")):

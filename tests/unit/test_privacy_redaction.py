@@ -160,6 +160,24 @@ class TestWhatIsRemoved:
         result = redactor.redact(f"E-mail {filler * 100}ana@exemplo.com")
         assert result.text.endswith(f"{filler}[EMAIL]")
 
+    @pytest.mark.parametrize(
+        ("text", "redacted"),
+        [
+            ("https://chave@servidor/v1", "https://[TOKEN]@servidor/v1"),
+            ("https://ana:segredo@servidor", "https://[TOKEN]@servidor"),
+            ("https://ana:se@gredo@servidor", "https://[TOKEN]@servidor"),
+            ("https://chave@localhost:8000/v1", "https://[TOKEN]@localhost:8000/v1"),
+            ("postgres://ana:segredo@banco/notas", "postgres://[TOKEN]@banco/notas"),
+            ("https://chave@api.example.com/v1", "https://[TOKEN]/v1"),
+        ],
+    )
+    def test_the_credentials_of_an_address(
+        self, redactor: Redactor, text: str, redacted: str
+    ) -> None:
+        """An e-mail needs a dot after the `@`, and a server name does not."""
+        assert redactor.redact(f"ver {text} fim").text == f"ver {redacted} fim"
+        assert redactor.redact(redactor.redact(text).text).text == redacted
+
 
 class TestWhatSurvives:
     """The false positives.  Each of these destroys meaning if redacted."""
@@ -246,6 +264,7 @@ class TestWhatSurvives:
             "git@ação:projeto",
             "joão@localhost",
             "https://exemplo.com/@josé.silva/publicação",
+            "https://exemplo.com/busca?autor=@ana e https://intranet/ @ana",
             "l'été, c'est d'où? 'não' é 'não'",
         ],
     )

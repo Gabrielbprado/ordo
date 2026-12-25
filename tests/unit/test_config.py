@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from ordo.config.loader import load_config, parse_config
-from ordo.config.models import CATEGORY_SLUG_PATTERN, TRIAGE_SLUG, Config
+from ordo.config.models import CATEGORY_SLUG_PATTERN, TRIAGE_SLUG, Config, printable_host
 from ordo.errors import ConfigError
 
 
@@ -498,6 +498,46 @@ class TestTheRemoteProvider:
 
         assert "classify.host" in str(refused.value)
         assert "segredo" not in str(refused.value)
+
+    @pytest.mark.parametrize("provider", ["local", "remote"])
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "https://api.example.com/v1?key=segredo",
+            "https://api.example.com/v1#segredo",
+            "http://localhost:11434/?segredo",
+            "api.example.com?key=segredo",
+        ],
+    )
+    def test_a_host_with_something_after_the_address_is_refused_without_repeating_it(
+        self, tmp_path: Path, provider: str, host: str
+    ) -> None:
+        extra = f'\n[classify]\nprovider = "{provider}"\nhost = "{host}"\n'
+        with pytest.raises(ConfigError, match=r"as in https://api\.example\.com/v1") as refused:
+            parse_config(minimal(tmp_path, extra=extra))
+
+        assert "classify.host" in str(refused.value)
+        assert "api_key_env" in str(refused.value)
+        assert "segredo" not in str(refused.value)
+
+    @pytest.mark.parametrize(
+        ("host", "shown"),
+        [
+            ("https://api.example.com:8443/v1", "https://api.example.com:8443/v1"),
+            ("http://[::1]:8000/v1", "http://[::1]:8000/v1"),
+            ("https://ana:segredo@api.example.com/v1", "https://api.example.com/v1"),
+            ("https://segredo@intranet", "https://intranet"),
+            ("https://ana:seg/re@do@intranet/v1", "https://intranet/v1"),
+            ("ana:segredo@intranet", "intranet"),
+            ("https://api.example.com/v1?key=segredo", "https://api.example.com/v1"),
+            ("https://api.example.com/v1#segredo", "https://api.example.com/v1"),
+            ("https://ana:segredo@intranet/v1?key=segredo", "https://intranet/v1"),
+            ("https://ana:se?gredo@intranet", "https://(not shown)"),
+            ("https://api.example.com/v1?key=se@gredo", "https://(not shown)"),
+        ],
+    )
+    def test_an_address_is_shown_without_its_secrets(self, host: str, shown: str) -> None:
+        assert printable_host(host) == shown
 
     @pytest.mark.parametrize("neighbours", ["true", "false"])
     @pytest.mark.parametrize("provider", ["local", "remote"])
