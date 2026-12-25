@@ -236,7 +236,10 @@ def reject_operation(record: OperationRecord, *, journal: Journal) -> ApprovalRe
             refusal=f"only a queued operation can be rejected; this one is {record.state}",
         )
 
-    journal.mark_rejected(record.id)
+    if not journal.mark_rejected(record.id):
+        return ApprovalResult(
+            record.id, outcome="refused", refusal="this operation is no longer queued"
+        )
     return ApprovalResult(record.id, outcome="rejected")
 
 
@@ -254,5 +257,8 @@ def requeue_operation(record: OperationRecord, *, journal: Journal) -> ApprovalR
             refusal=f"only a rejected operation can be requeued; this one is {record.state}",
         )
 
-    journal.mark_requeued(record.id)
+    if not journal.mark_requeued(record.id):
+        return ApprovalResult(
+            record.id, outcome="refused", refusal="this operation is no longer rejected"
+        )
     return ApprovalResult(record.id, outcome="requeued")

@@ -357,7 +357,8 @@ def _walk_queue(context: AppContext, queue: list[OperationRecord]) -> None:
             result = reject_operation(record, journal=context.journal)
             rejected += _report(result)
 
-    _summarize(len(queue), approved=approved, rejected=rejected)
+    remaining = context.journal.count_by_state().get("awaiting_approval", 0)
+    _summarize(remaining, approved=approved, rejected=rejected)
 
 
 def _ask(*, stale: str | None) -> str:
@@ -437,8 +438,7 @@ def _report(result: ApprovalResult) -> int:
     return int(result.settled)
 
 
-def _summarize(total: int, *, approved: int, rejected: int) -> None:
-    remaining = total - approved - rejected
+def _summarize(remaining: int, *, approved: int, rejected: int) -> None:
     console.print(f"\n{approved} approved, {rejected} rejected, {remaining} left in the queue.")
     if approved:
         console.print(Text("Everything approved is reversible with `ordo undo`.", style="dim"))
