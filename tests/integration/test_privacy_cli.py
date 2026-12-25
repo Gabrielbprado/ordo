@@ -331,6 +331,13 @@ class TestPurge:
         with Journal(home / "state" / "journal.sqlite3") as journal:
             assert [record.source_path.name for record in journal.recent()] == ["b.pdf"]
 
+    @pytest.mark.parametrize("days", ["99999999", "99999999999999"])
+    def test_a_period_too_long_is_refused(self, home: Path, days: str) -> None:
+        result = invoke(home, "purge", "--older-than", days, "--yes")
+
+        assert result.exit_code == 1
+        assert "the period is too long" in result.stdout
+
 
 class TestAPlanExpires:
     """What `ordo scan` shows without moving is recorded, and does not stay forever."""

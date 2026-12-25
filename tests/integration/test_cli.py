@@ -765,6 +765,12 @@ class TestHistoryExplainUndo:
         initialized(home)
         assert "cannot parse the period" in invoke_failing("undo", "--since", "ontem")
 
+    @pytest.mark.parametrize("command", ["undo", "history"])
+    @pytest.mark.parametrize("period", ["99999999d", "99999999999999h"])
+    def test_a_period_too_long_is_refused(self, home: Path, command: str, period: str) -> None:
+        initialized(home)
+        assert "the period is too long" in invoke_failing(command, "--since", period)
+
 
 class TestMarkupInWhatCameOutOfAFile:
     """Rich reads `[...]` as markup, and filenames are somebody else's to choose.
