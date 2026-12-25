@@ -20,6 +20,7 @@ from ordo.cli import render
 from ordo.cli.main import app, main
 from ordo.extract.runner import ExtractionOutcome, extract_text
 from ordo.journal.store import Journal, PlannedOperation
+from ordo.pipeline.planner import plan_operation
 
 #: How each is shown.
 NAMES = {
@@ -170,6 +171,34 @@ class TestAFile:
         assert "• #1 not undone: " in output
         assert f"/{NAMES[name]}; check its permissions" in output
 
+    def test_an_undo_that_finds_two_names(self, home: Path, name: str) -> None:
+        source = downloaded(home, name)
+        ordo("run", str(source))
+        [filed] = [path for path in (home / "Documents").rglob("*") if path.is_file()]
+        source.hardlink_to(filed)
+
+        output = ordo("undo", "--last", exit_code=1)
+
+        assert f"/Downloads/{NAMES[name]}, but " in output
+        assert f"/{filed.name} is still there. Both names" in output
+
+    def test_run_on_one_that_another_run_takes(
+        self, home: Path, name: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        source = downloaded(home, name)
+
+        def too_late(*args: Any, **kwargs: Any) -> Any:
+            monkeypatch.setattr("ordo.cli.commands.organize.plan_operation", plan_operation)
+            ordo("run", str(source))
+            return plan_operation(*args, **kwargs)
+
+        monkeypatch.setattr("ordo.cli.commands.organize.plan_operation", too_late)
+
+        output = ordo("run", str(source))
+
+        assert "another ordo run is taking care of " in output
+        assert f"/Downloads/{NAMES[name]}; nothing was done here." in output
+
     def test_run_on_one_that_is_skipped(self, home: Path, name: str) -> None:
         source = downloaded(home, f"{name}.part")
 
@@ -184,7 +213,12 @@ class TestAFile:
     def test_one_argument_too_many(self, home: Path, name: str) -> None:
         source = downloaded(home, name)
 
-        assert NAMES[name] in ordo("run", "a.txt", source.name, exit_code=2)
+        output = ordo("run", "a.txt", source.name, exit_code=2)
+
+        # Newer versions of typer spell these three themselves, as numbers.
+        for ours, typers in ((r"\n", r"\x0a"), (r"\r", r"\x0d"), (r"\t", r"\x09")):
+            output = output.replace(typers, ours)
+        assert NAMES[name] in output
 
     def test_the_queue(self, home: Path, name: str) -> None:
         set_mode(home, "assisted")
