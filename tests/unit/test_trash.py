@@ -13,6 +13,7 @@ import pytest
 
 from ordo import trash
 from ordo.errors import TrashError
+from ordo.safety import naming
 from ordo.safety.paths import numbered_variants, split_extension
 from ordo.trash import (
     info_path_for,
@@ -262,29 +263,19 @@ class TestRestoreKeepsWhatIsThere:
         assert trashed.read_text(encoding="utf-8") == "antigo"
         assert list(downloads.iterdir()) == [destination]
 
-    @pytest.mark.parametrize("save", ["over", "in place"])
-    def test_a_file_saved_once_the_name_is_claimed_is_kept(
-        self, save: str, downloads: Path, other_fs: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.usefixtures("no_hard_links")
+    def test_a_file_saved_at_the_last_moment_is_kept_without_hard_links(
+        self, downloads: Path, other_fs: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        def refuse(*_args: object, **_kwargs: object) -> None:
-            raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
-
         trashed = make_file(other_fs, "nota.pdf", "antigo")
         destination = downloads / "nota.pdf"
-        real_open = os.open
+        rename = naming._renameat2
 
-        # Between the claim and the look that follows it.
-        def claim_then_save(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
-            fd = real_open(path, flags, *args, **kwargs)
-            if path == destination and flags & os.O_EXCL:
-                if save == "over":
-                    make_file(downloads, "nota.pdf.part", "novo").replace(destination)
-                else:
-                    destination.write_text("novo", encoding="utf-8")
-            return fd
+        def save_then_rename(*args: Any) -> None:
+            destination.write_text("novo", encoding="utf-8")
+            rename(*args)
 
-        monkeypatch.setattr(os, "link", refuse)
-        monkeypatch.setattr(os, "open", claim_then_save)
+        monkeypatch.setattr(naming, "_renameat2", save_then_rename)
         with pytest.raises(TrashError, match="already there"):
             restore_from_trash(trashed, destination=destination)
 
@@ -292,19 +283,19 @@ class TestRestoreKeepsWhatIsThere:
         assert trashed.read_text(encoding="utf-8") == "antigo"
         assert list(downloads.iterdir()) == [destination]
 
-    def test_a_claimed_name_is_given_up_when_the_file_cannot_take_it(
-        self, downloads: Path, other_fs: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.usefixtures("no_hard_links")
+    def test_a_disk_that_could_overwrite_a_file_is_not_restored_to(
+        self, trashed: Path, downloads: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        def refuse(*_args: object, **_kwargs: object) -> None:
-            raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+        def refuse(*_args: object) -> None:
+            raise OSError(errno.EINVAL, os.strerror(errno.EINVAL))
 
-        trashed = make_file(other_fs, "nota.pdf", "antigo")
-        monkeypatch.setattr(os, "link", refuse)
-        monkeypatch.setattr(Path, "replace", refuse)
-        with pytest.raises(TrashError, match="cannot restore"):
+        monkeypatch.setattr(naming, "_renameat2", refuse)
+        with pytest.raises(TrashError, match="cannot guarantee"):
             restore_from_trash(trashed, destination=downloads / "nota.pdf")
 
         assert trashed.read_text(encoding="utf-8") == "antigo"
+        assert info_path_for(trashed).exists()
         assert list(downloads.iterdir()) == []
 
     @pytest.mark.usefixtures("_links")

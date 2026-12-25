@@ -21,6 +21,10 @@ from ordo.safety.fsops import hash_file
 
 CONTENT = "conteudo da nota fiscal"
 
+#: The steps in which these keep modification times.
+FAT_STEP = 2_000_000_000
+EXFAT_STEP = 10_000_000
+
 
 @pytest.fixture
 def workspace(tmp_path: Path) -> tuple[Path, Path]:
@@ -271,6 +275,29 @@ class TestFileSomebodyElseSavedThere:
         assert not undo_operation(stored, journal=journal).reversed_
         assert destination.read_text(encoding="utf-8") == CONTENT
 
+    def test_undo_does_not_take_a_copy_with_another_date(
+        self, journal: Journal, workspace: tuple[Path, Path]
+    ) -> None:
+        """Saved separately on a FAT disk, which rounds that date as well."""
+        downloads, documents = workspace
+        source, destination = downloads / "nota.pdf", documents / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        operation_id = pending_operation(journal, source, destination)
+        journal.mark_claimed(
+            operation_id, destination=destination, deduplicated=False, placed_inode=1
+        )
+        destination.write_text(CONTENT, encoding="utf-8")
+        rounded = source.stat().st_mtime_ns // FAT_STEP * FAT_STEP + FAT_STEP
+        os.utime(destination, ns=(rounded, rounded))
+        source.unlink()
+
+        reconcile(journal)
+
+        stored = journal.get(operation_id)
+        assert stored is not None
+        assert not undo_operation(stored, journal=journal).reversed_
+        assert destination.read_text(encoding="utf-8") == CONTENT
+
     def test_a_link_to_the_source_is_recognised_without_a_note(
         self, journal: Journal, workspace: tuple[Path, Path]
     ) -> None:
@@ -290,6 +317,37 @@ class TestFileSomebodyElseSavedThere:
         assert stored is not None
         assert undo_operation(stored, journal=journal).reversed_
         assert source.read_text(encoding="utf-8") == CONTENT
+
+
+class TestDiskThatNumbersItsFilesAnew:
+    """FAT and exFAT do, each time the disk is plugged in."""
+
+    @pytest.mark.parametrize("step", [FAT_STEP, EXFAT_STEP], ids=["FAT", "exFAT"])
+    def test_a_move_interrupted_before_that_can_still_be_undone(
+        self, journal: Journal, workspace: tuple[Path, Path], step: int
+    ) -> None:
+        downloads, documents = workspace
+        source, destination = downloads / "nota.pdf", documents / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        os.utime(source, ns=(1_700_000_001_987_654_321, 1_700_000_001_987_654_321))
+        operation_id = pending_operation(journal, source, destination)
+        place(journal, operation_id, destination)
+        source.unlink()
+        # The same file, as it looks after the disk was taken out and put back.
+        again = documents / "again"
+        again.write_text(CONTENT, encoding="utf-8")
+        rounded = 1_700_000_001_987_654_321 // step * step
+        os.utime(again, ns=(rounded, rounded))
+        again.replace(destination)
+
+        report = reconcile(journal)
+
+        assert len(report.completed) == 1
+        stored = journal.get(operation_id)
+        assert stored is not None
+        assert undo_operation(stored, journal=journal).reversed_
+        assert source.read_text(encoding="utf-8") == CONTENT
+        assert not destination.exists()
 
 
 class TestFileThatMayHaveBeenThereBefore:
@@ -445,6 +503,34 @@ class TestTemporaryFileSweep:
         assert fresh.exists()
         assert finished.exists()
         assert report.removed_temp_files == []
+
+    def test_a_folder_that_something_is_being_moved_into_waits(
+        self,
+        journal: Journal,
+        workspace: tuple[Path, Path],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """On FAT a finished copy looks as old as the original in every way."""
+        downloads, documents = workspace
+        for name in ("interrupted.pdf", "running.pdf"):
+            (downloads / name).write_text(name, encoding="utf-8")
+        pending_operation(journal, downloads / "interrupted.pdf", documents / "interrupted.pdf")
+        running = pending_operation(journal, downloads / "running.pdf", documents / "running.pdf")
+        copy = documents / ".ordo-tmp-running"
+        copy.write_text("running.pdf", encoding="utf-8")
+        later = time.time() + 7200
+
+        # What another process holding it looks like from here.
+        hold = Journal.hold
+        with monkeypatch.context() as patch:
+            patch.setattr(Journal, "hold", lambda self, row: row != running and hold(self, row))
+            report = reconcile(journal, now=later)
+
+        assert len(report.running) == 1
+        assert len(report.rolled_back) == 1
+        assert copy.exists()
+
+        assert reconcile(journal, now=later).removed_temp_files == [copy]
 
 
 class TestCleanJournal:

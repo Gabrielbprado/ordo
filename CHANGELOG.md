@@ -278,6 +278,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Files can be organized into, and inside, a USB stick or memory card.** Those
+  formatted as FAT or exFAT have no hard links, and moving a file there failed. Now
+  ordo renames instead, in a way that makes the kernel refuse a name that is
+  taken, so a file that is already there is still never overwritten. A disk that
+  cannot promise that is refused, and `ordo undo` no longer restores a file from
+  the trash to one either. `CONFIG.md` says which disks work.
+  ([#33](https://github.com/Gabrielbprado/ordo/issues/33))
+- **A file edited while it is copied to a trash on another disk stays.** An edit
+  that kept the size and the date of the file could go unnoticed, and be removed
+  with the original.
+  ([#33](https://github.com/Gabrielbprado/ordo/issues/33))
 - **An invisible character no longer keeps an accent apart from its letter.**
   Text read from a document has its invisible characters removed, and `a` and
   `´` with one between them stayed two characters instead of becoming `á`. The

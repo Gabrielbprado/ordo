@@ -1,10 +1,13 @@
 """Shared fixtures.
 
-Two matter here.  `other_fs`: several guarantees in ordo only hold if the
+Three matter here.  `other_fs`: several guarantees in ordo only hold if the
 cross-filesystem code path is exercised for real, and mocking `st_dev` would
 test the mock rather than the kernel.  `/dev/shm` is a tmpfs on every Linux
 system we target, including GitHub's runners, so it gives us a genuine second
 device without needing privileges to mount anything.
+
+`no_hard_links` is the exception: a FAT disk cannot be had without mounting one,
+so the one call that it refuses is made to fail the way it fails there.
 
 And `trash_mounts`, which every test gets: the trash code under test is the
 real one, and whoever runs the tests has a real trash too.  It keeps the two
@@ -13,6 +16,7 @@ apart.
 
 from __future__ import annotations
 
+import errno
 import os
 import tempfile
 from collections.abc import Iterator
@@ -63,6 +67,16 @@ def trash_mounts(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> It
         patch.setattr(trash, "_top_directory", top_of_a_test_mount)
         patch.setattr(trash, "_reserve", reserve_in_a_test_trash)
         yield mounts
+
+
+@pytest.fixture
+def no_hard_links(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse hard links, as FAT and exFAT do.  The rename that is left is real."""
+
+    def refuse(*_args: object, **_kwargs: object) -> NoReturn:
+        raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+
+    monkeypatch.setattr(os, "link", refuse)
 
 
 def _no_second_filesystem(reason: str) -> NoReturn:

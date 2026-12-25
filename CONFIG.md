@@ -79,13 +79,14 @@ A directory ordo watches. Declare as many as you like; each has its own limits.
 > final name (`curl -o relatorio.pdf`, `scp`) is not recognised, so its file can
 > be organized before it is complete. On the same disk nothing is lost: the tool
 > keeps writing into the same file under its new name. When the destination is
-> on another disk, ordo leaves the file where it is for as long as a program has
-> it open for writing, or if ordo cannot tell, as on some network folders or for
-> a file that belongs to another user. It cannot recognise a download that was
-> paused and closed its file, nor, on a folder mounted with `sshfs`, a program
-> running on another computer. A program that opens the file in the instant ordo
-> removes it is not noticed either. Do not run `ordo scan --apply` over a folder
-> while any of these applies.
+> on another disk, or on a USB stick or memory card in FAT or exFAT, ordo leaves
+> the file where it is for as long as a program has it open for writing, or if
+> ordo cannot tell, as on some network folders or for a file that belongs to
+> another user. It cannot recognise a download that was paused and closed its
+> file, nor, on a folder mounted with `sshfs`, a program running on another
+> computer. A program that opens the file in the instant ordo removes it is not
+> noticed either. Do not run `ordo scan --apply` over a folder while any of
+> these applies.
 
 Default `ignore_globs`:
 
@@ -142,6 +143,26 @@ Rejected destinations:
 
 Directories are created by `ordo init` and `ordo doctor` — never at runtime, and
 never from a classifier's answer.
+
+### Which disks work
+
+A destination can be on another disk than the watched folder, including a USB
+stick or a memory card. What matters is how it is formatted:
+
+| Format | As a destination |
+|---|---|
+| ext4, btrfs, xfs, or any other with hard links | Works. |
+| FAT (`vfat`) and exFAT, as most USB sticks and memory cards are | Works, needs Linux 4.9 or later. |
+| Neither hard links nor a rename that refuses to replace a file | Refused. The file stays where it is, and ordo says why. |
+
+The last row is about the promise that nothing is overwritten. On a disk like
+that, ordo could not keep it if another program saved a file under the same name
+at the last moment.
+
+FAT and exFAT number their files anew each time the disk is plugged in. If ordo
+was interrupted after it had copied a file there and before it removed the
+original, run `ordo doctor` before you take the disk out. Afterwards it can no
+longer tell that the copy is its own, so it keeps both.
 
 ## `[[rules]]`
 

@@ -43,6 +43,9 @@ _TEMP_GRACE_SECONDS = 3600
 
 _TEMP_PREFIX = ".ordo-tmp-"
 
+#: The steps in which FAT and exFAT keep modification times, rounded down.
+_FAT_MTIME_STEPS_NS = (2_000_000_000, 10_000_000)
+
 
 @dataclass(frozen=True, slots=True)
 class ReconcileResult:
@@ -92,9 +95,11 @@ def reconcile(
     """
     report = ReconcileReport()
     directories: set[Path] = set()
+    in_progress: set[Path] = set()
 
     for listed in journal.pending():
         if not journal.hold(listed.id):
+            in_progress.add(listed.planned_path.parent)
             report.running.append(
                 ReconcileResult(listed.id, "running", f"{listed.source_path} is being moved")
             )
@@ -108,7 +113,9 @@ def reconcile(
         finally:
             journal.release(listed.id)
 
-    for directory in directories:
+    # On FAT a finished copy looks as old as the original in every way, so a
+    # directory that something is being moved into has to wait.
+    for directory in directories - in_progress:
         report.removed_temp_files.extend(_sweep_temp_files(directory, now=now))
 
     return report
@@ -199,16 +206,37 @@ def _placed_copy(record: OperationRecord) -> tuple[Path, os.stat_result] | None:
     saved the same document under that name since.  It has to be the very file
     that was announced.  A row that does not say which one that was, or a
     filesystem that renumbers its files, proves nothing, and what is there is
-    then left alone, unless it is still one and the same file as the source.
+    then left alone, unless it is still one and the same file as the source or
+    can only be the source, moved.
     """
     if record.applied_path is None or record.deduplicated:
         return None
     found = _holds_content(record, record.applied_path)
     if found is None:
         return None
-    if found.st_ino != record.placed_inode and not _is_same_file(record.source_path, found):
+    if (
+        found.st_ino != record.placed_inode
+        and not _is_same_file(record.source_path, found)
+        and not _is_moved_source(record, found)
+    ):
         return None
     return record.applied_path, found
+
+
+def _is_moved_source(record: OperationRecord, found: os.stat_result) -> bool:
+    """Whether `found` is the source under its new name, going by its date.
+
+    For FAT and exFAT, which number their files anew each time the disk is
+    plugged in.  `found` has the recorded content, at a name that was free when
+    it was announced.  If the source is gone and its date is on `found`, rounded
+    the way those disks do it, then `found` was not saved there separately.
+    """
+    return (
+        record.placed_inode is not None
+        and not os.path.lexists(record.source_path)
+        and found.st_mtime_ns
+        in {record.mtime_ns - record.mtime_ns % step for step in _FAT_MTIME_STEPS_NS}
+    )
 
 
 def _is_same_file(path: Path, other: os.stat_result) -> bool:
