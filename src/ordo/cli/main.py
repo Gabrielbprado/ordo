@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
+from typer.core import TyperGroup
 
 from ordo import __version__
 from ordo.cli.commands.inspect import extract_command
@@ -22,9 +25,39 @@ from ordo.cli.commands.review import (
 from ordo.cli.commands.setup import doctor_command, init_command
 from ordo.cli.context import AppContext, resolve_state_dir
 from ordo.cli.render import console, error
-from ordo.errors import OrdoError, PrivilegeError
+from ordo.errors import ConfigError, OrdoError, PrivilegeError
+from ordo.visible import one_line
+
+
+@contextmanager
+def _quoting_visibly() -> Iterator[None]:
+    """Spell out what a mistake in the command line quotes from it.
+
+    Typer prints these itself, not through `console`.  `ordo run *` in a folder
+    with two files is enough for one of them to quote a name.
+    """
+    try:
+        yield
+    except Exception as exc:
+        format_message = getattr(exc, "format_message", None)
+        if format_message is not None:
+            message = one_line(format_message())
+            exc.format_message = lambda: message  # type: ignore[attr-defined]
+        raise
+
+
+class _Commands(TyperGroup):
+    def make_context(self, *args: Any, **kwargs: Any) -> Any:
+        with _quoting_visibly():
+            return super().make_context(*args, **kwargs)
+
+    def invoke(self, *args: Any, **kwargs: Any) -> Any:
+        with _quoting_visibly():
+            return super().invoke(*args, **kwargs)
+
 
 app = typer.Typer(
+    cls=_Commands,
     name="ordo",
     help="Safe, auditable, reversible automatic organization of downloaded files.",
     no_args_is_help=True,
@@ -282,7 +315,8 @@ def main() -> None:
     try:
         app()
     except OrdoError as exc:
-        error(str(exc))
+        # These two are laid out in lines, and spell out the names they quote.
+        error(str(exc), multiline=isinstance(exc, ConfigError | PrivilegeError))
         raise SystemExit(1) from exc
 
 

@@ -18,6 +18,7 @@ from pydantic_core import ErrorDetails
 from ordo.config.defaults import default_config_path
 from ordo.config.models import Config
 from ordo.errors import ConfigError
+from ordo.visible import one_line
 
 __all__ = ["default_config_path", "load_config", "parse_config", "render_validation_error"]
 
@@ -35,10 +36,10 @@ def load_config(path: Path | None = None) -> Config:
     try:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError as exc:
-        msg = f"no configuration at {path}\n\nRun `ordo init` to create one."
+        msg = f"no configuration at {one_line(str(path))}\n\nRun `ordo init` to create one."
         raise ConfigError(msg) from exc
     except OSError as exc:
-        msg = f"cannot read {path}: {exc.strerror}"
+        msg = f"cannot read {one_line(str(path))}: {exc.strerror}"
         raise ConfigError(msg) from exc
 
     return parse_config(raw, source=path)
@@ -46,7 +47,7 @@ def load_config(path: Path | None = None) -> Config:
 
 def parse_config(raw: str, *, source: Path | None = None) -> Config:
     """Validate TOML text, reporting errors against its line numbers."""
-    where = str(source) if source else "<config>"
+    where = one_line(str(source)) if source else "<config>"
     try:
         data = tomllib.loads(raw)
     except tomllib.TOMLDecodeError as exc:

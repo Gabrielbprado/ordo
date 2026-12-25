@@ -38,10 +38,18 @@ from ordo.privacy.retention import enforce_retention
 from ordo.safety.forbidden import forbidden_reason
 from ordo.safety.fsops import ensure_directory
 from ordo.trash import trash_root_for
+from ordo.visible import one_line
 
 __all__ = ["doctor_command", "init_command"]
 
 _USER_DIRS = Path(".config/user-dirs.dirs")
+
+
+class _FolderPrompt(Prompt):
+    """A question whose default is a path.  What it returns is the path as it is."""
+
+    def render_default(self, default: object) -> Text:
+        return Text(f"({one_line(str(default))})", "prompt.default")
 
 
 def xdg_user_dir(name: str, fallback: str, *, home: Path | None = None) -> Path:
@@ -95,9 +103,13 @@ def init_command(
     documents = xdg_user_dir("DOCUMENTS", "Documents", home=home)
 
     if not accept_defaults:
-        downloads = Path(Prompt.ask("Folder to watch", default=str(downloads))).expanduser()
+        downloads = Path(
+            _FolderPrompt.ask("Folder to watch", default=str(downloads), console=console)
+        ).expanduser()
         documents = Path(
-            Prompt.ask("Where organized files should go", default=str(documents))
+            _FolderPrompt.ask(
+                "Where organized files should go", default=str(documents), console=console
+            )
         ).expanduser()
 
     chosen = _choose_categories(documents, accept_defaults=accept_defaults)
@@ -114,12 +126,16 @@ def init_command(
 
     context.config_path.parent.mkdir(parents=True, exist_ok=True)
     context.config_path.write_text(body, encoding="utf-8")
-    console.print(styled("\n", ("✓", "green"), f" configuration written to {context.config_path}"))
+    console.print(
+        styled(
+            "\n", ("✓", "green"), f" configuration written to {one_line(str(context.config_path))}"
+        )
+    )
 
     try:
         config = load_config(context.config_path)
     except ConfigError as exc:  # pragma: no cover — the template is always valid
-        error(str(exc))
+        error(str(exc), multiline=True)
         raise typer.Exit(code=1) from exc
 
     created = _create_destinations(config.allowed_roots)
@@ -152,7 +168,7 @@ def _choose_categories(
     for slug, label, relative, description in SUGGESTED_CATEGORIES:
         destination = documents / relative
         if accept_defaults or Confirm.ask(
-            Text(f"  {label} → {destination}"), default=True, console=console
+            Text(one_line(f"  {label} → {destination}")), default=True, console=console
         ):
             chosen.append((slug, label, destination, description))
     return chosen
@@ -199,6 +215,8 @@ class Check:
     ok: bool
     detail: str
     fatal: bool = True
+    #: Whether `detail` is laid out in lines, rather than one that may quote a name.
+    multiline: bool = False
 
 
 def doctor_command(context: AppContext) -> None:
@@ -217,7 +235,8 @@ def doctor_command(context: AppContext) -> None:
             mark, style = "✗", "red"
         else:
             mark, style = "•", "yellow"
-        table.add_row(Text(mark, style=style), check.name, check.detail)
+        detail = check.detail if check.multiline else one_line(check.detail)
+        table.add_row(Text(mark, style=style), one_line(check.name), detail)
 
     console.print(table)
 
@@ -234,7 +253,7 @@ def _run_checks(context: AppContext) -> list[Check]:
     try:
         config = context.config
     except ConfigError as exc:
-        checks.append(Check("configuration", ok=False, detail=str(exc)))
+        checks.append(Check("configuration", ok=False, detail=str(exc), multiline=True))
         return checks
 
     checks.append(Check("configuration", ok=True, detail=f"{context.config_path} — valid"))

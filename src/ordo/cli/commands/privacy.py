@@ -60,6 +60,7 @@ from ordo.privacy.retention import (
     purge_everything,
     purge_older_than,
 )
+from ordo.visible import one_line, visible_json
 
 __all__ = ["consent_command", "export_command", "purge_command"]
 
@@ -112,7 +113,7 @@ def consent_command(
         raise typer.Exit(code=1)
 
     record = store_consent(state_dir, terms)
-    console.print(f"Recorded at {record.granted_at}, in {consent_path(state_dir)}.")
+    console.print(f"Recorded at {record.granted_at}, in {one_line(str(consent_path(state_dir)))}.")
     console.print(styled(("Withdraw it at any time with `ordo consent --revoke`.", "dim")))
 
 
@@ -175,8 +176,9 @@ def export_command(
 
     if output is None:
         # Plain `print`, as `ordo extract --json` does: this output is for
-        # another program, so it must be the bytes and nothing else.
-        print(rendered, end="")
+        # another program, so it must be the bytes and nothing else.  What a
+        # terminal would obey is escaped, which JSON reads back the same.
+        print(visible_json(rendered), end="")
         return
 
     output = output.expanduser()
@@ -191,7 +193,7 @@ def export_command(
         handle.write(rendered)
     output.chmod(0o600)
 
-    console.print(f"Wrote {output} ({len(rendered)} bytes, readable only by you).")
+    console.print(f"Wrote {one_line(str(output))} ({len(rendered)} bytes, readable only by you).")
     if not redact:
         warn("this file is not redacted. Use --redact before attaching it to a bug report.")
 
@@ -203,9 +205,11 @@ def _show_consent(context: AppContext) -> None:
         console.print("No consent record. A remote provider would refuse to run.")
         return
 
-    console.print(f"Agreed at {record.granted_at}, under policy {record.policy_version}.")
-    console.print(f"  host  {printable_host(record.terms.host)}")
-    console.print(f"  model {record.terms.model}")
+    console.print(
+        f"Agreed at {one_line(record.granted_at)}, under policy {one_line(record.policy_version)}."
+    )
+    console.print(f"  host  {one_line(printable_host(record.terms.host))}")
+    console.print(f"  model {one_line(record.terms.model)}")
     console.print(f"  up to {record.terms.max_excerpt_chars} characters per file, redacted")
 
     if context.config.classify.provider != "remote":
@@ -236,8 +240,8 @@ def _consent_panel(terms: ConsentTerms, api_key_env: str) -> Panel:
     lines.extend(
         [
             "",
-            f"  to      {terms.host}",
-            f"  model   {terms.model}",
+            f"  to      {one_line(terms.host)}",
+            f"  model   {one_line(terms.model)}",
             f"  at most {terms.max_excerpt_chars} characters of text per file",
             "",
             *([RELAY_NOTE, ""] if is_loopback(terms.host) else []),
@@ -250,7 +254,7 @@ def _consent_panel(terms: ConsentTerms, api_key_env: str) -> Panel:
             "above. Run `ordo extract --redact <file>` to see it for yourself first.",
             "",
             "What happens to it after that is that provider's policy, not ordo's.",
-            f"Your API key is read from ${api_key_env}, never from the config file.",
+            f"Your API key is read from ${one_line(api_key_env)}, never from the config file.",
         ]
     )
     return Panel(

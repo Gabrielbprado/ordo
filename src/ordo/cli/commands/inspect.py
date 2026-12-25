@@ -20,13 +20,14 @@ import typer
 from rich.text import Text
 
 from ordo.cli.context import AppContext
-from ordo.cli.render import console, error, extraction_panel, printable, styled
+from ordo.cli.render import console, error, extraction_panel, styled
 from ordo.errors import OrdoError
 from ordo.extract.base import ExtractLimits
 from ordo.extract.registry import build_registry
 from ordo.extract.runner import ExtractionOutcome, extract_text, limits_from_config
 from ordo.privacy.outbound import Outbound, prepare_outbound
 from ordo.privacy.redaction import Redactor
+from ordo.visible import decodable, printable, visible_json
 
 __all__ = ["extract_command"]
 
@@ -79,7 +80,8 @@ def extract_command(
         # Plain `print` rather than the rich console, for the same reason as
         # `--raw` below: this output is for another program, so it must be the
         # bytes and nothing else — no styling, no reflowing to the terminal.
-        print(json.dumps(_as_json(outcome, outbound), ensure_ascii=False))
+        # What a terminal would obey is escaped, which JSON reads back the same.
+        print(visible_json(json.dumps(_as_json(outcome, outbound), ensure_ascii=False)))
         if not outcome.succeeded:
             raise typer.Exit(code=1)
         return
@@ -99,7 +101,7 @@ def extract_command(
 
     console.print()
     # As `Text`, so that nothing in the document is coloured either.
-    console.print(Text(outcome.text.text if outbound is None else outbound.excerpt))
+    console.print(Text(printable(outcome.text.text if outbound is None else outbound.excerpt)))
     if outbound is not None:
         console.print()
         summary = outbound.summary or "nothing was recognised as personal data"
@@ -132,7 +134,7 @@ def _as_json(outcome: ExtractionOutcome, outbound: Outbound | None) -> dict[str,
     """One flat object, with the same keys whether or not it worked."""
     probe = outcome.probe
     payload: dict[str, object] = {
-        "path": printable(str(probe.path)),
+        "path": decodable(str(probe.path)),
         "size_bytes": probe.size_bytes,
         "media_type": probe.media_type,
         "declared_media_type": probe.declared_media_type,

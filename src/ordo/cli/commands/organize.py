@@ -15,7 +15,6 @@ from ordo.cli.render import (
     console,
     decision_panel,
     error,
-    printable,
     shorten,
     state_style,
     styled,
@@ -30,6 +29,7 @@ from ordo.pipeline.executor import execute
 from ordo.pipeline.planner import plan_operation, preview_operation
 from ordo.pipeline.router import may_still_change, route, should_consider
 from ordo.privacy.retention import enforce_retention
+from ordo.visible import one_line
 
 __all__ = ["run_command", "scan_command"]
 
@@ -244,7 +244,7 @@ def _scan_file(
         return None
     except (OrdoError, OSError) as exc:
         counts.failures += 1
-        return (printable(path.name), "—", Text("error", style="red"), str(exc))
+        return (path.name, "—", Text("error", style="red"), str(exc))
 
     result = execute(operation, journal=context.journal, config=config)
     destination = result.record.final_path
@@ -397,7 +397,7 @@ def _print_scan(
         table.add_column("state", no_wrap=True)
         table.add_column("destination", overflow="fold")
         for name, category, status, destination in rows:
-            table.add_row(Text(name), category, status, Text(destination))
+            table.add_row(Text(one_line(name)), category, status, Text(one_line(destination)))
         console.print(table)
 
     if skipped:
