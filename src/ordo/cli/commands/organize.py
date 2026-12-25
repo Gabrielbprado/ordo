@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from functools import partial
 from pathlib import Path
 
 import typer
@@ -25,14 +24,35 @@ from ordo.cli.render import (
 )
 from ordo.config.models import Config, WatchFolder
 from ordo.errors import HandledElsewhereError, OrdoError
-from ordo.pipeline.decision import FileCandidate
+from ordo.journal.store import Journal, PlannedOperation
+from ordo.pipeline.decision import Decision, FileCandidate
 from ordo.pipeline.executor import execute
-from ordo.pipeline.planner import plan_operation, preview_operation
-from ordo.pipeline.router import may_still_change, route, should_consider
+from ordo.pipeline.planner import PreviewOutcome, plan_operation, preview_operation
+from ordo.pipeline.router import SkipReason, may_still_change, route, should_consider
 from ordo.privacy.retention import enforce_retention
 from ordo.visible import one_line
 
-__all__ = ["run_command", "scan_command"]
+__all__ = [
+    "STILL_CHANGING",
+    "PlannedFile",
+    "folder_for",
+    "plan_file",
+    "preview_file",
+    "run_command",
+    "scan_command",
+]
+
+
+#: The code of a file left out because another program may not be done with it.
+STILL_CHANGING = "still_changing"
+
+
+@dataclass(frozen=True, slots=True)
+class PlannedFile:
+    """What should happen to one file, before anything is recorded or moved."""
+
+    decision: Decision
+    operation: PlannedOperation
 
 
 @dataclass
@@ -80,7 +100,7 @@ def _run(context: AppContext, path: Path, *, dry_run: bool, force: bool) -> None
     # its default is to act while `scan`'s default is to plan.  Only `scan` asks
     # `may_still_change`: a file somebody names is one they consider finished.
     if not force:
-        skip = should_consider(path, _folder_for(config, path.parent))
+        skip = should_consider(path, folder_for(config, path.parent))
         if skip is not None:
             context.journal.ensure_not_handled_elsewhere(path)
             warn(f"skipped {shorten(path)}: {skip.detail}")
@@ -176,7 +196,7 @@ def scan_command(
 
     config = context.config if apply else _shadowed(context.config)
     _apply_retention(context, config)
-    folder = _folder_for(config, directory)
+    folder = folder_for(config, directory)
     content = build_content_layer(config, context.journal, state_dir=context.state_dir)
 
     rows: list[tuple[str, str, Text, str]] = []
@@ -228,6 +248,63 @@ def scan_command(
     return counts.failures
 
 
+def plan_file(
+    path: Path,
+    *,
+    journal: Journal,
+    config: Config,
+    folder: WatchFolder,
+    content: ContentClassifier | None,
+) -> PlannedFile | SkipReason:
+    """Work out what should happen to one file, without recording or moving it.
+
+    Another scan that is moving the file makes it look changed, and then gone.
+    So whatever keeps a file from being moved here, `HandledElsewhereError` goes
+    first.
+    """
+    skip = should_consider(path, folder)
+    if skip is None and may_still_change(path, folder):
+        skip = SkipReason(STILL_CHANGING, "it may still be changing")
+    if skip is None:
+        # `from_path` stats the file again, so it belongs inside the guard: a
+        # file that vanishes between `should_consider` and here is one file to
+        # skip, not a reason to abandon the rest of the directory.
+        try:
+            candidate = FileCandidate.from_path(path)
+            outcome = route(candidate, config, content=content)
+            operation = plan_operation(
+                candidate, outcome.decision, config, content_hash=outcome.content_hash
+            )
+            return PlannedFile(outcome.decision, operation)
+        except FileNotFoundError:
+            skip = SkipReason("vanished", "it is not there any more")
+        except (OrdoError, OSError):
+            journal.ensure_not_handled_elsewhere(path)
+            raise
+    journal.ensure_not_handled_elsewhere(path)
+    return skip
+
+
+def preview_file(
+    operation: PlannedOperation,
+    *,
+    journal: Journal,
+    planned_targets: dict[Path, tuple[int, str]],
+) -> PreviewOutcome:
+    """Predict where a planned file would land, and reserve the name.
+
+    `planned_targets` holds what the files before it in the same plan would take.
+    """
+    try:
+        preview = preview_operation(operation, occupied=planned_targets)
+    except OrdoError:
+        journal.ensure_not_handled_elsewhere(operation.source_path)
+        raise
+    if preview.state != "in_use":
+        planned_targets[preview.final_path] = (operation.size_bytes, operation.content_hash)
+    return preview
+
+
 def _scan_file(
     path: Path,
     *,
@@ -239,41 +316,24 @@ def _scan_file(
     skipped: dict[str, int],
     counts: _ScanCounts,
 ) -> tuple[str, str, Text, str] | None:
-    """Process one file, and return its row in the table if it gets one.
-
-    Another scan that is moving the file makes it look changed, and then gone.
-    So whatever keeps a file from being moved here, `HandledElsewhereError` goes
-    first.
-    """
-    not_handled_elsewhere = partial(context.journal.ensure_not_handled_elsewhere, path)
-
-    skip = should_consider(path, folder)
-    if skip is not None:
-        not_handled_elsewhere()
-        skipped[skip.code] = skipped.get(skip.code, 0) + 1
-        return None
-    if may_still_change(path, folder):
-        not_handled_elsewhere()
-        counts.unfinished.append(path.name)
-        return None
-
-    # `from_path` stats the file again, so it belongs inside the guard: a
-    # file that vanishes between `should_consider` and here is one file to
-    # skip, not a reason to abandon the rest of the directory.
+    """Process one file, and return its row in the table if it gets one."""
     try:
-        candidate = FileCandidate.from_path(path)
-        outcome = route(candidate, config, content=content)
-        decision = outcome.decision
-        operation = plan_operation(candidate, decision, config, content_hash=outcome.content_hash)
-    except FileNotFoundError:
-        not_handled_elsewhere()
-        skipped["vanished"] = skipped.get("vanished", 0) + 1
-        return None
+        planned = plan_file(
+            path, journal=context.journal, config=config, folder=folder, content=content
+        )
+    except HandledElsewhereError:
+        raise
     except (OrdoError, OSError) as exc:
-        not_handled_elsewhere()
         counts.failures += 1
         return (path.name, "—", Text("error", style="red"), str(exc))
+    if isinstance(planned, SkipReason):
+        if planned.code == STILL_CHANGING:
+            counts.unfinished.append(path.name)
+        else:
+            skipped[planned.code] = skipped.get(planned.code, 0) + 1
+        return None
 
+    decision, operation = planned.decision, planned.operation
     result = execute(operation, journal=context.journal, config=config)
     destination = result.record.final_path
     reason = result.error
@@ -295,18 +355,16 @@ def _scan_file(
         state = result.record.state
         if state in ("planned", "awaiting_approval"):
             try:
-                preview = preview_operation(operation, occupied=planned_targets)
+                preview = preview_file(
+                    operation, journal=context.journal, planned_targets=planned_targets
+                )
+            except HandledElsewhereError:
+                raise
             except OrdoError as exc:
-                not_handled_elsewhere()
                 counts.failures += 1
                 return (path.name, decision.category, Text("error", style="red"), str(exc))
             destination = preview.final_path
             reason = preview.reason
-            if preview.state != "in_use":
-                planned_targets[destination] = (
-                    operation.size_bytes,
-                    operation.content_hash,
-                )
             if state == "planned":
                 state = preview.state
                 counts.in_place += state == "in_place"
@@ -390,7 +448,7 @@ def _print_next_step(
         )
 
 
-def _folder_for(config: Config, directory: Path) -> WatchFolder:
+def folder_for(config: Config, directory: Path) -> WatchFolder:
     """Find the watch entry covering `directory`, or synthesize one.
 
     Scanning a folder that is not watched is legitimate — that is how you tidy
