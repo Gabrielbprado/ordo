@@ -238,7 +238,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Common documents are filed by the words in them, with no model.** Receipts,
   bills, statements, contracts, identity documents and manuals, in Portuguese and
   English, right after `ordo init`. Your rules still come first, and what the
-  words do not settle goes to triage, or to the model if you turned one on.
+  words do not settle goes to triage, or to the model if you turned one on. A page is a
+  receipt only when it says that the payment was made and nothing on it says otherwise.
   `ordo explain` names the words that decided. In `auto` mode, files that used to
   wait in triage now go to their category folder. ordo now also reads documents while
   `[classify] enabled = false`, on this machine only, and a scanned PDF goes

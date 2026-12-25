@@ -29,30 +29,6 @@ Valor total do documento 1.230,00
 Banco / Agência arrecadadora 001 / 1234
 Data da arrecadação 18/11/2026
 """,
-    "tax-heading-second-pt": """
-Documento de Arrecadação do Simples Nacional
-COMPROVANTE DE RECOLHIMENTO
-CNPJ 12.345.678/0001-90     Razão social Padaria Sol Nascente
-Período de apuração outubro/2026
-Data de vencimento 20/11/2026
-Pagar este documento até 20/11/2026
-Valor total do documento R$ 412,50
-Informações da arrecadação
-Data do pagamento: 19/11/2026
-Banco/Agência 104 / 0321
-Valor pago R$ 412,50
-""",
-    "tax-extract-pt": """
-Extrato do DAS
-Documento de Arrecadação do Simples Nacional
-Nº do DAS 07.20.26300.7654321-0
-Período de apuração 10/2026       Data de vencimento 20/11/2026
-Principal 398,10   Multa 0,00   Juros 0,00   Total 398,10
-Valor total do documento R$ 398,10
-Informações de arrecadação do DAS gerado
-Data de arrecadação 20/11/2026
-Valor arrecadado R$ 398,10
-""",
     "vehicle-tax-pt": """
 BANCO MODELO S/A            18/01/2026 10:21:33
 COMPROVANTE DE PAGAMENTO DE IPVA
@@ -166,17 +142,6 @@ Total due 1,204.55
 Amount paid 1,204.55
 Date paid 12/02/2026
 """,
-    "tax-bill-heading-first-en": """
-Real Estate Tax Bill
-PAYMENT CONFIRMATION
-Parcel number 88-1204-7      Tax year 2026
-Assessed value 198,400
-Total amount due 986.10      Due by November 30, 2026
-Your payment has been processed
-Payment date: 11/21/2026
-Confirmation number 7741200
-Payment amount $986.10
-""",
     "council-tax-en": """
 Northbrook Borough Council
 Council Tax payment confirmation
@@ -200,17 +165,6 @@ Payment date 11/14/2026
 Payment amount $57.30
 Your payment has been posted to your account
 Confirmation number 90331
-""",
-    "invoice-en": """
-Hollis & Reed Joinery
-Confirmation of payment
-Invoice number 2041     Invoice date 3 November 2026
-Bill to: Priya Nair
-Fitted shelving, supply and fit   640.00
-Subtotal 640.00   VAT 128.00
-Invoice total £768.00
-Payment terms net 30, due by 3 December 2026
-We have received your payment of £768.00 on 20 November 2026 by bank transfer
 """,
     "rent-en": """
 Receipt for Rent Paid
@@ -404,6 +358,58 @@ Amount due £142.66        Please pay by 28 December 2026
 """,
 }
 
+#: Paid, and left in triage because an unpaid page can look the same.  The first three are
+#: headed as a bill, and what a bill says was paid may be the one before it.  The last has words
+#: of goods that ordo does not know, and an unknown word may be another way to say "not paid".
+PAID_AND_LEFT = {
+    "tax-heading-second-pt": """
+Documento de Arrecadação do Simples Nacional
+COMPROVANTE DE RECOLHIMENTO
+CNPJ 12.345.678/0001-90     Razão social Padaria Sol Nascente
+Período de apuração outubro/2026
+Data de vencimento 20/11/2026
+Pagar este documento até 20/11/2026
+Valor total do documento R$ 412,50
+Informações da arrecadação
+Data do pagamento: 19/11/2026
+Banco/Agência 104 / 0321
+Valor pago R$ 412,50
+""",
+    "tax-extract-pt": """
+Extrato do DAS
+Documento de Arrecadação do Simples Nacional
+Nº do DAS 07.20.26300.7654321-0
+Período de apuração 10/2026       Data de vencimento 20/11/2026
+Principal 398,10   Multa 0,00   Juros 0,00   Total 398,10
+Valor total do documento R$ 398,10
+Informações de arrecadação do DAS gerado
+Data de arrecadação 20/11/2026
+Valor arrecadado R$ 398,10
+""",
+    "tax-bill-heading-first-en": """
+Real Estate Tax Bill
+PAYMENT CONFIRMATION
+Parcel number 88-1204-7      Tax year 2026
+Assessed value 198,400
+Total amount due 986.10      Due by November 30, 2026
+Your payment has been processed
+Payment date: 11/21/2026
+Confirmation number 7741200
+Payment amount $986.10
+""",
+    "invoice-en": """
+Hollis & Reed Joinery
+Confirmation of payment
+Invoice number 2041     Invoice date 3 November 2026
+Bill to: Priya Nair
+Fitted shelving, supply and fit   640.00
+Subtotal 640.00   VAT 128.00
+Invoice total £768.00
+Payment terms net 30, due by 3 December 2026
+We have received your payment of £768.00 on 20 November 2026 by bank transfer
+""",
+}
+
 #: Neither: a payment only asked for, a slip nobody has filled in over the name of a bill, and a
 #: page that looks paid and does not say so well enough: a stamp, columns, a bad scan.
 IN_DOUBT = {
@@ -491,3 +497,8 @@ def test_a_bill_to_pay_that_speaks_of_receipts_is_a_bill(name: str) -> None:
 @pytest.mark.parametrize("name", IN_DOUBT)
 def test_a_payment_that_is_not_certain_is_left(name: str) -> None:
     assert read_words(IN_DOUBT[name]) is None
+
+
+@pytest.mark.parametrize("name", PAID_AND_LEFT)
+def test_a_paid_bill_that_may_be_an_unpaid_one_is_left(name: str) -> None:
+    assert read_words(PAID_AND_LEFT[name]) is None
