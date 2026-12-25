@@ -10,8 +10,9 @@ decision about it.  With a model on, its answers are remembered as they are for
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ordo.classify.layer import build_content_layer
@@ -23,18 +24,23 @@ from ordo.cli.commands.organize import (
 )
 from ordo.cli.render import shorten, source_label
 from ordo.config.loader import load_config
+from ordo.config.models import Config
 from ordo.errors import FileSystemError, HandledElsewhereError, OrdoError
-from ordo.journal.store import Journal
+from ordo.journal.store import Journal, PlannedOperation
 from ordo.pipeline.decision import Decision
 from ordo.pipeline.planner import PreviewOutcome
 from ordo.pipeline.router import SkipReason
 from ordo.privacy.retention import enforce_retention
+from ordo.safety.firefox import listed_once
 from ordo.visible import one_line
 
 __all__ = ["PlanRow", "PlanSummary", "plain", "plan_folder", "words"]
 
 #: Qt starts a new line at these two, which a terminal does not.
 _LINE_BREAKS = {0x2028: "\\u2028", 0x2029: "\\u2029"}
+
+#: What Reject does, at the end of the hint of every move it is offered for.
+_REJECT = "Reject leaves it where it is, and ordo remembers that."
 
 #: What a state means, for the ones whose name does not say why.
 _STATE_REASONS = {
@@ -67,6 +73,18 @@ class PlanRow:
     #: As in `ordo run`, for the details of one file.
     category: str = ""
     decided_by: str = ""
+    #: What Approve and Reject would do, or why there is nothing to approve.
+    hint: str = ""
+    #: The move the person can approve or reject, if there is one.
+    operation: PlannedOperation | None = None
+
+    def rejected(self) -> PlanRow:
+        """This row once the person has said no to its move."""
+        return replace(
+            self,
+            state="rejected",
+            hint=f"You rejected this move. {self.hint.removesuffix(_REJECT)}".rstrip(),
+        )
 
 
 @dataclass(slots=True)
@@ -109,7 +127,7 @@ def plan_folder(
 
     folder = folder_for(config, directory)
     planned_targets: dict[Path, tuple[int, str]] = {}
-    with Journal(journal_path) as journal:
+    with Journal(journal_path) as journal, listed_once(directory):
         content = build_content_layer(config, journal, state_dir=state_dir)
         if content is not None:
             # Answers of the model may be written below, so this is one of the
@@ -139,8 +157,12 @@ def plan_folder(
                         summary.skipped[planned.code] = summary.skipped.get(planned.code, 0) + 1
                     continue
                 decision = planned.decision
+                rejected = journal.standing_rejection(planned.operation) is not None
                 preview = preview_file(
-                    planned.operation, journal=journal, planned_targets=planned_targets
+                    planned.operation,
+                    journal=journal,
+                    # A move that was rejected keeps no name from the others.
+                    planned_targets=dict(planned_targets) if rejected else planned_targets,
                 )
             except HandledElsewhereError:
                 summary.elsewhere += 1
@@ -150,24 +172,59 @@ def plan_folder(
                 on_row(_left_alone(path, "error", str(exc)))
                 continue
             summary.files += 1
-            on_row(_row(path, decision, preview))
+            row = _row(path, decision, preview, planned.operation, config)
+            on_row(row.rejected() if rejected and row.operation is not None else row)
     return summary
 
 
 def _left_alone(path: Path, state: str, reason: str) -> PlanRow:
-    return PlanRow(plain(path.name), "", "", words(state), plain(reason))
+    reason = plain(reason)
+    return PlanRow(
+        plain(path.name),
+        "",
+        "",
+        words(state),
+        reason,
+        hint=f"There is no move to approve or reject: {reason}",
+    )
 
 
-def _row(path: Path, decision: Decision, preview: PreviewOutcome) -> PlanRow:
+def _row(
+    path: Path,
+    decision: Decision,
+    preview: PreviewOutcome,
+    operation: PlannedOperation,
+    config: Config,
+) -> PlanRow:
     if preview.state == "in_use":
         return _left_alone(path, preview.state, preview.reason or "")
+    new_name = plain(preview.final_path.name)
+    destination = plain(shorten(preview.final_path.parent))
     parts = (_STATE_REASONS.get(preview.state), decision.detail, decision.reasoning)
     return PlanRow(
         name=plain(path.name),
-        new_name=plain(preview.final_path.name),
-        destination=plain(shorten(preview.final_path.parent)),
+        new_name=new_name,
+        destination=destination,
         state=words(preview.state),
         reason=plain(" ".join(part for part in parts if part)),
         category=plain(decision.category),
         decided_by=source_label(decision.decided_by),
+        hint=_hint(preview, destination, new_name, config),
+        operation=None if preview.state == "in_place" else operation,
     )
+
+
+def _hint(preview: PreviewOutcome, destination: str, new_name: str, config: Config) -> str:
+    if preview.state == "in_place":
+        return "There is no move to approve or reject: it is already where it belongs."
+    trash = config.safety.duplicate_disposal == "trash"
+    gone = "puts this one in the trash" if trash else "deletes this one for good"
+    approve = f"Approve moves this file to {destination} as {new_name}."
+    if preview.state == "collision":
+        approve += " If the name is free by then, it gets no number."
+    elif preview.state == "duplicate":
+        if os.path.lexists(preview.final_path):
+            approve = f"The same file is already there, so Approve {gone}."
+        else:  # the same file is in this plan, and may not have been approved
+            approve += f" If the same file is there by then, Approve {gone}."
+    return f"{approve} {_REJECT}"

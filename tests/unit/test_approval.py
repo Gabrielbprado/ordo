@@ -7,17 +7,21 @@ below is about something that can have changed in between.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from ordo.config.loader import parse_config
 from ordo.config.models import Config
-from ordo.journal.store import Journal, OperationRecord
+from ordo.errors import HandledElsewhereError
+from ordo.journal.store import Journal, OperationRecord, PlannedOperation
 from ordo.pipeline.approval import (
     approve_operation,
+    approve_plan,
     reject_operation,
+    reject_plan,
     requeue_operation,
     stale_reason,
 )
@@ -83,16 +87,20 @@ def build_config(home: Path, *, imagens: str = "Imagens") -> Config:
     return parse_config(CONFIG.format(home=home, imagens=imagens))
 
 
-def queued(home: Path, journal: Journal, config: Config, name: str = "foto.png") -> OperationRecord:
-    """Put one file through the pipeline in assisted mode and return its row."""
+def planned(home: Path, config: Config, name: str = "foto.png") -> PlannedOperation:
+    """The plan for one new file, which nothing has recorded."""
     path = home / "Downloads" / name
     path.write_text("conteudo", encoding="utf-8")
     file_candidate = FileCandidate.from_path(path)
     outcome = route(file_candidate, config)
-    operation = plan_operation(
+    return plan_operation(
         file_candidate, outcome.decision, config, content_hash=outcome.content_hash
     )
-    result = execute(operation, journal=journal, config=config)
+
+
+def queued(home: Path, journal: Journal, config: Config, name: str = "foto.png") -> OperationRecord:
+    """Put one file through the pipeline in assisted mode and return its row."""
+    result = execute(planned(home, config, name), journal=journal, config=config)
     assert result.record.state == "awaiting_approval"
     return result.record
 
@@ -281,6 +289,131 @@ class TestApproving:
         assert result.final_path is not None
         assert result.final_path.parent == home / "Imagens"
         assert result.final_path.exists()
+
+
+def in_mode(config: Config, mode: str) -> Config:
+    return config.model_copy(update={"mode": mode})
+
+
+class TestAnsweringAboutAPlan:
+    """The window asks about a move that no mode has queued."""
+
+    @pytest.mark.parametrize("mode", ["shadow", "assisted", "auto"])
+    def test_approving_moves_the_file_in_every_mode_and_can_be_undone(
+        self, home: Path, journal: Journal, mode: str
+    ) -> None:
+        config = in_mode(build_config(home), mode)
+        operation = planned(home, config)
+
+        result = approve_plan(operation, journal=journal, config=config)
+
+        assert result.outcome == "applied"
+        assert result.operation_id is not None
+        record = journal.get(result.operation_id)
+        assert record is not None and record.state == "applied"
+        assert record.mode == "assisted", "a person was asked"
+        assert record.final_path.read_text(encoding="utf-8") == "conteudo"
+        assert undo_operation(record, journal=journal).reversed_
+        assert operation.source_path.exists()
+        assert config.mode == mode
+
+    @pytest.mark.parametrize(
+        ("change", "said"),
+        [
+            (lambda path: path.unlink(), "no longer there"),
+            (lambda path: path.write_text("oetnudoc"), "has changed since ordo planned this"),
+            (lambda path: path.write_text("outra coisa"), "has changed since ordo planned this"),
+        ],
+    )
+    def test_a_refusal_records_nothing(
+        self, home: Path, journal: Journal, change: Callable[[Path], object], said: str
+    ) -> None:
+        config = in_mode(build_config(home), "shadow")
+        operation = planned(home, config)
+        change(operation.source_path)
+
+        result = approve_plan(operation, journal=journal, config=config)
+
+        assert result.outcome == "refused"
+        assert result.refusal is not None and said in result.refusal
+        assert result.operation_id is None
+        assert journal.count_by_state() == {}
+        assert not (home / "Imagens").exists()
+
+    def test_a_destination_outside_the_allowed_folders_is_refused(
+        self, home: Path, journal: Journal
+    ) -> None:
+        config = build_config(home)
+        operation = planned(home, config)
+        moved = build_config(home, imagens="Fotos")
+
+        result = approve_plan(operation, journal=journal, config=moved)
+
+        assert result.outcome == "refused"
+        assert operation.source_path.exists()
+        assert journal.count_by_state() == {}
+
+    def test_an_answer_settles_the_question_that_was_queued(
+        self, home: Path, journal: Journal
+    ) -> None:
+        config = build_config(home)
+        operations = [planned(home, config, name) for name in ("a.png", "b.png")]
+        rows = [execute(each, journal=journal, config=config).record for each in operations]
+
+        approved = approve_plan(operations[0], journal=journal, config=config)
+        rejected = reject_plan(operations[1], journal=journal, config=config)
+
+        assert [approved.operation_id, rejected.operation_id] == [row.id for row in rows]
+        assert journal.count_by_state() == {"applied": 1, "rejected": 1}
+
+    def test_a_rejection_is_remembered_and_can_be_taken_back(
+        self, home: Path, journal: Journal
+    ) -> None:
+        config = in_mode(build_config(home), "shadow")
+        operation = planned(home, config)
+
+        first = reject_plan(operation, journal=journal, config=config)
+        again = reject_plan(operation, journal=journal, config=config)
+
+        assert first.outcome == again.outcome == "rejected"
+        assert first.operation_id == again.operation_id
+        assert operation.source_path.exists()
+        asked = execute(operation, journal=journal, config=in_mode(config, "assisted"))
+        assert asked.record.state == "rejected", "assisted mode does not ask again"
+
+        assert approve_plan(operation, journal=journal, config=config).outcome == "applied"
+        assert journal.count_by_state() == {"applied": 1}
+
+    def test_a_file_that_another_process_is_moving_is_left_to_it(
+        self, home: Path, journal: Journal, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        config = build_config(home)
+        operation = planned(home, config)
+
+        def taken(_self: Journal, source: Path) -> None:
+            raise HandledElsewhereError(str(source))
+
+        monkeypatch.setattr(Journal, "ensure_not_handled_elsewhere", taken)
+        with pytest.raises(HandledElsewhereError):
+            approve_plan(operation, journal=journal, config=config)
+        assert operation.source_path.exists()
+        assert journal.count_by_state() == {}
+
+    def test_the_reasoning_of_a_model_is_kept_only_when_asked_to(
+        self, home: Path, journal: Journal
+    ) -> None:
+        config = build_config(home)
+        for name, keep in (("a.png", True), ("b.png", False)):
+            privacy = config.privacy.model_copy(update={"keep_reasoning": keep})
+            result = approve_plan(
+                replace(planned(home, config, name), reasoning="a palm tree"),
+                journal=journal,
+                config=config.model_copy(update={"privacy": privacy}),
+            )
+            assert result.operation_id is not None
+            record = journal.get(result.operation_id)
+            assert record is not None
+            assert record.reasoning == ("a palm tree" if keep else "")
 
 
 class TestStaleReason:

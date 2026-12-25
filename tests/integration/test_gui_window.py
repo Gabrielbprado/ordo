@@ -23,14 +23,17 @@ pytest.importorskip("PySide6.QtWidgets", exc_type=ModuleNotFoundError)
 
 from PySide6.QtCore import QEventLoop, Qt, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QWidget
+from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QPushButton, QWidget
 
 from ordo.cli.commands import organize
 from ordo.cli.context import AppContext
 from ordo.cli.main import app
 from ordo.gui import plan
+from ordo.gui import window as window_module
+from ordo.gui.settle import settle
 from ordo.gui.window import PlanWindow, create_application
 from ordo.journal.store import Journal
+from ordo.safety import firefox
 
 #: Nothing listens there, so a model that is on fails at once.
 CLOSED = "http://127.0.0.1:1"
@@ -138,6 +141,24 @@ def edit_config(home: Path, *changes: tuple[str, str]) -> None:
         assert old in body
         body = body.replace(old, new)
     config.write_text(body, encoding="utf-8")
+
+
+def history() -> dict[str, int]:
+    with Journal(AppContext().journal_path) as journal:
+        return journal.count_by_state()
+
+
+def select(window: PlanWindow, name: str) -> None:
+    window.table.selectRow([row[0] for row in table(window)].index(name))
+
+
+def answer(window: PlanWindow, name: str, key: Qt.Key) -> tuple[str, ...]:
+    """Approve (`Key_A`) or reject (`Key_R`) the move of `name`, and return its row."""
+    select(window, name)
+    said = window.status.text()
+    QTest.keyClick(window, key, Qt.KeyboardModifier.AltModifier)
+    until(lambda: window.status.text() != said and not window.busy)
+    return next(row for row in table(window) if row[0] == name)
 
 
 class TestThePlan:
@@ -375,7 +396,7 @@ class TestWhileItWorks:
         assert slow.files == 1
         assert "Cancelled, so the plan is not complete." in window.status.text()
         assert window.choose.isEnabled()
-        assert not window.cancel.isEnabled()
+        assert not window.cancel.isVisible()
 
     def test_closing_hides_it_at_once_and_ends_after_the_file(
         self, window: PlanWindow, home: Path, slow: _SlowFiles
@@ -390,6 +411,360 @@ class TestWhileItWorks:
         slow.go_on.set()
         assert window.wait(int(PATIENCE * 1000))
         assert slow.files == 1
+
+
+class TestApprovingAndRejecting:
+    @pytest.mark.parametrize("mode", ["shadow", "assisted", "auto"])
+    def test_approving_moves_that_file_only_and_the_terminal_undoes_it(
+        self, window: PlanWindow, home: Path, mode: str
+    ) -> None:
+        edit_config(home, ('mode = "shadow"', f'mode = "{mode}"'))
+        config = (home / ".config" / "ordo" / "config.toml").read_bytes()
+        downloads = invented(home)
+        before = tree(downloads)
+        shown(window, downloads)
+
+        row = answer(window, "setup.deb", Qt.Key.Key_A)
+
+        assert row[3] == "moved"
+        moved = Path(row[2].replace("~", str(home))) / row[1]
+        assert moved.read_text(encoding="utf-8") == "setup.deb"
+        assert tree(downloads) == {k: v for k, v in before.items() if k != "setup.deb"}
+        assert history() == {"applied": 1}
+        assert (home / ".config" / "ordo" / "config.toml").read_bytes() == config
+        assert "ordo undo 1 " in window.status.text()
+        assert "setup.deb" in invoke("history")
+        assert not window.approve.isEnabled()
+
+        invoke("undo", "1")
+
+        assert tree(downloads) == before
+        assert history() == {"undone": 1}
+
+    def test_a_move_that_was_queued_leaves_the_queue(self, window: PlanWindow, home: Path) -> None:
+        edit_config(home, ('mode = "shadow"', 'mode = "assisted"'))
+        downloads = invented(home)
+        invoke("scan", str(downloads), "--apply")
+        assert history() == {"awaiting_approval": 6}
+        shown(window, downloads)
+
+        answer(window, "setup.deb", Qt.Key.Key_A)
+        answer(window, "copy.png", Qt.Key.Key_R)
+
+        assert history() == {"awaiting_approval": 4, "applied": 1, "rejected": 1}
+
+    def test_a_rejection_is_remembered_here_and_in_the_terminal(
+        self, window: PlanWindow, home: Path
+    ) -> None:
+        downloads = invented(home)
+        before = tree(downloads)
+        shown(window, downloads)
+
+        assert answer(window, "setup.deb", Qt.Key.Key_R)[3] == "rejected"
+        assert tree(downloads) == before
+        assert "stays where it is" in window.status.text()
+
+        states = {row[0]: row[3] for row in shown(window, downloads)}
+        assert [name for name, state in states.items() if state == "rejected"] == ["setup.deb"]
+        select(window, "setup.deb")
+        assert not window.reject.isEnabled()
+        assert "You rejected this move." in window.hint.text()
+        edit_config(home, ('mode = "shadow"', 'mode = "assisted"'))
+        assert "1 file(s) you rejected earlier" in invoke("scan", str(downloads), "--apply")
+
+        # The person may change their mind.
+        assert answer(window, "setup.deb", Qt.Key.Key_A)[3] == "moved"
+        assert not (downloads / "setup.deb").exists()
+        assert "rejected" not in history()
+
+    def test_in_auto_mode_it_says_that_a_rejection_does_not_bind_scan(
+        self, window: PlanWindow, home: Path
+    ) -> None:
+        edit_config(home, ('mode = "shadow"', 'mode = "auto"'))
+        shown(window, invented(home))
+        answer(window, "setup.deb", Qt.Key.Key_R)
+        assert "ordo scan --apply moves it anyway" in window.status.text()
+
+    @pytest.mark.parametrize(
+        ("change", "said"),
+        [
+            (lambda path: path.write_text("SETUP.DEB"), "it has changed since ordo planned this"),
+            (lambda path: path.write_text("longer than before"), "it has changed since"),
+            (lambda path: path.unlink(), "it is no longer there"),
+            (lambda path: (path.unlink(), path.symlink_to("copy.png")), "it is now a symlink"),
+        ],
+    )
+    def test_a_file_that_is_not_the_one_of_the_plan_stays(
+        self, window: PlanWindow, home: Path, change: Callable[[Path], object], said: str
+    ) -> None:
+        downloads = invented(home)
+        shown(window, downloads)
+        change(downloads / "setup.deb")
+        before = tree(home / "Downloads")
+
+        row = answer(window, "setup.deb", Qt.Key.Key_A)
+
+        assert row[3] == "not moved"
+        assert window.status.text().startswith(f"setup.deb was not moved: {said}")
+        assert tree(downloads) == before
+        assert history() == {}
+        assert window.isVisible()
+
+    def test_a_file_that_is_still_being_written_stays_until_it_is_done(
+        self, window: PlanWindow, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        downloads = invented(home)
+        shown(window, downloads)
+        with monkeypatch.context() as now:
+            now.setattr("ordo.pipeline.router.time_ns", time.time_ns)
+            assert answer(window, "setup.deb", Qt.Key.Key_A)[3] == "not moved"
+        assert "it may still be changing" in window.status.text()
+        assert (downloads / "setup.deb").exists()
+        assert history() == {}
+
+        assert answer(window, "setup.deb", Qt.Key.Key_A)[3] == "moved"
+
+    def test_another_file_with_the_name_stays_and_the_real_name_is_shown(
+        self, window: PlanWindow, home: Path
+    ) -> None:
+        downloads = invented(home)
+        planned = {row[0]: row for row in shown(window, downloads)}["setup.deb"]
+        taken = Path(planned[2].replace("~", str(home))) / planned[1]
+        taken.parent.mkdir(parents=True, exist_ok=True)
+        taken.write_text("somebody else's", encoding="utf-8")
+
+        row = answer(window, "setup.deb", Qt.Key.Key_A)
+
+        assert taken.read_text(encoding="utf-8") == "somebody else's"
+        assert row[1] != planned[1]
+        assert (taken.parent / row[1]).read_text(encoding="utf-8") == "setup.deb"
+        assert row[1] in window.status.text()
+
+    def test_the_same_file_at_the_destination_sends_this_one_to_the_trash(
+        self, window: PlanWindow, home: Path
+    ) -> None:
+        downloads = invented(home)
+        planned = {row[0]: row for row in shown(window, downloads)}["setup.deb"]
+        there = Path(planned[2].replace("~", str(home))) / planned[1]
+        there.parent.mkdir(parents=True, exist_ok=True)
+        there.write_text("setup.deb", encoding="utf-8")
+        shown(window, downloads)
+        select(window, "setup.deb")
+        assert "Approve puts this one in the trash" in window.hint.text()
+
+        answer(window, "setup.deb", Qt.Key.Key_A)
+
+        assert "went to the trash" in window.status.text()
+        assert not (downloads / "setup.deb").exists()
+        invoke("undo", "--last")
+        assert (downloads / "setup.deb").exists()
+        assert there.exists()
+
+    def test_a_copy_in_the_same_plan_is_not_said_to_be_there_already(
+        self, window: PlanWindow, home: Path
+    ) -> None:
+        downloads = home / "Downloads"
+        for name in ("a (1).png", "a 1.png"):
+            (downloads / name).write_text("same", encoding="utf-8")
+        shown(window, downloads)
+        select(window, "a 1.png")
+        assert window.hint.text().startswith("Approve moves this file to ")
+        assert "Approve puts this one in the trash" in window.hint.text()
+
+    def test_a_copy_that_would_be_deleted_for_good_is_announced(
+        self, window: PlanWindow, home: Path
+    ) -> None:
+        edit_config(home, ('duplicate_disposal = "trash"', 'duplicate_disposal = "unlink"'))
+        downloads = home / "Downloads"
+        for name in ("a (1).png", "a 1.png"):
+            (downloads / name).write_text("same", encoding="utf-8")
+        shown(window, downloads)
+        answer(window, "a (1).png", Qt.Key.Key_A)
+        shown(window, downloads)
+        assert "Approve deletes this one for good" in window.hint.text()
+
+        answer(window, "a 1.png", Qt.Key.Key_A)
+
+        assert "was deleted, as your configuration says" in window.status.text()
+        assert "undo" not in window.status.text()
+
+    def test_the_configuration_of_now_decides_what_is_allowed(
+        self, window: PlanWindow, home: Path
+    ) -> None:
+        downloads = invented(home)
+        planned = {row[0]: row for row in shown(window, downloads)}["setup.deb"]
+        edit_config(home, (f'"{planned[2]}"', '"~/Elsewhere"'))
+
+        assert answer(window, "setup.deb", Qt.Key.Key_A)[3] == "not moved"
+
+        assert "now goes to" in window.status.text()
+        assert (downloads / "setup.deb").exists()
+
+    def test_a_configuration_that_broke_meanwhile_moves_nothing(
+        self, window: PlanWindow, home: Path
+    ) -> None:
+        downloads = invented(home)
+        before = tree(downloads)
+        rows = shown(window, downloads)
+        (home / ".config" / "ordo" / "config.toml").write_text("mode = [", encoding="utf-8")
+
+        answer(window, "setup.deb", Qt.Key.Key_A)
+
+        assert "is not valid TOML" in window.status.text()
+        assert tree(downloads) == before
+        assert table(window) == rows
+        assert window.approve.isEnabled()
+
+    def test_a_mistake_in_ordo_does_not_leave_the_window_waiting(
+        self,
+        window: PlanWindow,
+        home: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capfd: pytest.CaptureFixture[str],
+    ) -> None:
+        def broken(*_args: object, **_kwargs: object) -> None:
+            raise ZeroDivisionError
+
+        shown(window, invented(home))
+        monkeypatch.setattr(window_module, "settle", broken)
+        answer(window, "setup.deb", Qt.Key.Key_A)
+        assert "Something went wrong inside ordo" in window.status.text()
+        assert "ZeroDivisionError" in capfd.readouterr().err
+        assert window.choose.isEnabled()
+
+    def test_a_folder_is_listed_once_for_all_of_its_empty_files(
+        self, window: PlanWindow, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for number in range(5):
+            (home / "Downloads" / f"{number}.pdf").touch()
+        listed: list[Path] = []
+        real = firefox._reserved_in
+        monkeypatch.setattr(
+            firefox, "_reserved_in", lambda folder: (listed.append(folder), real(folder))[1]
+        )
+        assert len(shown(window, home / "Downloads")) == 5
+        assert listed == [home / "Downloads"]
+
+
+class TestTheButtons:
+    def test_they_say_why_they_are_off(
+        self, window: PlanWindow, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def off(reason: str) -> bool:
+            return (
+                not window.approve.isEnabled()
+                and not window.reject.isEnabled()
+                and window.hint.isVisible()
+                and reason in window.hint.text()
+                and window.approve.accessibleDescription() == window.hint.text()
+                and window.reject.accessibleDescription() == window.hint.text()
+            )
+
+        assert off("there is no plan")
+
+        slow = _SlowFiles(monkeypatch)
+        downloads = invented(home)
+        window.show_plan(downloads)
+        assert off("until the plan is complete")
+        slow.go_on.set()
+        until(lambda: not window.busy)
+        assert window.approve.isEnabled()
+        assert window.reject.isEnabled()
+
+        with monkeypatch.context() as now:
+            now.setattr("ordo.pipeline.router.time_ns", time.time_ns)
+            shown(window, downloads)
+        assert off("it may still be changing")
+
+        shown(window, downloads)
+        row = answer(window, "copy.png", Qt.Key.Key_A)
+        assert off("This file was moved.")
+
+        edit_config(home, ("rename = true", "rename = false"))
+        shown(window, Path(row[2].replace("~", str(home))))
+        assert off("already where it belongs")
+
+    def test_one_answers_about_the_file_selected_when_it_was_pressed(
+        self, window: PlanWindow, home: Path
+    ) -> None:
+        """With its Alt key, Qt clicks a button a moment after pressing it."""
+        rows = shown(window, invented(home))
+        window.table.selectRow(0)
+
+        QTest.keyClick(window, Qt.Key.Key_A, Qt.KeyboardModifier.AltModifier)
+        QTest.keyClick(window.table, Qt.Key.Key_Down)
+
+        until(lambda: "Moved" in window.status.text())
+        until(lambda: not window.busy)
+        assert [row[3] == "moved" for row in table(window)] == [True] + [False] * (len(rows) - 1)
+        assert window.table.currentIndex().row() == 1
+        assert window.approve.isEnabled()
+
+    def test_there_is_none_for_all_of_the_files(self, window: PlanWindow) -> None:
+        texts = {button.text() for button in window.findChildren(QPushButton)}
+        assert texts == {"Choose &folder…", "&Cancel", "&Approve", "&Reject"}
+
+
+class _SlowMove:
+    """`settle`, waiting to be let go."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.started = threading.Event()
+        self.go_on = threading.Event()
+        monkeypatch.setattr(window_module, "settle", self)
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        self.started.set()
+        assert self.go_on.wait(PATIENCE)
+        return settle(*args, **kwargs)
+
+
+class TestWhileItMoves:
+    @pytest.fixture
+    def slow(self, monkeypatch: pytest.MonkeyPatch) -> Iterator[_SlowMove]:
+        slow = _SlowMove(monkeypatch)
+        yield slow
+        slow.go_on.set()
+
+    def test_the_window_keeps_answering_and_takes_one_at_a_time(
+        self, window: PlanWindow, home: Path, slow: _SlowMove
+    ) -> None:
+        downloads = invented(home)
+        rows = shown(window, downloads)
+        window.table.selectRow(0)
+        QTest.mouseClick(window.approve, Qt.MouseButton.LeftButton)
+        until(slow.started.is_set)
+
+        assert window.status.text() == f"Checking and moving {rows[0][0]}…"
+        assert not window.approve.isEnabled()
+        assert not window.choose.isEnabled()
+        assert window.hint.text() == f"The buttons are off until ordo is done with {rows[0][0]}."
+        QTest.keyClick(window.table, Qt.Key.Key_Down)
+        assert window.details.toPlainText().startswith(f"File: {rows[1][0]}\n")
+        QTest.mouseClick(window.approve, Qt.MouseButton.LeftButton)
+        window.show_plan(home)
+        assert window.folder.text() == "~/Downloads"
+        slow.go_on.set()
+        until(lambda: not window.busy)
+        assert history() == {"applied": 1}
+        assert window.approve.isEnabled()
+
+    def test_closing_hides_it_at_once_and_the_move_is_finished(
+        self, window: PlanWindow, home: Path, slow: _SlowMove
+    ) -> None:
+        downloads = invented(home)
+        shown(window, downloads)
+        select(window, "setup.deb")
+        QTest.keyClick(window, Qt.Key.Key_A, Qt.KeyboardModifier.AltModifier)
+        until(slow.started.is_set)
+        window.close()
+        assert not window.isVisible()
+        assert not window.wait(50)
+        slow.go_on.set()
+
+        assert window.wait(int(PATIENCE * 1000))
+        assert not (downloads / "setup.deb").exists()
+        assert history() == {"applied": 1}
 
 
 class TestTheKeyboard:
@@ -415,16 +790,49 @@ class TestTheKeyboard:
             QTest.keyClick(window.table, Qt.Key.Key_Down)
             assert window.details.toPlainText().startswith(f"File: {rows[number][0]}\n")
 
+        # From the list, Tab leads to the buttons, and Space presses them.
+        window.table.selectRow(0)
+        QTest.keyClick(window.table, Qt.Key.Key_Tab)
+        assert window.focusWidget() is window.approve
+        QTest.keyClick(window.approve, Qt.Key.Key_Space)
+        until(lambda: not window.busy)
+        assert table(window)[0][3] == "moved"
+        assert window.focusWidget() is window.table
+
         # And Tab goes through all of the window, and out of the list and the text.
+        window.table.selectRow(1)
         visited = []
-        for _ in range(8):
+        for _ in range(12):
             current = window.focusWidget()
             assert current is not None
             visited.append(current)
             QTest.keyClick(current, Qt.Key.Key_Tab)
-        assert {window.table, window.details, window.choose, window.folder, window.status} <= set(
-            visited
-        )
+        assert {
+            window.table,
+            window.approve,
+            window.reject,
+            window.hint,
+            window.details,
+            window.choose,
+            window.folder,
+            window.status,
+        } == set(visited)
+
+    def test_the_folder_that_was_typed_is_the_one_that_counts(
+        self, window: PlanWindow, home: Path
+    ) -> None:
+        """The dialog may still have a folder selected that is on the way to it."""
+        downloads = invented(home)
+        QTest.keyClick(window, Qt.Key.Key_F, Qt.KeyboardModifier.AltModifier)
+        until(lambda: bool(window.findChildren(QFileDialog)))
+        dialog = window.findChildren(QFileDialog)[0]
+        until(dialog.isVisible)
+
+        dialog.filesSelected.emit([str(home), str(downloads)])
+        dialog.reject()
+
+        until(lambda: window.model.rowCount() > 0 and not window.busy)
+        assert window.folder.text() == "~/Downloads"
 
     def test_the_dialog_can_be_left_without_a_folder(self, window: PlanWindow) -> None:
         QTest.keyClick(window, Qt.Key.Key_F, Qt.KeyboardModifier.AltModifier)
@@ -542,3 +950,31 @@ class TestTheProgram:
         assert "Traceback" not in err
         # One file, and not the nine there are.
         assert time.monotonic() - started < 9 * 2.5
+
+    def test_closing_in_the_middle_of_a_move_finishes_it_and_says_so(self, home: Path) -> None:
+        downloads = invented(home)
+        edit_config(home, ("stable_seconds = 5", "stable_seconds = 0"))
+        first = """
+    from ordo.pipeline import approval
+    real = approval.apply_operation
+    approval.apply_operation = lambda *a, **k: (time.sleep(2.5), real(*a, **k))[1]
+    shown.show_plan(Path.home() / "Downloads")
+    def approve():
+        if shown.busy:
+            return
+        timer.stop()
+        shown.table.selectRow([row.name for row in shown.model.rows].index("setup.deb"))
+        shown.approve.click()
+        QTimer.singleShot(300, shown.close)
+    timer = QTimer(shown)
+    timer.timeout.connect(approve)
+    timer.start(20)
+"""
+        with opened(first) as program:
+            out, err = program.communicate(timeout=60)
+        assert program.returncode == 0, out + err
+        assert "Traceback" not in err
+        assert "finishing the move" in out + err
+        assert "Moved setup.deb to " in out
+        assert not (downloads / "setup.deb").exists()
+        assert history() == {"applied": 1}

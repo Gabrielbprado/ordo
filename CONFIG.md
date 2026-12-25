@@ -24,6 +24,10 @@ Every validation error names the line and says what to write instead.
 | `assisted` | Moves are queued as `awaiting_approval`. Work through them with `ordo review`. |
 | `auto` | Moves are carried out; anything ordo is unsure about goes to triage. |
 
+The mode is about what ordo does without asking. In the window of `ordo gui` you
+answer about each move yourself, so a move you approve there is carried out in
+every mode, and a move you reject is recorded in every mode.
+
 Start in `shadow`. Change it once the decisions ordo recorded for a few days
 are the ones you would have made, and try `assisted` before `auto`.
 
