@@ -39,11 +39,13 @@ thousand character ceiling above this anyway.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, get_args
 
+from ordo.extract.text import clean_text
 from ordo.privacy.validators import (
     digits_of,
     is_assigned_ddd,
@@ -152,6 +154,10 @@ class Detector:
     A pattern may put the span in a group inside a lookahead.  Its proposals
     can then overlap, so a run of words that merely has the right shape cannot
     use up the first characters of the identifier that follows it.
+
+    `reach` is how long the pattern's longest match can be.  Only a match that
+    ends or starts at a seam needs it, so it is zero for a pattern that asks
+    nothing of the next character that its own class would not have taken.
     """
 
     name: str
@@ -159,6 +165,7 @@ class Detector:
     pattern: re.Pattern[str]
     verify: Callable[[str], bool] | None = None
     anchor: re.Pattern[str] | None = None
+    reach: int = 40
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,6 +303,7 @@ DEFAULT_DETECTORS: tuple[Detector, ...] = (
         kind="IBAN",
         pattern=re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?:\s?[A-Z0-9]){11,30}(?![A-Za-z0-9])"),
         verify=is_valid_iban,
+        reach=64,
     ),
     Detector(
         name="phone",
@@ -318,6 +326,7 @@ DEFAULT_DETECTORS: tuple[Detector, ...] = (
             rf"(?:[{_LETTER}._%+-]|(?<=[{_LETTER}])['\u2019](?=[{_LETTER}])){{1,64}}"
             rf"@[{_LETTER}-]{{1,63}}(?:\.[{_LETTER}-]{{1,63}}){{1,4}}"
         ),
+        reach=0,
     ),
     Detector(
         name="cep",
@@ -353,6 +362,7 @@ DEFAULT_DETECTORS: tuple[Detector, ...] = (
             r"|xox[baprs]-[A-Za-z0-9-]{10,120}"
             r")(?![A-Za-z0-9_-])"
         ),
+        reach=125,
     ),
     Detector(
         name="token-jwt",
@@ -372,6 +382,7 @@ DEFAULT_DETECTORS: tuple[Detector, ...] = (
         # are caught above.
         pattern=re.compile(r"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_]{32,256}={0,2}(?![A-Za-z0-9+/_-])"),
         verify=_looks_random,
+        reach=258,
     ),
     Detector(
         name="token-hex",
@@ -381,6 +392,7 @@ DEFAULT_DETECTORS: tuple[Detector, ...] = (
         # word "key" or "senha" in front of it, it is not a digest any more.
         pattern=re.compile(r"(?<![A-Za-z0-9])[0-9a-fA-F]{32,128}(?![A-Za-z0-9])"),
         anchor=_SECRET_ANCHOR,
+        reach=128,
     ),
 )
 
@@ -396,9 +408,9 @@ class Redactor:
 
     detectors: tuple[Detector, ...] = field(default=DEFAULT_DETECTORS)
 
-    def redact(self, text: str) -> Redaction:
+    def redact(self, text: str, seams: Sequence[int] = ()) -> Redaction:
         """Replace every accepted span in `text` with its placeholder."""
-        spans = resolve_spans(find_spans(text, self.detectors))
+        spans = resolve_spans(find_spans(text, self.detectors, seams))
         if not spans:
             return Redaction(text=text)
 
@@ -411,6 +423,16 @@ class Redactor:
         parts.append(text[cursor:])
         return Redaction(text="".join(parts), counts=_tally([span.kind for span in spans]))
 
+    def redact_line(self, value: str) -> Redaction:
+        """Clean `value` as an excerpt is cleaned, put it on one line, redact it.
+
+        For what no extractor cleaned: a file name, a metadata value, a field
+        of the journal.  An invisible character inside a number hides it from a
+        pattern and from nobody else, so it goes before any detector looks.
+        """
+        text, seams = clean_text(value)
+        return self.redact(text.replace("\n", " "), seams)
+
     def redact_pairs(
         self, pairs: Sequence[tuple[str, str]]
     ) -> tuple[tuple[tuple[str, str], ...], tuple[tuple[PlaceholderKind, int], ...]]:
@@ -419,34 +441,96 @@ class Redactor:
         The keys are labels an extractor chose — `author`, `DateTimeOriginal` —
         and carry nothing about the person.  The values are a PDF's author
         field and a photograph's camera, and go through exactly what the
-        excerpt goes through.
+        excerpt goes through, cleaning included.
         """
         redacted: list[tuple[str, str]] = []
         kinds: list[PlaceholderKind] = []
         for key, value in pairs:
-            result = self.redact(value)
+            result = self.redact_line(value)
             redacted.append((key, result.text))
             kinds.extend(kind for kind, count in result.counts for _ in range(count))
         return tuple(redacted), _tally(kinds)
 
 
-def find_spans(text: str, detectors: Iterable[Detector] = DEFAULT_DETECTORS) -> tuple[Span, ...]:
+def find_spans(
+    text: str,
+    detectors: Iterable[Detector] = DEFAULT_DETECTORS,
+    seams: Sequence[int] = (),
+) -> tuple[Span, ...]:
     """Every span every detector proposes and its verifier accepts.
+
+    `seams` are the places where `clean_text` deleted something.  An identifier
+    may run across one, and it may also start or end there, whatever character
+    the deletion put next to it.
 
     Overlaps are expected and are not resolved here.  Order of the result
     follows the order of `detectors`, which `resolve_spans` then discards.
     """
-    found: list[Span] = []
-    for detector in detectors:
-        for match in detector.pattern.finditer(text):
-            whole = match.lastindex or 0
-            matched = match.group(whole)
-            if detector.verify is not None and not detector.verify(matched):
+    glued = [seam for seam in seams if 0 < seam < len(text) and not text[seam - 1].isspace()]
+    return tuple(
+        Span(start, end, kind=detector.kind)
+        for detector in detectors
+        for start, end in (
+            *_between_borders(text, detector),
+            *_ending_at_a_seam(text, detector, glued),
+            *_starting_at_a_seam(text, detector, glued),
+        )
+    )
+
+
+def _between_borders(
+    text: str, detector: Detector, start: int = 0, end: int | None = None
+) -> Iterator[tuple[int, int]]:
+    """What the detector accepts in `text` as it is written."""
+    whole = detector.pattern.groups
+    for match in detector.pattern.finditer(text, start, len(text) if end is None else end):
+        span = match.span(whole)
+        if _accepted(detector, text, *span):
+            yield span
+
+
+def _ending_at_a_seam(
+    text: str, detector: Detector, seams: Sequence[int]
+) -> Iterator[tuple[int, int]]:
+    """What it accepts when the text is taken to stop at a seam."""
+    for seam in seams if detector.reach else ():
+        for span in _between_borders(text, detector, max(0, seam - detector.reach), seam):
+            if span[1] == seam:
+                yield span
+
+
+def _starting_at_a_seam(
+    text: str, detector: Detector, seams: Sequence[int]
+) -> Iterator[tuple[int, int]]:
+    """What it accepts when the text is taken to begin at a seam.
+
+    It may end at a border or at a later seam.  The farthest end comes first,
+    and the first one accepted is enough: the others are inside it.  A token has
+    no check digits that a shorter piece could satisfy, so the first match is
+    the only one worth asking about.
+    """
+    whole = detector.pattern.groups
+    for index, seam in enumerate(seams):
+        tail = text[seam:]
+        within = seams[index + 1 : bisect_right(seams, seam + detector.reach)]
+        for end in (len(tail), *(later - seam for later in reversed(within))):
+            match = detector.pattern.match(tail, 0, end)
+            if match is None:
                 continue
-            if detector.anchor is not None and not _anchored(text, match.start(), detector.anchor):
-                continue
-            found.append(Span(*match.span(whole), kind=detector.kind))
-    return tuple(found)
+            accepted = _accepted(detector, text, seam, seam + match.end(whole))
+            if accepted:
+                yield seam, seam + match.end(whole)
+            if accepted or detector.kind == "TOKEN":
+                break
+
+
+def _accepted(detector: Detector, text: str, start: int, end: int) -> bool:
+    """Whether the arithmetic and the word in front agree with the pattern."""
+    if detector.verify is not None and not detector.verify(text[start:end]):
+        return False
+    if detector.anchor is None:
+        return True
+    return detector.anchor.search(text[max(0, start - _ANCHOR_WINDOW) : start]) is not None
 
 
 def resolve_spans(spans: Iterable[Span]) -> tuple[Span, ...]:
@@ -480,11 +564,6 @@ def _stronger(left: Span, right: Span) -> PlaceholderKind:
     if left.priority != right.priority:
         return left.kind if left.priority > right.priority else right.kind
     return left.kind if left.length >= right.length else right.kind
-
-
-def _anchored(text: str, start: int, anchor: re.Pattern[str]) -> bool:
-    """Whether the window before `start` licenses a detector that needs one."""
-    return anchor.search(text[max(0, start - _ANCHOR_WINDOW) : start]) is not None
 
 
 def _tally(kinds: Sequence[PlaceholderKind]) -> tuple[tuple[PlaceholderKind, int], ...]:

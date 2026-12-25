@@ -30,7 +30,6 @@ from pathlib import Path
 
 from ordo.errors import ExtractionError
 from ordo.extract.base import ExtractedText, ExtractLimits, FileProbe
-from ordo.extract.text import normalize_text
 
 __all__ = ["ARCHIVE_MEDIA_TYPES", "ArchiveExtractor"]
 
@@ -127,11 +126,12 @@ def _read_tar(path: Path, limits: ExtractLimits) -> tuple[str, list[str], int, i
 
 
 def _clean(name: str) -> str:
-    """Make one member name safe to print and to put in a prompt."""
-    cleaned = normalize_text(name).replace("\n", " ").strip()
-    if len(cleaned) > _MAX_NAME_CHARS:
-        cleaned = cleaned[:_MAX_NAME_CHARS]
-    return cleaned
+    """Keep one member name on one line of the listing, and short.
+
+    Invisible characters stay in it.  The runner deletes them from the whole
+    listing, and it has to see them to know where they were.
+    """
+    return " ".join(name.split())[:_MAX_NAME_CHARS]
 
 
 def _render(kind: str, names: list[str], *, total: int, count: int) -> str:

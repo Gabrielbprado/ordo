@@ -329,7 +329,7 @@ class TestExport:
         assert operation["applied_path"] == "/home/ana/nf/[CPF] a.txt"
         assert operation["decision_detail"] == "matched [CPF]"
         assert operation["reasoning"] == "from [EMAIL]"
-        assert operation["error"] == "could not read [CPF]"
+        assert operation["error"] == "could not read 7[CPF]"
         assert remembered["reasoning"] == "from [EMAIL]"
         assert remembered["title_slug"] == "recibo-[CPF]"
 
@@ -341,7 +341,7 @@ class TestExport:
 
         assert operation["source_path"] == f"/home/ana/Downloads/{HIDDEN_CPF}  a.txt"
         assert operation["reasoning"] == f"from {HIDDEN_EMAIL}"
-        assert operation["error"] == f"could not read {HIDDEN_CPF}"
+        assert operation["error"] == f"could not read 7\u200b{HIDDEN_CPF}"
         assert document["classifications"][0]["reasoning"] == f"from {HIDDEN_EMAIL}"
         assert document["classifications"][0]["title_slug"] == "recibo-52998224725"
 
@@ -384,7 +384,7 @@ class TestExport:
             with journal.transaction() as cursor:
                 cursor.execute(
                     "UPDATE operations SET applied_path = planned_path, error = ? WHERE id = ?",
-                    (f"could not read {HIDDEN_CPF}", record.id),
+                    (f"could not read 7\u200b{HIDDEN_CPF}", record.id),
                 )
             ClassificationCache(journal).put(
                 content_hash="a" * 64,

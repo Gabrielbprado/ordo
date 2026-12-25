@@ -8,6 +8,7 @@ a class for each, and the second one is longer.
 
 from __future__ import annotations
 
+import time
 import unicodedata
 from typing import Literal
 
@@ -286,6 +287,77 @@ class TestOverlaps:
         backwards = Redactor(detectors=tuple(reversed(DEFAULT_DETECTORS))).redact(text)
         assert forwards.text == backwards.text
         assert forwards.counts == backwards.counts
+
+
+class TestSeams:
+    """What a deleted character leaves behind: two neighbours that were not."""
+
+    #: One of each kind whose detector asks what stands next to it.
+    GLUED = (
+        ("CPF", CPF),
+        ("CNPJ", CNPJ),
+        ("CNPJ", CNPJ_WITH_LETTERS),
+        ("CNPJ", "12ABC34501DE35"),
+        ("CARD", CARD),
+        ("IBAN", IBAN),
+        ("PHONE", "(11) 98765-4321"),
+        ("CEP", "01310-100"),
+        ("PIX", "123e4567-e89b-42d3-a456-426614174000"),
+        ("TOKEN", "ghp_abcdefghij1234567890ABCDEFGH"),
+        ("TOKEN", "eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.abcdefghijk"),
+        ("TOKEN", "aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zA"),
+    )
+
+    @pytest.mark.parametrize(("kind", "value"), GLUED)
+    @pytest.mark.parametrize("inside", ["", "\u200b"])
+    @pytest.mark.parametrize(
+        ("before", "after"),
+        [("x\u200b", ""), ("", "\u200bg"), ("7\u200b", "\u200b7"), ("g\u3164", "\ufe0fz")],
+    )
+    def test_what_was_glued_to_an_identifier_does_not_hide_it(
+        self, redactor: Redactor, *, kind: str, value: str, inside: str, before: str, after: str
+    ) -> None:
+        written = f"{value[:6]}{inside}{value[6:]}"
+        result = redactor.redact_line(f"pix chave {before}{written}{after} fim")
+
+        assert f"[{kind}]" in result.text
+        assert result.text.startswith("pix chave ")
+        assert result.text.endswith(" fim")
+        assert value[:6] not in result.text
+        assert value[-6:] not in result.text
+
+    def test_the_neighbours_stay_and_the_count_is_one(self, redactor: Redactor) -> None:
+        result = redactor.redact_line(f"nota7\u200b{CPF}\u200b2024")
+        assert result.text == "nota7[CPF]2024"
+        assert result.counts == (("CPF", 1),)
+
+    def test_two_identifiers_with_only_a_deletion_between_them(self, redactor: Redactor) -> None:
+        assert redactor.redact_line(f"{CPF}\u200b01310-100").text == "[CPF][CEP]"
+
+    def test_without_the_character_it_is_a_longer_number_and_stays(
+        self, redactor: Redactor
+    ) -> None:
+        """The seam is what says so.  A digit really written there still counts."""
+        assert redactor.redact("752998224725").total == 0
+        assert redactor.redact_line("752998224725").total == 0
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "A respon\u00adsabi\u00adlidade do contri\u00adbuinte em 12/03/2024, item 12\u00ad34",
+            "Pedido 2024\u200b0001\u200b7788, nota fiscal 000\u200b123\u200b456",
+            "The quar\u00adterly state\u00adment, page 12\u200bof\u200b34, form W\u20118BEN",
+            "sha256 \u200be3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ],
+    )
+    def test_ordinary_text_with_seams_in_it_survives(self, redactor: Redactor, text: str) -> None:
+        assert redactor.redact_line(text).total == 0
+
+    def test_a_seam_after_every_character_is_not_slow(self, redactor: Redactor) -> None:
+        text = "\u00ad".join("A responsabilidade do contribuinte " * 30)
+        started = time.monotonic()
+        redactor.redact_line(text)
+        assert time.monotonic() - started < 5
 
 
 class TestReporting:

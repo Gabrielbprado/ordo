@@ -13,7 +13,7 @@ import unicodedata
 
 import pytest
 
-from ordo.extract.text import decode_text, normalize_text, strip_tags, truncate_text
+from ordo.extract.text import clean_text, decode_text, normalize_text, strip_tags, truncate_text
 
 #: Characters that must never survive normalization, with the attack each one
 #: enables.  Written as escapes so this file stays readable.
@@ -154,6 +154,21 @@ class TestNormalizing:
 
     def test_a_terminal_escape_sequence_loses_its_escape(self) -> None:
         assert normalize_text("\x1b[31mvermelho\x1b[0m") == "[31mvermelho[0m"
+
+
+class TestSeams:
+    def test_they_say_where_something_was_deleted(self) -> None:
+        assert clean_text("nota\u200b123\u3164\ufe0f456") == ("nota123456", (4, 7))
+
+    def test_a_clean_text_has_none(self) -> None:
+        assert clean_text("nota 123\n456") == ("nota 123\n456", ())
+
+    def test_they_count_in_the_cleaned_text(self) -> None:
+        """Whitespace that collapses and accents that meet their letter move them."""
+        assert clean_text("  a   relato\u0301rio\u200b7") == ("a relatório7", (11,))
+
+    def test_none_is_kept_where_it_would_get_in_the_way(self) -> None:
+        assert clean_text("a \u200b b\u200b\u0301 ") == ("a b\u0301", ())
 
 
 class TestStrippingTags:

@@ -22,6 +22,8 @@ from ordo.extract.builtins.archive import ArchiveExtractor
 from ordo.extract.builtins.image import ImageExtractor, read_metadata
 from ordo.extract.builtins.plain import PlainTextExtractor
 from ordo.extract.probe import probe_file
+from ordo.extract.registry import build_registry
+from ordo.extract.runner import extract_text
 
 LIMITS = ExtractLimits()
 
@@ -135,7 +137,8 @@ class TestArchive:
         """Names go into a terminal and into a prompt; both render control text."""
         hostile = "fatura\x1b[31m\u202egpj.exe"
         path = self.build_zip(tmp_path / "malicioso.zip", [hostile])
-        result = self.extractor.extract(path, LIMITS)
+        result = extract_text(path, registry=build_registry(), limits=LIMITS).text
+        assert result is not None
         assert "\x1b" not in result.text
         assert "\u202e" not in result.text
         assert "fatura" in result.text

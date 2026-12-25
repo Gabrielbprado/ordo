@@ -48,7 +48,6 @@ from ordo.privacy.consent import (
     revoke_consent,
     store_consent,
 )
-from ordo.privacy.outbound import one_clean_line
 from ordo.privacy.redaction import Redactor, placeholder_for
 from ordo.privacy.retention import (
     UNTOUCHED,
@@ -380,7 +379,7 @@ def _shareable(value: str, redactor: Redactor) -> str:
     That may close up a run of spaces in a path, which is fine here: this copy
     is for reading, and nothing is ever restored from it.
     """
-    return redactor.redact(one_clean_line(value)).text
+    return redactor.redact_line(value).text
 
 
 def _classifications_json(journal: Journal, redactor: Redactor | None) -> list[dict[str, Any]]:

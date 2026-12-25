@@ -449,6 +449,27 @@ class TestRedactionOnTheWayOut:
         assert "4 redacted: 2 CPF, 2 EMAIL" in outcome.decision.detail
         assert path.exists()
 
+    def test_what_an_invisible_character_kept_apart_is_still_found(self, tmp_path: Path) -> None:
+        """Deleting it glues the neighbour on, in every channel."""
+        iban = "x\u200bGB82WEST12345698765432\u3164y"
+        card = "7\ufe0f4111 1111 1111 1111"
+        listing, document = tmp_path / f"{iban}.zip", tmp_path / f"{card}.docx"
+        with zipfile.ZipFile(listing, "w") as archive:
+            archive.writestr(f"docs/{iban}.pdf", "x")
+        write_docx(document, title=f"Recibo {card}", author=iban)
+
+        shown = []
+        for path in (listing, document):
+            provider = FakeProvider(replies=[json.dumps(VALID)])
+            build_engine(tmp_path, provider, redactor=Redactor()).classify(path)
+            shown.append(self._sent(provider))
+
+        assert "File name: x[IBAN]y.zip\n" in shown[0]
+        assert "docs/x[IBAN]y.pdf" in shown[0]
+        assert "File name: 7[CARD].docx\n" in shown[1]
+        assert "title: Recibo 7[CARD]\n" in shown[1]
+        assert "author: x[IBAN]y\n" in shown[1]
+
     def test_a_line_break_in_a_name_does_not_start_a_new_line_of_the_prompt(
         self, tmp_path: Path
     ) -> None:

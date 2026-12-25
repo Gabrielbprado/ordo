@@ -26,6 +26,7 @@ import re
 import unicodedata
 
 __all__ = [
+    "clean_text",
     "decode_text",
     "normalize_text",
     "strip_tags",
@@ -114,6 +115,15 @@ _IGNORABLE_CHARACTERS = re.compile(
 #: are written as escapes on purpose: a module about characters that are invisible
 #: on screen has no business containing any.
 _LINE_BREAKS = re.compile("\r\n|\r|\f|\v|\u2028|\u2029")
+
+#: Stands where something was deleted, while the rest of the cleaning runs.  NUL
+#: is deleted itself, so it cannot come from the text.
+_GAP = "\x00"
+#: Gaps that nobody needs to know about.  What can be glued by a deletion is an
+#: ASCII character or a digit; before anything else the mark would only be in
+#: the way, because an accent has to meet its letter and spaces their run.
+_IDLE_GAP = re.compile(r"\x00++(?![!-~\d])")
+_GAPS = re.compile(r"\x00+")
 _HORIZONTAL_RUN = re.compile(r"[ \t]{2,}")
 _BLANK_RUN = re.compile(r"\n{3,}")
 _TRAILING = re.compile(r"[ \t]+$", re.MULTILINE)
@@ -215,20 +225,37 @@ def normalize_text(text: str) -> str:
     Idempotent by construction, which matters because the runner applies this
     to output that an extractor may already have cleaned.
     """
+    return clean_text(text)[0]
+
+
+def clean_text(text: str) -> tuple[str, tuple[int, ...]]:
+    """`normalize_text`, and the seams: where in the result something was deleted.
+
+    A deletion glues what stood on its two sides.  Whoever looks for a number
+    in the result needs to know that it may have ended there: `x` in front of
+    an identifier makes it part of a longer word, and it was not one.
+    """
     text = _LINE_BREAKS.sub("\n", text)
-    text = _IGNORABLE_CHARACTERS.sub("", text)
+    text = _IGNORABLE_CHARACTERS.sub(_GAP, text)
     text = "".join(
-        char
+        char if char in _KEEP or unicodedata.category(char) not in _DELETED_CATEGORIES else _GAP
         for char in text
-        if char in _KEEP or unicodedata.category(char) not in _DELETED_CATEGORIES
     )
+    text = _IDLE_GAP.sub("", text)
     # After the deletion, which can leave a letter next to an accent that an
     # invisible character kept away from it.
     text = unicodedata.normalize("NFC", text)
     text = _HORIZONTAL_RUN.sub(" ", text)
     text = _TRAILING.sub("", text)
     text = _BLANK_RUN.sub("\n\n", text)
-    return text.strip()
+
+    first, *rest = _GAPS.split(text.strip())
+    seams: list[int] = []
+    length = len(first)
+    for piece in rest:
+        seams.append(length)
+        length += len(piece)
+    return "".join((first, *rest)), tuple(seams)
 
 
 def _resolve_entity(match: re.Match[str]) -> str:

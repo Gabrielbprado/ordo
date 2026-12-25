@@ -179,6 +179,8 @@ class ExtractedText:
     media_type: str
     truncated: bool = False
     metadata: tuple[tuple[str, str], ...] = ()
+    #: Where in `text` the runner deleted something invisible.  See `clean_text`.
+    seams: tuple[int, ...] = ()
 
 
 @runtime_checkable
