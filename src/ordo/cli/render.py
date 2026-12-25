@@ -21,6 +21,7 @@ from rich.text import Text
 from ordo.extract.runner import ExtractionOutcome
 from ordo.journal.store import OperationRecord
 from ordo.pipeline.decision import Decision
+from ordo.privacy.outbound import Outbound
 
 __all__ = [
     "console",
@@ -150,8 +151,12 @@ def decision_panel(source: Path, decision: Decision, destination: Path | None) -
     return table
 
 
-def extraction_panel(outcome: ExtractionOutcome) -> Table:
+def extraction_panel(outcome: ExtractionOutcome, outbound: Outbound | None = None) -> Table:
     """A two-column summary of what was read out of a file.
+
+    With `outbound`, the metadata is shown as it would leave the machine, and so
+    is the file's name, on a row of its own: `file` stays the path that was
+    asked about.
 
     Every value that came from the file itself — the excerpt, the archive
     member names, an EXIF field — is wrapped in `Text` rather than passed as a
@@ -180,7 +185,9 @@ def extraction_panel(outcome: ExtractionOutcome) -> Table:
         return table
 
     table.add_row("extractor", Text(outcome.text.extractor, style="bold"))
-    for key, value in outcome.text.metadata:
+    if outbound is not None:
+        table.add_row("name sent", Text(outbound.name))
+    for key, value in outcome.text.metadata if outbound is None else outbound.metadata:
         table.add_row(key, Text(value))
     characters = f"{len(outcome.text.text)} characters"
     if outcome.text.truncated:

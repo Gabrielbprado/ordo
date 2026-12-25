@@ -115,8 +115,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   removal would break your file manager's restore.
 - **`ordo export`**, one JSON document with everything on record and your
   consent record, written `0600`, with `--redact` for bug reports.
-- **`ordo extract --redact`**, which shows an excerpt exactly as it would leave
-  the machine, with a count by kind and never a value.
+- **`ordo extract --redact`**, which shows a file's name, metadata and excerpt
+  exactly as they would leave the machine, with a count by kind and never a
+  value.
 - **Retention finally has a caller.** `retention_days` is applied by `run`,
   `scan` and `doctor` — the commands that already open the journal to write —
   and never by one that only reads.
@@ -278,6 +279,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`ordo extract --redact` shows everything that would leave, not only the
+  excerpt.** The metadata is masked too, the name is shown as it would be sent
+  (`name sent` in the table, `redacted.name` in `--json`), and the count covers
+  all three. The path you asked about is still shown as it is.
+- **`ordo export --redact` also finds personal data split by an invisible
+  character**, in paths, reasons and errors. A run of spaces in those fields may
+  come out as one. Without `--redact` the export is unchanged.
 - **An invisible character no longer hides personal data in a file name or in
   document metadata.** When redaction is on, both are cleaned the way the
   excerpt already was, before anything is looked for. The file on disk keeps its

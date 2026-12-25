@@ -47,6 +47,7 @@ from ordo.privacy.consent import (
     revoke_consent,
     store_consent,
 )
+from ordo.privacy.outbound import one_clean_line
 from ordo.privacy.redaction import Redactor
 from ordo.privacy.retention import (
     UNTOUCHED,
@@ -330,9 +331,7 @@ def _operation_json(record: OperationRecord, redactor: Redactor | None) -> dict[
     """One journal row, with its free text optionally redacted."""
 
     def clean(value: str | None) -> str | None:
-        if value is None or redactor is None:
-            return value
-        return redactor.redact(value).text
+        return value if value is None or redactor is None else _shareable(value, redactor)
 
     return {
         "id": record.id,
@@ -358,6 +357,16 @@ def _operation_json(record: OperationRecord, redactor: Redactor | None) -> dict[
     }
 
 
+def _shareable(value: str, redactor: Redactor) -> str:
+    """Free text for a copy that somebody else will read.
+
+    Cleaned before any detector looks, as a file's name is before it is sent.
+    That may close up a run of spaces in a path, which is fine here: this copy
+    is for reading, and nothing is ever restored from it.
+    """
+    return redactor.redact(one_clean_line(value)).text
+
+
 def _classifications_json(journal: Journal, redactor: Redactor | None) -> list[dict[str, Any]]:
     """The remembered answers, read without disturbing their hit counts.
 
@@ -378,7 +387,7 @@ def _classifications_json(journal: Journal, redactor: Redactor | None) -> list[d
     return [
         {
             key: (
-                redactor.redact(row[key]).text
+                _shareable(row[key], redactor)
                 if redactor is not None and key == "reasoning" and row[key]
                 else row[key]
             )

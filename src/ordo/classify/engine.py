@@ -50,11 +50,11 @@ from ordo.errors import ClassificationError, ConsentError
 from ordo.extract.base import ExtractLimits
 from ordo.extract.registry import Registry
 from ordo.extract.runner import ExtractionOutcome, extract_text
-from ordo.extract.text import normalize_text
 from ordo.pipeline.decision import Decision
-from ordo.privacy.redaction import Redaction, Redactor
+from ordo.privacy.outbound import Outbound, prepare_outbound
+from ordo.privacy.redaction import Redactor
 
-__all__ = ["ClassificationOutcome", "Engine", "Outbound"]
+__all__ = ["ClassificationOutcome", "Engine"]
 
 #: How many times a provider is asked about one file: the attempt, and one
 #: retry carrying the reason the first answer was refused.
@@ -89,37 +89,6 @@ class ClassificationOutcome:
     #: document nobody could place today is exactly the example that places the
     #: next one, and embedding it twice would be paying twice.
     vector: list[float] | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class Outbound:
-    """Exactly what a provider is shown about one file.
-
-    A value rather than three loose arguments, because "what left the machine"
-    is a thing a person asks about afterwards, and having it in one object is
-    what lets the answer be assembled once and then reported.
-    """
-
-    name: str
-    excerpt: str
-    metadata: tuple[tuple[str, str], ...]
-    redacted: bool
-    counts: tuple[tuple[str, int], ...] = ()
-
-    @property
-    def note(self) -> str:
-        """A parenthetical for `decision_detail`, or nothing.
-
-        The count rides in a string that already exists rather than in a new
-        journal column: `ordo explain` prints `decision_detail` already, and the
-        cache does not store it, so there is nothing to migrate and nothing to
-        interfere with.
-        """
-        total = sum(count for _, count in self.counts)
-        if not total:
-            return ""
-        listed = ", ".join(f"{count} {kind}" for kind, count in self.counts)
-        return f" ({total} redacted: {listed})"
 
 
 @dataclass(frozen=True, slots=True)
@@ -272,43 +241,9 @@ class Engine:
         raise AssertionError  # pragma: no cover — the loop always returns
 
     def _outbound(self, path: Path, extraction: ExtractionOutcome) -> Outbound:
-        """What the provider will be shown, redacted or not.
-
-        All three channels go through it, not just the excerpt.  A filename
-        carries a person's name and a document number often enough
-        (`cpf-52998224725-2024.pdf`), and the metadata carries a PDF's author
-        and a photograph's EXIF — redacting the body and forwarding those would
-        be a control that looks complete and is not.
-
-        The runner cleaned the excerpt already.  The other two are cleaned here,
-        before any detector looks: an invisible character inside a number hides
-        it from a pattern and from nobody else.
-        """
+        """What the provider will be shown, redacted or not."""
         assert extraction.text is not None
-        text = extraction.text
-        if self.redactor is None:
-            return Outbound(
-                name=path.name,
-                excerpt=text.text,
-                metadata=text.metadata,
-                redacted=False,
-            )
-
-        name = self.redactor.redact(_one_clean_line(path.name))
-        excerpt = self.redactor.redact(text.text)
-        metadata, metadata_counts = self.redactor.redact_pairs(
-            [(key, _one_clean_line(value)) for key, value in text.metadata]
-        )
-        combined = Redaction(text="", counts=name.merge_counts(excerpt)).merge_counts(
-            Redaction(text="", counts=metadata_counts)
-        )
-        return Outbound(
-            name=name.text,
-            excerpt=excerpt.text,
-            metadata=metadata,
-            redacted=True,
-            counts=combined,
-        )
+        return prepare_outbound(path.name, extraction.text, self.redactor)
 
     def _parse(self, raw: str) -> Classification:
         """Read the model's text as JSON, then hold it to the schema.
@@ -436,11 +371,6 @@ def _corroborated_date(proposed: date | None, excerpt: str) -> date | None:
     if proposed is None:
         return None
     return proposed if str(proposed.year) in excerpt else None
-
-
-def _one_clean_line(value: str) -> str:
-    """`value` as the excerpt would be cleaned, on the one line a prompt gives it."""
-    return normalize_text(value).replace("\n", " ")
 
 
 def _elapsed(started: float) -> int:

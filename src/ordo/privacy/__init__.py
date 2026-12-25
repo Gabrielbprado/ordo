@@ -7,8 +7,10 @@ whether a model that is not on this machine may be shown anything at all.  A
 failure in any one of them is a failure to keep a promise made to the user, so
 none of them is allowed to fail quietly.
 
-`ordo.privacy` imports from `ordo.errors` and nothing else in ordo.  In
-particular it does not import `ordo.classify`: the redactor must be usable by
+`outbound` puts the second answer to use: it assembles what a model is shown
+about one file, for the engine that sends it and for the command that shows it.
+
+`ordo.privacy` does not import `ordo.classify`: all of this must be usable by
 `ordo extract --redact`, which exists precisely so a user can see what would
 leave the machine without a model being involved at all.
 """

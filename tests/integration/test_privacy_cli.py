@@ -12,6 +12,7 @@ import json
 import stat
 import textwrap
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -19,10 +20,16 @@ from typer.testing import CliRunner, Result
 
 from ordo.cli.main import app
 from ordo.errors import OrdoError
+from ordo.journal.cache import ClassificationCache
 from ordo.journal.store import Journal, PlannedOperation
+from ordo.pipeline.decision import Decision
 from ordo.privacy.consent import consent_path
 
 runner = CliRunner()
+
+#: An identifier and an address, each split by a character nobody sees.
+HIDDEN_CPF = "529.982\u200b.247-25"
+HIDDEN_EMAIL = "ana\u200b@example.com"
 
 
 @pytest.fixture
@@ -309,6 +316,65 @@ class TestExport:
 
         assert "52998224725" not in json.dumps(document)
         assert document["redacted"] is True
+
+    def test_redact_sees_through_an_invisible_character(self, home: Path) -> None:
+        self._record_hidden(home)
+
+        document = json.loads(invoke(home, "export", "--redact").stdout)
+        operation = document["operations"][0]
+        remembered = document["classifications"][0]
+
+        assert operation["source_path"] == "/home/ana/Downloads/[CPF] a.txt"
+        assert operation["planned_path"] == "/home/ana/nf/[CPF] a.txt"
+        assert operation["applied_path"] == "/home/ana/nf/[CPF] a.txt"
+        assert operation["decision_detail"] == "matched [CPF]"
+        assert operation["reasoning"] == "from [EMAIL]"
+        assert operation["error"] == "could not read [CPF]"
+        assert remembered["reasoning"] == "from [EMAIL]"
+
+    def test_without_redact_an_invisible_character_is_exported_as_it_is(self, home: Path) -> None:
+        self._record_hidden(home)
+
+        document = json.loads(invoke(home, "export").stdout)
+        operation = document["operations"][0]
+
+        assert operation["source_path"] == f"/home/ana/Downloads/{HIDDEN_CPF}  a.txt"
+        assert operation["reasoning"] == f"from {HIDDEN_EMAIL}"
+        assert operation["error"] == f"could not read {HIDDEN_CPF}"
+        assert document["classifications"][0]["reasoning"] == f"from {HIDDEN_EMAIL}"
+
+    def _record_hidden(self, home: Path) -> None:
+        """One operation and one remembered answer, in every free-text field.
+
+        The paths are made up rather than under `home`: the name of a temporary
+        directory can be random enough to be taken for a token.
+        """
+        operation = replace(
+            planned(home, "a.txt"),
+            source_path=Path(f"/home/ana/Downloads/{HIDDEN_CPF}  a.txt"),
+            planned_path=Path(f"/home/ana/nf/{HIDDEN_CPF}  a.txt"),
+            decision_detail=f"matched {HIDDEN_CPF}",
+            reasoning=f"from {HIDDEN_EMAIL}",
+        )
+        with Journal(home / "state" / "journal.sqlite3") as journal:
+            record = journal.record(operation, state="applied")
+            with journal.transaction() as cursor:
+                cursor.execute(
+                    "UPDATE operations SET applied_path = planned_path, error = ? WHERE id = ?",
+                    (f"could not read {HIDDEN_CPF}", record.id),
+                )
+            ClassificationCache(journal).put(
+                content_hash="a" * 64,
+                taxonomy_fingerprint="t",
+                prompt_version="1",
+                decision=Decision(
+                    category="nf",
+                    decided_by="llm_local",
+                    detail="",
+                    reasoning=f"from {HIDDEN_EMAIL}",
+                ),
+                model="m",
+            )
 
     def test_the_default_export_is_complete(self, home: Path) -> None:
         """An export for yourself should not be missing what you asked for."""

@@ -25,7 +25,8 @@ from ordo.errors import OrdoError
 from ordo.extract.base import ExtractLimits
 from ordo.extract.registry import build_registry
 from ordo.extract.runner import ExtractionOutcome, extract_text, limits_from_config
-from ordo.privacy.redaction import Redaction, Redactor
+from ordo.privacy.outbound import Outbound, prepare_outbound
+from ordo.privacy.redaction import Redactor
 
 __all__ = ["extract_command"]
 
@@ -72,13 +73,13 @@ def extract_command(
         error(str(exc))
         raise typer.Exit(code=1) from exc
 
-    redaction = _redaction_of(outcome, redact=redact)
+    outbound = _outbound_of(outcome, redact=redact)
 
     if as_json:
         # Plain `print` rather than the rich console, for the same reason as
         # `--raw` below: this output is for another program, so it must be the
         # bytes and nothing else — no styling, no reflowing to the terminal.
-        print(json.dumps(_as_json(outcome, redaction), ensure_ascii=False))
+        print(json.dumps(_as_json(outcome, outbound), ensure_ascii=False))
         if not outcome.succeeded:
             raise typer.Exit(code=1)
         return
@@ -89,20 +90,20 @@ def extract_command(
             raise typer.Exit(code=1)
         # `--raw` exists so that piping the excerpt somewhere gives exactly the
         # excerpt: no wrapping, no styling, no truncation to the terminal.
-        print(outcome.text.text if redaction is None else redaction.text)
+        print(outcome.text.text if outbound is None else outbound.excerpt)
         return
 
-    console.print(extraction_panel(outcome))
+    console.print(extraction_panel(outcome, outbound))
     if outcome.text is None:
         raise typer.Exit(code=1)
 
     console.print()
     # As `Text`, never as a string: the excerpt is attacker-controlled and rich
     # would read `[bold red]` in a document as markup.
-    console.print(Text(outcome.text.text if redaction is None else redaction.text))
-    if redaction is not None:
+    console.print(Text(outcome.text.text if outbound is None else outbound.excerpt))
+    if outbound is not None:
         console.print()
-        summary = redaction.summary() or "nothing was recognised as personal data"
+        summary = outbound.summary or "nothing was recognised as personal data"
         console.print(f"[dim]redacted: {summary}[/dim]")
 
 
@@ -116,19 +117,19 @@ def _with_ceiling(limits: ExtractLimits, requested: int) -> ExtractLimits:
     return replace(limits, max_chars=min(max(requested, _MIN_CHARS), _MAX_CHARS))
 
 
-def _redaction_of(outcome: ExtractionOutcome, *, redact: bool) -> Redaction | None:
-    """The excerpt as it would leave the machine, or `None` if not asked for.
+def _outbound_of(outcome: ExtractionOutcome, *, redact: bool) -> Outbound | None:
+    """What would leave the machine, or `None` if not asked for.
 
     This is what makes `--redact` an honest answer to "what exactly do you send
-    a remote provider?": it runs the same `Redactor` the engine runs, on the
-    same text, so the two cannot drift.
+    a remote provider?": it is the function the engine calls, on the same name,
+    text and metadata, so the two cannot drift.
     """
     if not redact or outcome.text is None:
         return None
-    return Redactor().redact(outcome.text.text)
+    return prepare_outbound(outcome.probe.path.name, outcome.text, Redactor())
 
 
-def _as_json(outcome: ExtractionOutcome, redaction: Redaction | None) -> dict[str, object]:
+def _as_json(outcome: ExtractionOutcome, outbound: Outbound | None) -> dict[str, object]:
     """One flat object, with the same keys whether or not it worked."""
     probe = outcome.probe
     payload: dict[str, object] = {
@@ -154,13 +155,15 @@ def _as_json(outcome: ExtractionOutcome, redaction: Redaction | None) -> dict[st
             # Of the text as read, not as redacted: it identifies this file's
             # excerpt, and making it depend on a flag would give one file two.
             "excerpt_hash": outcome.excerpt_hash,
-            "metadata": dict(outcome.text.metadata),
-            "text": outcome.text.text if redaction is None else redaction.text,
+            "metadata": dict(outcome.text.metadata if outbound is None else outbound.metadata),
+            "text": outcome.text.text if outbound is None else outbound.excerpt,
         }
     )
-    if redaction is not None:
+    if outbound is not None:
         payload["redacted"] = {
-            "spans": redaction.total,
-            "by_kind": dict(redaction.counts),
+            # `path` above is the one that was typed; this is the name as sent.
+            "name": outbound.name,
+            "spans": outbound.total,
+            "by_kind": dict(outbound.counts),
         }
     return payload
