@@ -31,7 +31,18 @@ DANGEROUS: list[tuple[str, str]] = [
     ("\x00", "NUL"),
     ("\x07", "bell"),
     ("\x9b", "C1 control sequence introducer"),
+    ("\u034f", "combining grapheme joiner: a mark nobody sees"),
+    ("\ufe0f", "variation selector, a mark as well"),
+    ("\u3164", "Hangul filler: a letter that is blank"),
+    ("\u115f", "Hangul initial filler"),
 ]
+
+#: Every range Unicode 18 lists as `Default_Ignorable_Code_Point`, written out
+#: here a second time so that a slip in the module's own list shows.
+DEFAULT_IGNORABLE = (
+    "00AD 034F 061C 115F..1160 17B4..17B5 180B..180F 200B..200F 202A..202E 2060..206F 3164 "
+    "FE00..FE0F FEFF FFA0 FFF0..FFF8 1BCA0..1BCA3 1D173..1D17A E0000..E0FFF"
+)
 
 
 class TestDecoding:
@@ -99,6 +110,17 @@ class TestNormalizing:
     @pytest.mark.parametrize(("char", "why"), DANGEROUS, ids=[w for _, w in DANGEROUS])
     def test_removes_what_renders_unlike_it_reads(self, char: str, why: str) -> None:
         assert char not in normalize_text(f"antes{char}depois"), why
+
+    def test_removes_every_character_unicode_calls_ignorable(self) -> None:
+        for listed in DEFAULT_IGNORABLE.split():
+            first, _, last = listed.partition("..")
+            for code in range(int(first, 16), int(last or first, 16) + 1):
+                assert normalize_text(f"a{chr(code)}b") == "ab", hex(code)
+
+    def test_what_is_next_to_an_ignorable_range_stays(self) -> None:
+        """Letters and marks a reader does see, one step outside the list."""
+        for char in "\u034e\u0350\u115e\u1161\u17b3\u17b6\u3163\u3165\ufdff\ufe10\uff9f":
+            assert char in normalize_text(f"a {char} b"), hex(ord(char))
 
     def test_keeps_tabs_and_newlines(self) -> None:
         assert normalize_text("a\tb\nc") == "a\tb\nc"

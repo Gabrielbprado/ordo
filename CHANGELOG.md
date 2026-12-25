@@ -279,6 +279,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **More invisible characters are removed from what a model is shown.** The list
+  now covers every character Unicode marks as ignorable, such as variation
+  selectors and the blank Hangul letters. File names on disk are not touched.
 - **`ordo extract --redact` shows everything that would leave, not only the
   excerpt.** The metadata is masked too, the name is shown as it would be sent
   (`name sent` in the table, `redacted.name` in `--json`), and the count covers

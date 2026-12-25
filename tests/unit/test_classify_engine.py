@@ -428,7 +428,9 @@ class TestRedactionOnTheWayOut:
         assert counts == (("EMAIL", 1),)
         assert engine.redactor is redactor
 
-    @pytest.mark.parametrize("invisible", ["\u200b", "\u00ad", "\u2060", "\ufeff", "\u202e"])
+    @pytest.mark.parametrize(
+        "invisible", [*"\u200b\u00ad\u2060\ufeff\u202e\u034f\ufe0f\u3164\u115f"]
+    )
     def test_an_invisible_character_does_not_hide_an_identifier(
         self, tmp_path: Path, invisible: str
     ) -> None:

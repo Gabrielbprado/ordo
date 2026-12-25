@@ -79,6 +79,36 @@ _KEEP = frozenset({"\t", "\n"})
 #: by definition invisible in an excerpt.
 _DELETED_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cs"})
 
+#: What else a renderer shows nothing for: every character Unicode lists as
+#: `Default_Ignorable_Code_Point`, as first and last code point.  The variation
+#: selectors, the Hangul fillers and the grapheme joiner are marks and letters
+#: by category, so the rule above does not reach them, and they split a word
+#: just as well.  This one has to be a list: `unicodedata` does not carry the
+#: property.  It is copied whole from `DerivedCoreProperties.txt` of Unicode 18,
+#: and it holds code points reserved for characters that do not exist yet.
+_IGNORABLE = (
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x061C, 0x061C),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x206F),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)
+_IGNORABLE_CHARACTERS = re.compile(
+    "[" + "".join(f"{chr(first)}-{chr(last)}" for first, last in _IGNORABLE) + "]+"
+)
+
 #: U+2028 and U+2029 are the Unicode line and paragraph separators: real
 #: line breaks that are not `\n`, so they are translated rather than deleted.  They
 #: are written as escapes on purpose: a module about characters that are invisible
@@ -186,6 +216,7 @@ def normalize_text(text: str) -> str:
     to output that an extractor may already have cleaned.
     """
     text = _LINE_BREAKS.sub("\n", text)
+    text = _IGNORABLE_CHARACTERS.sub("", text)
     text = "".join(
         char
         for char in text
