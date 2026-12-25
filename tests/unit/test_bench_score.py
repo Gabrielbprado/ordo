@@ -198,7 +198,7 @@ class TestToday:
         """The starting line.  It changes the day ordo reads documents by itself."""
         tally = Tally.of(score(ordo_today, CORPUS, renders=1))
         assert tally == Tally(triage=tally.documents, distractors_left=tally.distractors)
-        assert (tally.documents, tally.distractors) == (70, 30)
+        assert (tally.documents, tally.distractors) == (84, 36)
 
     def test_it_is_the_real_cascade_that_answers(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """With a rule that takes PDFs, the answer is that rule's category, in English."""
@@ -223,7 +223,7 @@ class TestCommand:
         assert main(["--renders", "1", "--held-out"]) == 0
         out = capsys.readouterr().out
         assert out.startswith("classifier bench.score:ordo_today, seed 0, 1 documents per")
-        assert "HELD OUT: the figures to quote (60 templates)" in out
+        assert "HELD OUT: the figures to quote (80 templates)" in out
         assert "not real-world accuracy" in out
 
     def test_the_held_out_templates_are_scored_only_when_asked(
@@ -234,10 +234,22 @@ class TestCommand:
         assert "TUNING" in out
         assert "HELD OUT" not in out
 
+    def test_one_held_out_set_can_be_scored_alone(self, capsys: pytest.CaptureFixture[str]) -> None:
+        assert main(["--renders", "1"]) == 0
+        tuning = capsys.readouterr().out.split("TUNING")[1]
+        assert main(["--renders", "1", "--held-out", "held_out_2"]) == 0
+        out = capsys.readouterr().out
+        assert "held-out templates only from the modules held_out_2*" in out
+        assert "HELD OUT: the figures to quote (20 templates)" in out
+        # What it learns from, and is scored on besides, stays the same.
+        assert out.split("TUNING")[1] == tuning
+
     @pytest.mark.parametrize(
         ("arguments", "complaint"),
         [
             (["--renders", "0"], "at least 1"),
+            (["--held-out", "held_out_9"], "no held-out module starts with 'held_out_9'"),
+            (["--held-out", "pt"], "no held-out module starts with 'pt'"),
             (["--classifier", "bench.score"], "cannot load 'bench.score'"),
             (["--classifier", "no_such_module:f"], "cannot load 'no_such_module:f'"),
             (["--classifier", ":f"], "cannot load ':f'"),
