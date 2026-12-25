@@ -641,8 +641,17 @@ class Journal:
         return [_to_record(row) for row in rows]
 
     def last_applied(self) -> OperationRecord | None:
-        found = self.recent(limit=1, states=["applied"])
-        return found[0] if found else None
+        """The move finished last and not undone, in the order of `applied_since`."""
+        with self._lock:
+            row = self._connection.execute(
+                """
+                SELECT * FROM operations
+                 WHERE state = 'applied'
+                 ORDER BY applied_at DESC, id DESC
+                 LIMIT 1
+                """
+            ).fetchone()
+        return _to_record(row) if row else None
 
     def applied_since(self, moment: datetime) -> list[OperationRecord]:
         """Every move finished since then and not undone, the last one first.

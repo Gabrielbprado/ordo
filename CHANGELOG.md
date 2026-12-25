@@ -410,6 +410,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   1000 operations without saying so. It also counted from when a file was
   scanned, so one that waited in the queue and was approved with `ordo review`
   a moment ago could be left out. The last move is undone first.
+  `ordo undo --last` goes by when files were moved too. It used to take the
+  highest number, which can be another file when you approve out of order.
   ([#8](https://github.com/Gabrielbprado/ordo/issues/8))
 - **`ordo doctor` tells its own file from an identical one.** If a move is
   interrupted and the same document is then saved under the destination's name

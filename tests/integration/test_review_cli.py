@@ -190,6 +190,19 @@ class TestSettlingOneById:
         assert re.findall(r"#(\d+) restored", output) == ["3", "1", "2"], "newest move first"
         assert len(list((home / "Downloads").iterdir())) == 3
 
+    def test_undo_last_reverses_the_file_approved_last(self, home: Path) -> None:
+        """Whatever its number: the queue can be settled in any order."""
+        assisted(home)
+        for name in ("a.png", "b.png"):
+            download(home, name, content=name)
+        invoke("scan", str(home / "Downloads"), "--apply")
+        invoke("review", "--approve", "2")
+        invoke("review", "--approve", "1")
+
+        assert "#1 restored" in invoke("undo", "--last")
+        assert "#2 restored" in invoke("undo", "--last")
+        assert "nothing to undo" in invoke("undo", "--last")
+
     def test_approving_the_same_id_twice_moves_the_file_once(self, home: Path) -> None:
         assisted(home)
         queue_one(home)
