@@ -38,6 +38,7 @@ __all__ = [
     "Rule",
     "SafetyConfig",
     "WatchFolder",
+    "is_loopback",
 ]
 
 #: The destination every uncertain decision falls back to.  A user category
@@ -92,7 +93,7 @@ def _expand(value: str | Path) -> Path:
     return Path(text).expanduser()
 
 
-def _is_loopback(host: str) -> bool:
+def is_loopback(host: str) -> bool:
     """Whether `host` names this machine.
 
     Deliberately textual rather than a DNS lookup: resolving a name here would
@@ -397,7 +398,7 @@ class ClassifyConfig(_Strict):
         stricter than the truth, never looser.  What is refused is plaintext to
         anywhere that is not this machine, since the API key travels with it.
         """
-        loopback = _is_loopback(self.host)
+        loopback = is_loopback(self.host)
         if self.provider == "local" and not loopback:
             msg = (
                 f"provider is 'local' but host {self.host} is not this machine; "

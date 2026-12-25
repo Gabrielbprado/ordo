@@ -278,6 +278,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A model on this machine is always reached directly.** ordo used to follow
+  `http_proxy` for the local model too, unless `no_proxy` listed the exact
+  address in `host`. Behind a proxy that meant classification failed, or that
+  the request took a detour through the network. A `remote` provider on another
+  machine still uses the proxy you have set.
+- **A redirect from the model's server is reported instead of followed.** The
+  message says to set `host` to the final address. Following it never worked:
+  the request arrived there without its content.
 - **A file name that is not valid UTF-8 no longer stops a scan.** Archives made
   on other systems can leave names like that behind. `ordo scan` now lists the
   file as an error, with the odd bytes written as `\xe9`, leaves it where it is
