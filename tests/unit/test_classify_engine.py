@@ -449,6 +449,28 @@ class TestRedactionOnTheWayOut:
         assert "4 redacted: 2 CPF, 2 EMAIL" in outcome.decision.detail
         assert path.exists()
 
+    @pytest.mark.parametrize("invisible", [*"\u200b\u00ad\u2060\ufeff\u034f\ufe0f"])
+    def test_an_invisible_character_between_a_letter_and_its_accent(
+        self, tmp_path: Path, invisible: str
+    ) -> None:
+        """The accent has to meet its letter before the address is looked for."""
+        email = f"joa{invisible}\u0303o@exemplo.com.br"
+        path = tmp_path / f"de {email} .docx"
+        write_docx(path, title=f"Recibo de {email}", author=email)
+        note = tmp_path / "nota.txt"
+        note.write_text(f"Contato: {email}\n", encoding="utf-8")
+
+        shown = []
+        for file in (path, note):
+            provider = FakeProvider(replies=[json.dumps(VALID)])
+            build_engine(tmp_path, provider, redactor=Redactor()).classify(file)
+            shown.append(self._sent(provider))
+
+        assert "File name: de [EMAIL] .docx\n" in shown[0]
+        assert "title: Recibo de [EMAIL]\n" in shown[0]
+        assert "author: [EMAIL]\n" in shown[0]
+        assert "Contato: [EMAIL]\n" in shown[1]
+
     def test_what_an_invisible_character_kept_apart_is_still_found(self, tmp_path: Path) -> None:
         """Deleting it glues the neighbour on, in every channel."""
         iban = "x\u200bGB82WEST12345698765432\u3164y"
