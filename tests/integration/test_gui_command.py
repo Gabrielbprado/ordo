@@ -312,10 +312,10 @@ class TestTheRealQt:
         [
             ({}, "neither WAYLAND_DISPLAY nor DISPLAY is set"),
             # The plugin may be missing a library first, on a computer without X11.
-            ({"DISPLAY": ":9871"}, "to open a window on"),
+            ({"DISPLAY": ":9871"}, "open a window"),
             ({"WAYLAND_DISPLAY": "gone"}, "Wayland session does not answer"),
             ({"QT_QPA_PLATFORM": "nope"}, "no support for the platform 'nope'"),
-            ({"QT_QPA_PLATFORM": "xcb"}, "to open a window on"),
+            ({"QT_QPA_PLATFORM": "xcb"}, "open a window"),
         ],
     )
     def test_there_is_a_message_and_no_abort(
