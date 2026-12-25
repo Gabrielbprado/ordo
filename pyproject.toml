@@ -3,7 +3,7 @@
 # its own. Only an index and an installer ever see it: the import package, the
 # command and the `ordo.extractors` entry-point group all stay `ordo`.
 name = "ordo-files"
-version = "0.1.0.dev0"
+version = "0.1.0.dev1"
 description = "Safe, auditable, reversible automatic organization of downloaded files on Linux"
 readme = "README.md"
 requires-python = ">=3.11"
