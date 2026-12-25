@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Final
 
-from ordo.classify.vocabulary import CATEGORIES, NEITHER, NOT_YET, ORDERS, Words
+from ordo.classify.vocabulary import CATEGORIES, NEITHER, NOT_YET, ORDERS, PROOFS, SCHEDULED, Words
 from ordo.config.models import Config
 
 __all__ = ["SLUGS", "Verdict", "declared_slugs", "read_words"]
@@ -114,19 +114,61 @@ _TILL_LINE: Final = re.compile(
 #: "************3307": how a slip prints the card that paid.
 _HIDDEN_CARD: Final = re.compile(r"(?<!\S)[*xX]{8,}[ -]?\d{4}\b")
 #: Paid, said by a stamp, by a line of its own or by a balance of zero.
-_PAID: Final = re.compile(
+_STAMPED: Final = re.compile(
     r"^[^\w\n]*(?:invoice|fatura|nota)\b.{0,30}\b(?:paid|paga|quitada)[^\w\n]*$"
-    r"|^[^\w\n]*(?:(?:fully |already )?paid(?: in full)?|pago|quitado|paga|quitada)[^\w\n]*$"
-    r"|(?<!not )(?<!if )(?<!when )(?<!until )\b"
-    r"(?:paid in full|paid (?:on )?\d{1,2}(?:([/.-])\d{1,2}\1|[ -][a-z]{3})|pago em \d)"
+    r"|^[^\w\n]*(?:(?:payment |bill |invoice )?status|situação)(?: d[aeo] \w+)?\W{1,12}"
+    r"(?:paid|pag[oa]|quitad[oa]|liquidad[oa])[^\w\n]*$"
+    r"|^[^\w\n]*(?:(?:fully |already )?paid(?: in full)?|pag[oa]|quitad[oa]|liquidad[oa])[^\w\n]*$"
     r"|^[^\w\n]*(?:outstanding |remaining |closing |total )?"
     r"balance(?: due| outstanding| remaining)?"
     r"[^\w\n]*(?:[A-Z]{3}|[$£€])?\W{0,2}0[.]00[^\w\n]*$",
     re.IGNORECASE | re.MULTILINE,
 )
+#: Paid, said in the middle of a line, which may be about the bill before: "you paid on 2 Dec".
+_PAID_ON: Final = re.compile(
+    r"(?<!not )(?<!if )(?<!when )(?<!until )(?<!you )(?<!already )\b"
+    r"(?:paid in full|paid (?:on )?\d{1,2}(?:([/.-])\d{1,2}\1|[ -][a-z]{3})|pago em \d)",
+    re.IGNORECASE,
+)
+#: When a bill was paid and how much, in folded words: "data do pagamento 18 11 2026".  The
+#: names of other columns may stand between a name and its value.
+_DATE_WORDS: Final = (
+    r"(?:\d{1,2} (?:de )?(?:\d{1,2}|[a-z]{3,9}) (?:de )?\d{2,4}|\d{4} \d\d \d\d"
+    r"|[a-z]{3,9} \d{1,2} \d{4})\b"
+)
+_COLUMNS: Final = r"(?:(?:valor|total|pago|banco|agencia|hora|amount|paid|method) )*"
+_PAID_WHEN: Final = re.compile(
+    r" (?:data (?:do|de|da) (?:pagamento|arrecadacao|quitacao|recebimento|debito|credito"
+    r"|operacao)"
+    r"|(?:pag[oa]|quitad[oa]|liquidad[oa]|recebid[oa]) em|payment date|date paid|date of payment"
+    r"|(?:payment )?(?:received|paid|posted|made|sent|cleared|cashed)(?: on)?"
+    r"|date (?:received|sent)|payment of [\d ]+ on)"
+    rf" {_COLUMNS}{_DATE_WORDS}"
+)
+_PAID_HOW_MUCH: Final = re.compile(
+    r" (?:valor (?:pago|arrecadado|recebido|recolhido|cobrado|do pagamento)"
+    r"|total (?:pago|arrecadado|recebido|recolhido)(?: no periodo)?"
+    r"|amount paid|amount received|payment amount|total paid|total received|total debit"
+    r"|payment of|sum of)"
+    r" (?:(?:r|rs|usd|gbp|eur|brl) )?\d+ \d"
+)
+#: Words only the office that collected a tax writes, once it has.
+_COLLECTED: Final = re.compile(
+    rf" (?:data d[ae] arrecadacao {_COLUMNS}{_DATE_WORDS}"
+    r"|(?:valor|total) (?:arrecadado|recolhido) (?:no periodo )?(?:r )?\d+ \d)"
+)
+#: "Last payment received 28 October": the bill before this one.
+_BEFORE: Final = re.compile(
+    r"\b(?:last|previous|prior|history|ultim[oa]s?|anterior(?:es)?|historico)\b",
+    re.IGNORECASE,
+)
+#: How many characters before a payment such a word is looked for in.
+_BEFORE_CHARS: Final = 45
 #: An amount owed that is zero: nothing to pay, whatever else the page says.
 _NOTHING_OWED: Final = re.compile(
-    r"\b(?:amount|balance|total)(?: now)? due\W{0,6}(?:[A-Z]{3}|R\$|[$£€])?\W{0,3}0[.,]00\b", re.I
+    r"\b(?:amount|balance|total)(?: now)? due\W{0,6}(?:[A-Z]{3}|R\$|[$£€])?\W{0,3}0[.,]00\b"
+    r"|\bdo not need to pay anything\b|\bnothing to pay\b|\bnada a pagar\b",
+    re.IGNORECASE,
 )
 _DAY: Final = (
     r"(?:\d{2}[A-Z]{3}\d{2}\b|\d{4}-\d\d-\d\d|\d{1,2}[/.-](?:\d{1,2}|[A-Za-z]{3})\b"
@@ -191,6 +233,7 @@ def read_words(text: str) -> Verdict | None:
         return None
     found = {category: page.evidence(words) for category, words in CATEGORIES.items()}
     _shapes(text, found)
+    _settle(page, found)
 
     best = max(found, key=lambda category: sum(found[category].values()))
     evidence = found.pop(best)
@@ -270,11 +313,44 @@ def _shapes(text: str, found: dict[str, dict[str, int]]) -> None:
         found["receipts"]["hidden card number"] = _STRONG
     if _TILL_LINE.search(text):
         found["receipts"]["till line"] = _STRONG
-    paid = _PAID.search(text)
+    paid = _STAMPED.search(text) or _tells(_PAID_ON, text)
     if paid:
         found["receipts"]["marked as paid"] = _STRONG
     if paid or _NOTHING_OWED.search(text):
         found["bills"] = {}
+
+
+def _tells(payment: re.Pattern[str], text: str) -> bool:
+    """Whether `text` says `payment`, and not of an earlier bill."""
+    return any(
+        not _BEFORE.search(text, max(0, match.start() - _BEFORE_CHARS), match.start())
+        for match in payment.finditer(text)
+    )
+
+
+def _settle(page: _Page, found: dict[str, dict[str, int]]) -> None:
+    """Tell a bill from the proof that it was paid, which repeats its fields.
+
+    The proof has a name of its own and says when or how much was paid.  A bill can print
+    that name over the slip it leaves for the bank, and tell of the payment before.
+    """
+    when, how_much = _tells(_PAID_WHEN, page.words), _tells(_PAID_HOW_MUCH, page.words)
+    named = page.is_a_proof()
+    if named and any(map(page.says, SCHEDULED)):
+        found["receipts"], found["bills"] = {}, {}
+        return
+    if named and (when or how_much):
+        # The bank, the account, the landlord and the tenant are fields of the payment.
+        for category in ("statements", "contracts"):
+            if not page.is_headed(CATEGORIES[category]):
+                found[category] = {}
+    elif not (_tells(_COLLECTED, page.words) or (when and how_much)):
+        if page.begins_as_a_proof():
+            found["bills"] = {}
+        return
+    if named or found["bills"]:
+        found["receipts"]["fields of a paid bill"] = _STRONG
+    found["bills"] = {}
 
 
 def _at_least(count: int, matches: Iterator[re.Match[str]]) -> bool:
@@ -318,6 +394,14 @@ class _Page:
     def is_headed(self, words: Words) -> bool:
         """Whether a heading says the name of this category, in one word or in more."""
         return not _titles_of(words).isdisjoint(self.titles)
+
+    def is_a_proof(self) -> bool:
+        """Whether a heading names the proof of a payment."""
+        return any(map(_names_a_proof, self.titles))
+
+    def begins_as_a_proof(self) -> bool:
+        """Whether that is the first heading, and not the name of a slip further down."""
+        return any(map(_names_a_proof, self.titles[:1]))
 
     def evidence(self, words: Words) -> dict[str, int]:
         """The phrases of one category found here, with what each is worth."""
@@ -401,8 +485,17 @@ def _titles_in(line: str) -> Iterator[str]:
 
 
 @cache
+def _folded(phrases: tuple[str, ...]) -> frozenset[str]:
+    return frozenset(map(_phrase, phrases))
+
+
 def _titles_of(words: Words) -> frozenset[str]:
-    return frozenset(map(_phrase, words.titles))
+    return _folded(words.titles)
+
+
+def _names_a_proof(title: str) -> bool:
+    """Whether `title` is one of `PROOFS`, or begins with one: "Payment receipt for rent"."""
+    return any(f"{title} ".startswith(f"{proof} ") for proof in _folded(PROOFS))
 
 
 @cache

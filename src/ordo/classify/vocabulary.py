@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final
 
-__all__ = ["CATEGORIES", "NEITHER", "NOT_YET", "ORDERS", "Words"]
+__all__ = ["CATEGORIES", "NEITHER", "NOT_YET", "ORDERS", "PROOFS", "SCHEDULED", "Words"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,115 +54,150 @@ ORDERS: Final = _phrases("""
     unplug | wind
 """)
 
+#: What a proof that a bill was paid is called.  All of them are titles of a receipt.  Tax
+#: offices, banks and landlords print them over the fields of the very bill that was paid.
+PROOFS: Final = _phrases("""
+    Certidão de pagamento | Certidão de quitação | Contas quitadas | Débitos quitados |
+    Extrato de débitos quitados | Faturas quitadas |
+    Comprovante de arrecadação | Comprovante de débito automático |
+    Comprovante de pagamento | Comprovante de Pix | Comprovante de quitação |
+    Comprovante de recebimento | Comprovante de recolhimento | Comprovante de transação |
+    Comprovante de transação bancária | Comprovante de transferência |
+    Comprovante do pagamento | Comprovante Pix | Confirmação de pagamento |
+    Confirmação de recebimento | Confirmação do pagamento | Conta paga | Conta quitada |
+    Espelho de fatura quitada | Fatura paga | Fatura quitada | Pagamento confirmado |
+    Pagamento efetuado | Pagamento realizado | Recibo de aluguel | Recibo de arrecadação |
+    Recibo de condomínio | Recibo de pagamento | Recibo de quitação |
+    Bill pay confirmation | Bill payment confirmation | Bill payment receipt |
+    Certificate of payment |
+    Confirmation of payment | Council tax payment confirmation |
+    Council tax payment receipt | Fee payment receipt | Fee receipt | Official receipt |
+    Official tax receipt | Paid receipt | Paid tax receipt | Payment acknowledgement |
+    Payment acknowledgment | Payment confirmation | Payment receipt | Proof of payment |
+    Property tax payment receipt | Property tax receipt | Receipt for payment |
+    Receipt for rent | Receipt for rent paid | Receipt for taxes | Receipt for your payment |
+    Receipt of payment | Rent payment receipt | Rent receipt | Tax payment confirmation |
+    Tax payment receipt | Tax receipt
+""")
+
+#: A payment asked for and not made yet, which a bank confirms with much the same page.
+SCHEDULED: Final = _phrases("""
+    agendamento efetuado | agendamento realizado | pagamento agendado |
+    pagamento foi agendado | payment is scheduled | payment scheduled | scheduled payment |
+    you scheduled a payment
+""")
+
 CATEGORIES: Final[dict[str, Words]] = {
     "receipts": Words(
-        titles=_phrases("""
+        titles=PROOFS
+        + _phrases("""
             Compra aprovada | Compra confirmada | Comprovante da transação |
-            Comprovante da transferência | Comprovante de compra |
-            Comprovante de débito automático | Comprovante de depósito | Comprovante de doação |
-            Comprovante de operação | Comprovante de pagamento |
+            Comprovante da transferência | Comprovante de compra | Comprovante de depósito |
+            Comprovante de doação | Comprovante de operação |
             Comprovante de pagamento de boleto | Comprovante de pagamento de título |
-            Comprovante de pagamento de títulos | Comprovante de Pix | Comprovante de quitação |
-            Comprovante de recarga | Comprovante de recebimento | Comprovante de TED |
-            Comprovante de transação | Comprovante de transferência |
-            Comprovante de transferência Pix | Comprovante de venda | Comprovante do pagamento |
-            Comprovante do Pix | Comprovante eletrônico de venda | Comprovante Pix |
-            Confirmação de pagamento | Confirmação de pedido | Confirmação do pedido |
-            Cupom fiscal | Cupom fiscal eletrônico | DANFE | DANFE NFC-e | DANFSe |
-            Declaração anual de quitação de débitos | Declaração de quitação |
-            Declaração de quitação anual de débitos | Detalhes do pedido |
-            Documento auxiliar da NFC-e | Documento auxiliar da NFS-e |
+            Comprovante de pagamento de títulos | Comprovante de recarga |
+            Comprovante de TED | Comprovante de transferência Pix | Comprovante de venda |
+            Comprovante do Pix | Comprovante eletrônico de venda | Confirmação de pedido |
+            Confirmação do pedido | Cupom fiscal | Cupom fiscal eletrônico | DANFE |
+            DANFE NFC-e | DANFSe | Declaração anual de quitação de débitos |
+            Declaração de quitação | Declaração de quitação anual de débitos |
+            Detalhes do pedido | Documento auxiliar da NFC-e | Documento auxiliar da NFS-e |
             Documento auxiliar da nota fiscal de consumidor |
-            Documento auxiliar da nota fiscal eletrônica | NFC-e | NFS-e | Nota fiscal avulsa |
-            Nota fiscal de consumidor eletrônica | Nota fiscal de serviço |
-            Nota fiscal de serviço eletrônica | Nota fiscal de serviços |
-            Nota fiscal de serviços eletrônica | Nota fiscal de venda |
-            Nota fiscal de venda ao consumidor | Nota fiscal eletrônica |
-            Nota fiscal eletrônica de serviços | Obrigado pela compra |
-            Obrigado pela sua compra | Obrigado pela sua doação | Obrigado por viajar com |
-            Pagamento aprovado | Pagamento concluído | Pagamento confirmado |
-            Pagamento de boleto | Pagamento de títulos | Pagamento efetuado |
-            Pagamento realizado | Pedido confirmado | Pedido entregue | Pedido realizado |
-            Pix enviado | Pix realizado | Pix recebido | Recibo | Recibo da sua compra |
-            Recibo de aluguel | Recibo de compra | Recibo de condomínio | Recibo de consulta |
-            Recibo de doação | Recibo de estacionamento | Recibo de honorários |
-            Recibo de mensalidade | Recibo de pagamento | Recibo de prestação de serviços |
-            Recibo de quitação | Recibo de serviço | Recibo de serviços | Recibo de sinal |
-            Recibo de táxi | Recibo de venda | Recibo de viagem | Recibo eletrônico |
-            Resumo do pedido | Termo de quitação | Transferência concluída |
-            Transferência efetuada | Transferência enviada | Transferência Pix |
-            Transferência realizada | Via cliente | Via do cliente |
+            Documento auxiliar da nota fiscal eletrônica | NFC-e | NFS-e |
+            Nota fiscal avulsa | Nota fiscal de consumidor eletrônica |
+            Nota fiscal de serviço | Nota fiscal de serviço eletrônica |
+            Nota fiscal de serviços | Nota fiscal de serviços eletrônica |
+            Nota fiscal de venda | Nota fiscal de venda ao consumidor |
+            Nota fiscal eletrônica | Nota fiscal eletrônica de serviços |
+            Obrigado pela compra | Obrigado pela sua compra | Obrigado pela sua doação |
+            Obrigado por viajar com | Pagamento aprovado | Pagamento concluído |
+            Pagamento de boleto | Pagamento de títulos | Pagamento recebido |
+            Pedido confirmado | Pedido entregue | Pedido realizado | Pix enviado |
+            Pix realizado | Pix recebido | Recebemos o pagamento | Recebemos o seu pagamento |
+            Recebemos seu pagamento | Recibo | Recibo da sua compra | Recibo de compra |
+            Recibo de consulta | Recibo de doação | Recibo de estacionamento |
+            Recibo de honorários | Recibo de mensalidade | Recibo de prestação de serviços |
+            Recibo de serviço | Recibo de serviços | Recibo de sinal | Recibo de táxi |
+            Recibo de venda | Recibo de viagem | Recibo eletrônico | Resumo do pedido |
+            Termo de quitação | Transferência concluída | Transferência efetuada |
+            Transferência enviada | Transferência Pix | Transferência realizada |
+            Via cliente | Via do cliente |
             Annual giving statement | Card receipt | Cash receipt |
             Charitable contribution receipt | Charitable donation receipt |
-            Confirmation of payment | Contribution receipt | Customer copy | Deposit receipt |
-            Donation acknowledgement | Donation acknowledgment | Donation receipt | E-receipt |
-            Folio | Folio no | Gift receipt | Guest folio | Hotel folio | Hotel receipt |
-            Money transfer receipt | Official receipt | Order complete | Order confirmation |
+            Contribution receipt | Customer copy | Deposit receipt |
+            Donation acknowledgement | Donation acknowledgment | Donation receipt |
+            E-receipt | Folio | Folio no | Gift receipt | Guest folio | Hotel folio |
+            Hotel receipt | Money transfer receipt | Order complete | Order confirmation |
             Order confirmed | Order details | Order receipt | Order summary | Paid invoice |
             Parking receipt | Payment approved | Payment complete | Payment completed |
-            Payment confirmation | Payment made | Payment receipt | Payment received |
-            Payment sent | Payment successful | Proof of payment | Proof of purchase |
-            Purchase confirmation | Purchase receipt | Purchase summary | Receipt |
-            Receipt for | Receipt for payment | Receipt for your payment | Receipt from |
-            Receipt of payment | Rent receipt | Ride receipt | Room receipt | Sales receipt |
-            Store receipt | Tax invoice and receipt | Tax receipt | Taxi receipt |
-            Thank you for your contribution | Thank you for your donation |
-            Thank you for your gift | Thank you for your order | Thank you for your payment |
-            Thank you for your purchase | Thanks for riding | Thanks for shopping |
-            Thanks for your order | Thanks for your payment | Thanks for your purchase |
-            Till receipt | Transaction confirmation | Transaction receipt |
-            Transaction successful | Transfer complete | Transfer completed |
-            Transfer confirmation | Transfer receipt | Transfer successful | Trip receipt |
-            VAT receipt | Vehicle tax confirmation | We have received your order |
+            Payment made | Payment posted | Payment received | Payment sent |
+            Payment successful | Proof of purchase | Purchase confirmation |
+            Purchase receipt | Purchase summary | Receipt | Receipt for | Receipt from |
+            Ride receipt | Room receipt | Sales receipt | Store receipt |
+            Tax invoice and receipt | Taxi receipt | Thank you for your contribution |
+            Thank you for your donation | Thank you for your gift | Thank you for your order |
+            Thank you for your payment | Thank you for your purchase | Thanks for riding |
+            Thanks for shopping | Thanks for your order | Thanks for your payment |
+            Thanks for your purchase | Till receipt | Transaction confirmation |
+            Transaction receipt | Transaction successful | Transfer complete |
+            Transfer completed | Transfer confirmation | Transfer receipt |
+            Transfer successful | Trip receipt | VAT receipt | Vehicle tax confirmation |
+            We have received your order | We have received your payment |
             We received your payment | Wire confirmation | Wire transfer confirmation |
             Year end giving statement | Your order | Your order is confirmed | Your receipt
         """),
         strong=_phrases("""
             a quantia de | agência conta de débito | agradecemos a preferência |
             base de cálculo do ICMS | chave de acesso da nfs e | código da transação |
-            código de tributação nacional | competência da nfs e |
-            consulta via leitor de QR code | consumidor não identificado | conta creditada |
-            conta de destino | conta de origem | conta debitada | crédito à vista |
-            dados do favorecido | dados do pagador | dados do recebedor | dados dos produtos |
-            damos quitação | dando quitação | data da transferência | data do débito |
-            data e hora da emissão da nfs e | data e hora da transação | débito à vista |
+            código de tributação nacional | competência da nfs e | confirmamos o pagamento |
+            confirmamos o recebimento | consulta via leitor de QR code |
+            consumidor não identificado | conta creditada | conta de destino |
+            conta de origem | conta debitada | crédito à vista | dados do favorecido |
+            dados do pagador | dados do recebedor | dados dos produtos | damos quitação |
+            dando quitação | data da arrecadação | data da transferência |
+            data de arrecadação | data do débito | data e hora da emissão da nfs e |
+            data e hora da transação | débito à vista | débitos quitados | declara quitados |
             declaramos que recebemos | declaro que recebi | discriminação dos serviços |
-            dou quitação | extrato CF-e | firmamos o presente | firmo a presente |
-            firmo amos o presente | firmo o presente | foi pago | geral e irrevogável quitação |
-            geral quitação | guarde este comprovante | ID da transação |
-            identificador da transação | importância de | informações do pagador |
+            dou quitação | extrato CF-e | fatura quitada | firmamos o presente |
+            firmo a presente | firmo amos o presente | firmo o presente | foi pago |
+            geral e irrevogável quitação | geral quitação | guarde este comprovante |
+            ID da transação | identificador da transação | importância de |
+            informações da arrecadação | informações de arrecadação | informações do pagador |
             informações do recebedor | inscrição estadual do subst | lei 12 741 |
-            lei federal 12 741 | nada mais a reclamar | não possui débitos |
-            natureza da operação | NFC-e | número da nfs e | número da transação |
-            obrigado por viajar | operação efetuada | pagamento aprovado |
-            pagamento confirmado | pagamento efetuado | pagamento realizado | pago com |
-            para clareza firmo | plena quitação | preço da viagem | prestador de serviços |
-            prestador do serviço | protocolo de autorização | qtd total de itens |
-            qtde total de itens | quem pagou | quem recebeu | recebemos de |
-            recebemos o seu pagamento | recebi da | recebi de | recebi do | recebi emos de |
-            referente ao aluguel | seu pedido foi | tipo de transferência |
-            tomador de serviços | tomador do serviço | total pago | transação aprovada |
-            transação autorizada | transação efetuada | tributos aproximados |
-            tributos totais incidentes | troco | valor aproximado dos tributos |
-            valor da transferência | valor dos serviços | valor líquido da nfs e | valor pago |
-            valor total da nota | valor total dos produtos | valor total dos serviços |
-            via cliente | via do estabelecimento | via estabelecimento | você viajou com |
-            volte sempre |
+            lei federal 12 741 | liquidação ocorrerá no dia útil seguinte |
+            nada mais a reclamar | não possui débitos | natureza da operação | NFC-e |
+            número da nfs e | número da transação | obrigado por viajar | operação efetuada |
+            operação realizada com sucesso | pagamento aprovado | pagamento confirmado |
+            pagamento efetuado | pagamento realizado | pago com | para clareza firmo |
+            plena quitação | preço da viagem | prestador de serviços | prestador do serviço |
+            protocolo de autorização | qtd total de itens | qtde total de itens | quem pagou |
+            quem recebeu | recebemos de | recebemos o pagamento | recebemos o seu pagamento |
+            recebi da | recebi de | recebi do | recebi emos de | referente ao aluguel |
+            seu pedido foi | tipo de transferência | tomador de serviços |
+            tomador do serviço | total pago | transação aprovada | transação autorizada |
+            transação efetuada | tributos aproximados | tributos totais incidentes | troco |
+            valor aproximado dos tributos | valor arrecadado | valor da transferência |
+            valor dos serviços | valor líquido da nfs e | valor pago | valor total da nota |
+            valor total dos produtos | valor total dos serviços | via cliente |
+            via do estabelecimento | via estabelecimento | você viajou com | volte sempre |
             501 c 3 | amount paid | amount sent | amount tendered | amt paid | approval code |
             auth code | authorisation code | authorization code | balance remaining 0 00 |
             cardholder copy | cash tendered | cashier | change due | charged to |
             charity number | check no | chip read | confirmation of payee | customer copy |
             date paid | entry mode | extent allowed by law | folio | for rent |
             fully deductible | gift aid | goods or services in exchange | gratuity |
-            i agree to pay above total amount | in app purchase | in payment of | includes vat |
-            insert card | item count | items ordered | items sold | keep for your records |
-            merchant copy | money has left your account | no goods or services | occupancy tax |
-            order placed | paid in full | paid via | paid with | payment received |
-            payment reference number | please retain | receipt date | receipt no |
+            i agree to pay above total amount | in app purchase | in payment of |
+            includes vat | insert card | item count | items ordered | items sold |
+            keep for your records | merchant copy | money has left your account |
+            no goods or services | occupancy tax | order placed | paid in full | paid via |
+            paid with | payment has been posted | payment has been processed |
+            payment has been received | payment received | payment reference number |
+            payment was received | please retain | receipt date | receipt no |
             receipt number | received from | received the sum | received with thanks |
-            recipient gets | registered charity | retain for your records | returns accepted |
-            room and tax | room charge | room tax | shopping with us | thank you for shopping |
-            thank you for staying | thank you for your donation | thank you for your generous |
+            recipient gets | registered charity | rental for the period |
+            retain for your records | returns accepted | room and tax | room charge |
+            room tax | shopping with us | thank you for shopping | thank you for staying |
+            thank you for your donation | thank you for your generous |
             thank you for your gift | thank you for your order | thank you for your payment |
             thank you for your purchase | thanks for riding | thanks for your order |
             this email confirms a charge | this receipt | total charged | total paid |
@@ -172,39 +207,43 @@ CATEGORIES: Final[dict[str, Words]] = {
             zero balance
         """),
         usual=_phrases("""
-            alíquota | autenticação | autenticação mecânica | caixa | cartão de crédito |
-            cartão de débito | CFOP | chave de acesso | chave Pix | cliente | CNPJ |
-            código de verificação | código descrição | com sucesso |
-            consulte pela chave de acesso | consumidor | correspondente a | corrida | CPF |
-            cupom | dados do produto | DANFE | data da transação | data de emissão |
-            data de pagamento | data do pagamento | desconto | descrição dos serviços |
-            destinatário | destino | dinheiro | em moeda corrente | emissão | emitente |
-            endereço de entrega | forma de pagamento | frete | hora | ICMS |
-            inexistência de débitos | instituição | ISS | item | item código descrição | itens |
-            itens do pedido | loja | maior clareza | município | NCM | NF-e | NFS-e |
-            nota fiscal | NSU | número do pedido | obrigado pela compra |
-            obrigado pela preferência | operação | operador | origem | pagador | pago |
-            pago em | pedido | Pix | previsão de entrega | proveniente de | quantidade |
-            quitada | quitado | quitados | recebedor | recebemos | recebemos da | recebemos do |
-            recebi | referente a | referente ao | remetente | série | TED | terminal | total |
-            total do pedido | transferência | tributos | valor do ICMS | valor do pagamento |
-            valor enviado | valor líquido | valor recebido | valor total | via do cliente |
-            viagem |
-            aid | amount | amount received | amt | approved | auth | billed to |
-            billing address | card | card ending | cash | change | check out | city tax |
-            confirmation number | contactless | contribution | credit card | customer | debit |
-            debit card | delivering to | delivery | delivery address | discount | donation |
-            donor | EIN | estimated delivery | fare | favorecido | folio no | for your records |
-            gallons | has been processed | items | labor | labour | litres | mastercard |
-            merchant | nightly rate | order | order date | order details | order no |
-            order number | order total | paid | paid by | paid on | parts | payment |
-            payment date | payment method | payment reference | payment type | pump | purchase |
-            qty | quantity | quitadas | receipt | received by | recipient | reference | refund |
-            register | returns | room | room rate | sales tax | served by | shipping |
-            shipping address | shipping and handling | shipping handling | sold by | store |
-            subtotal | tax | tax deductible | tax ID | tendered | thank you | the sum of |
-            till | tip | transaction ID | trip | unleaded | VAT | visa | was successful |
-            you paid | your donation | your gift
+            agente arrecadador | alíquota | autenticação | autenticação bancária |
+            autenticação mecânica | banco arrecadador | caixa | cartão de crédito |
+            cartão de débito | CFOP | chave de acesso | chave de segurança | chave Pix |
+            cliente | CNPJ | código da operação | código de verificação | código descrição |
+            com sucesso | consulte pela chave de acesso | consumidor | conta de débito |
+            correspondente a | corrida | CPF | cupom | dados do produto | DANFE |
+            data da operação | data da transação | data de emissão | data de pagamento |
+            data do pagamento | desconto | descrição dos serviços | destinatário | destino |
+            dinheiro | em moeda corrente | emissão | emitente | endereço de entrega |
+            forma de pagamento | frete | hora | ICMS | inexistência de débitos | instituição |
+            ISS | item | item código descrição | itens | itens do pedido | loja |
+            maior clareza | meio de pagamento | município | NCM | NF-e | NFS-e | nota fiscal |
+            nr autenticação | NSU | número da autenticação | número de autenticação |
+            número do pedido | obrigado pela compra | obrigado pela preferência | operação |
+            operador | origem | paga | pagador | pago | pago em | pedido | Pix |
+            previsão de entrega | proveniente de | quantidade | quitada | quitado | quitados |
+            recebedor | recebemos | recebemos da | recebemos do | recebi | referente a |
+            referente ao | remetente | série | TED | terminal | total | total do pedido |
+            transferência | tributos | valor do ICMS | valor do pagamento | valor enviado |
+            valor líquido | valor recebido | valor total | via do cliente | viagem |
+            acknowledgement number | acknowledgment number | aid | amount | amount received |
+            amt | approved | auth | billed to | billing address | card | card ending | cash |
+            change | check out | city tax | confirmation number | contactless | contribution |
+            credit card | customer | debit | debit card | delivering to | delivery |
+            delivery address | discount | donation | donor | EFT number | EIN |
+            estimated delivery | fare | favorecido | folio no | for your records | gallons |
+            has been processed | items | labor | labour | litres | mastercard | merchant |
+            nightly rate | order | order date | order details | order no | order number |
+            order total | paid | paid by | paid on | parts | payment | payment amount |
+            payment date | payment method | payment reference | payment type | pump |
+            purchase | qty | quantity | quitadas | receipt | received by | recipient |
+            reference | refund | register | returns | room | room rate | sales tax |
+            served by | shipping | shipping address | shipping and handling |
+            shipping handling | sold by | store | subtotal | sum of | tax | tax deductible |
+            tax ID | tendered | thank you | the sum of | till | tip | transaction ID |
+            transaction number | trip | unleaded | VAT | visa | was successful | you paid |
+            your donation | your gift
         """),
         never=_phrases("""
             nota fiscal de energia elétrica | nota fiscal fatura de serviços de comunicação
@@ -374,15 +413,12 @@ CATEGORIES: Final[dict[str, Words]] = {
             please pay | please remit | remit to | settle within | to pay | you owe
         """),
         never=_phrases("""
-            comprovante de pagamento | comprovante de pix | comprovante de transferência |
-            comprovante pix | conta debitada | data do débito | fatura paga |
-            operação efetuada | pagamento confirmado | pagamento efetuado |
-            pagamento realizado | recibo de pagamento | recibo de quitação |
+            conta debitada | data do débito | fatura paga | operação efetuada |
+            pagamento confirmado | pagamento efetuado | pagamento realizado |
             transação efetuada |
-            invoice paid | no payment due | no payment is due | nothing to pay | paid invoice |
-            payment confirmation | payment receipt | proof of payment |
-            thank you for your order | thank you for your purchase | this is a receipt |
-            this is not a bill | zero balance
+            invoice paid | no payment due | no payment is due | nothing to pay |
+            paid invoice | thank you for your order | thank you for your purchase |
+            this is a receipt | this is not a bill | zero balance
         """),
     ),
     "statements": Words(

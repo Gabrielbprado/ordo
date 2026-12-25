@@ -48,6 +48,9 @@ What keeps the figures honest:
   changes the classifier has learned something from that set. The second one,
   `held_out_2_*`, was written after the first had been scored several times.
   `--held-out held_out_2` scores it alone; what the classifier learns from stays the same.
+  ordo's keywords have been changed because of its first score too: their author was told
+  what kind of document went to the wrong folder, not its text. So a later score on it is a
+  check, and the proof is a set nobody has used.
   Say which sets a figure is from.
 - **No classifier is scored on a template it learned from.** The held-out templates are
   scored by a classifier built from all the tuning ones; the tuning ones are scored in two
