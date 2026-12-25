@@ -445,9 +445,9 @@ def test_scan_says_why_a_file_was_not_moved(
         monkeypatch.setenv(name, str(value))
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
 
-    def ordo(*args: str) -> str:
+    def ordo(*args: str, code: int = 0) -> str:
         result = CliRunner().invoke(app, list(args))
-        assert result.exit_code == 0, result.output
+        assert result.exit_code == code, result.output
         return result.output
 
     ordo("init", "--yes")
@@ -459,7 +459,7 @@ def test_scan_says_why_a_file_was_not_moved(
     source.write_bytes(FIRST)
     writer = writing(source)
 
-    output = ordo("scan", str(source.parent), "--apply")
+    output = ordo("scan", str(source.parent), "--apply", code=1)
 
     writer.finish()
     assert "1 failed" in output

@@ -123,7 +123,9 @@ def scan(
     limit: Annotated[int | None, typer.Option("--limit", help="Stop after N files.")] = None,
 ) -> None:
     """Walk a directory that already has files in it and show the whole plan."""
-    scan_command(ctx.obj, directory, apply=apply, limit=limit)
+    failures = scan_command(ctx.obj, directory, apply=apply, limit=limit)
+    if apply and failures:
+        raise typer.Exit(code=1)
 
 
 @app.command("history")

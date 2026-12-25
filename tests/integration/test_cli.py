@@ -253,6 +253,25 @@ class TestRunAndScan:
         assert list(downloads.iterdir()) == []
         assert len(list((home / "Documents" / "_triagem").iterdir())) == 1
 
+    def test_scan_with_apply_fails_if_any_file_did_and_still_does_the_rest(
+        self, home: Path
+    ) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        downloads = home / "Downloads"
+        for name in ("a.rpm", "b.png", "c.rpm"):
+            (downloads / name).write_text(name, encoding="utf-8")
+        images = home / "Documents" / "imagens"
+        images.rmdir()
+        images.write_text("a file where the folder should be", encoding="utf-8")
+
+        assert "Nothing was moved" in invoke("scan", str(downloads))
+        output = invoke_failing("scan", str(downloads), "--apply")
+
+        assert "2 moved" in output
+        assert "1 failed" in output
+        assert [path.name for path in downloads.iterdir()] == ["b.png"]
+
     def test_scan_skips_in_flight_downloads_and_symlinks(self, home: Path) -> None:
         initialized(home)
         set_mode(home, "auto")
@@ -335,7 +354,7 @@ class TestNameThatIsNotUtf8:
         text = config.read_text(encoding="utf-8")
         config.write_text(text.replace('mode = "auto"', f'mode = "{mode}"'), encoding="utf-8")
 
-        output = invoke("scan", str(odd.parent), "--apply")
+        output = invoke_failing("scan", str(odd.parent), "--apply")
 
         assert r"caf\xe9.png" in output
         assert "not valid UTF-8" in output
@@ -360,14 +379,14 @@ class TestNameThatIsNotUtf8:
         folder = home / os.fsdecode(b"m\xfasica")
         odd.parent.rename(folder)
 
-        output = invoke("scan", str(folder), "--apply")
+        output = invoke_failing("scan", str(folder), "--apply")
 
         assert r"m\xfasica" in output
         assert "3 failed" in output
         assert len(list(folder.iterdir())) == 3
 
     def test_the_commands_that_only_read_still_work(self, home: Path, odd: Path) -> None:
-        invoke("scan", str(odd.parent), "--apply")
+        invoke_failing("scan", str(odd.parent), "--apply")
 
         for command in (["history"], ["export"], ["doctor"], ["review", "--list"], ["stats"]):
             assert os.fsdecode(b"caf\xe9") not in invoke(*command)
