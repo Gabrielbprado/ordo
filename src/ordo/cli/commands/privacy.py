@@ -182,16 +182,20 @@ def export_command(
         return
 
     output = output.expanduser()
-    if output.exists() and not force:
-        error(f"{output} already exists. Pass --force to replace it.")
-        raise typer.Exit(code=1)
+    try:
+        if not force and output.exists() and not output.is_dir():
+            error(f"{output} already exists. Pass --force to replace it.")
+            raise typer.Exit(code=1)
 
-    # 0600 before any content, because this file holds every filename ordo has
-    # ever organized — the most revealing thing it can produce.
-    descriptor = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        handle.write(rendered)
-    output.chmod(0o600)
+        # 0600 before any content, because this file holds every filename ordo has
+        # ever organized — the most revealing thing it can produce.
+        descriptor = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(rendered)
+        output.chmod(0o600)
+    except OSError as exc:
+        error(f"Could not write {output}: {exc.strerror or exc}")
+        raise typer.Exit(code=1) from exc
 
     console.print(f"Wrote {one_line(str(output))} ({len(rendered)} bytes, readable only by you).")
     if not redact:

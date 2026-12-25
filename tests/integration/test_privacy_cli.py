@@ -8,7 +8,9 @@ of the command it belongs to.
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 import stat
 import textwrap
 from collections.abc import Iterator
@@ -433,6 +435,37 @@ class TestExport:
 
         assert result.exit_code == 0
         assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+    @pytest.mark.parametrize(
+        ("destination", "reason"),
+        [("missing-folder/a.json", errno.ENOENT), ("Downloads", errno.EISDIR)],
+    )
+    @pytest.mark.parametrize("force", [False, True])
+    def test_unwritable_output_reports_the_path_and_reason(
+        self, home: Path, destination: str, reason: int, force: bool
+    ) -> None:
+        target = home / destination
+        args = ["--force"] if force else []
+        result = invoke(home, "export", "--output", str(target), *args)
+
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert len(result.stdout.splitlines()) == 1
+        assert str(target) in result.stdout
+        assert os.strerror(reason) in result.stdout
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="no folder is closed to root")
+    def test_no_permission_to_write_the_export(self, home: Path) -> None:
+        folder = home / "read-only"
+        folder.mkdir(mode=0o500)
+        target = folder / "export.json"
+
+        result = invoke(home, "export", "--output", str(target))
+
+        assert result.exit_code == 1
+        assert str(target) in result.stdout
+        assert os.strerror(errno.EACCES) in result.stdout
+        assert not target.exists()
 
     def test_it_will_not_silently_replace_a_file(self, home: Path) -> None:
         target = home / "export.json"
