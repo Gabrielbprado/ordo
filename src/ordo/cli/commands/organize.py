@@ -26,6 +26,7 @@ from ordo.config.models import Config, WatchFolder
 from ordo.errors import HandledElsewhereError, OrdoError
 from ordo.journal.store import Journal, PlannedOperation
 from ordo.pipeline.decision import Decision, FileCandidate
+from ordo.pipeline.disguise import disguise_warning
 from ordo.pipeline.executor import execute
 from ordo.pipeline.planner import PreviewOutcome, plan_operation, preview_operation
 from ordo.pipeline.router import SkipReason, may_still_change, route, should_consider
@@ -92,6 +93,9 @@ def _run(context: AppContext, path: Path, *, dry_run: bool, force: bool) -> None
     if not path.is_file():
         error(f"{path} is not a file.")
         raise typer.Exit(code=1)
+
+    if dry_run:
+        _warn_disguised(path)
 
     config = _shadowed(context.config) if dry_run else context.config
 
@@ -205,8 +209,13 @@ def scan_command(
     planned_targets: dict[Path, tuple[int, str]] = {}
     counts = _ScanCounts()
 
+    disguised: list[str] = []
     with listed_once(directory):
         for path in sorted(directory.iterdir()):
+            if path.is_file() and not path.is_symlink():
+                warning = disguise_warning(path.name)
+                if warning is not None:
+                    disguised.append(warning)
             try:
                 row = _scan_file(
                     path,
@@ -229,6 +238,7 @@ def scan_command(
 
     _print_scan(
         rows,
+        disguised=disguised,
         directory=directory,
         applied=counts.applied,
         in_place=counts.in_place,
@@ -476,9 +486,17 @@ def folder_for(config: Config, directory: Path) -> WatchFolder:
     return WatchFolder(path=directory)
 
 
+def _warn_disguised(path: Path) -> None:
+    """Warn when a program's name makes it look like a document."""
+    message = disguise_warning(path.name)
+    if message is not None:
+        warn(message)
+
+
 def _print_scan(
     rows: list[tuple[str, str, Text, str]],
     *,
+    disguised: list[str],
     directory: Path,
     applied: int,
     in_place: int,
@@ -489,6 +507,8 @@ def _print_scan(
     unfinished: list[str],
 ) -> None:
     """The plan, one row per file."""
+    for message in disguised:
+        warn(message)
     if not rows and not unfinished and not elsewhere:
         warn(f"no eligible files in {shorten(directory)}")
     if rows:
