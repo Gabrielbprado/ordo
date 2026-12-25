@@ -535,6 +535,24 @@ class TestExport:
         assert not fresh.exists()
         assert not list(home.glob(".ordo-export-*.tmp"))
 
+    @pytest.mark.parametrize("force", [False, True])
+    def test_a_disk_that_keeps_no_permissions_gets_the_whole_file(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch, force: bool
+    ) -> None:
+        """Linux accepts `fchmod` on FAT and exFAT, and the file keeps the mode of the mount."""
+        real_fchmod = os.fchmod
+        monkeypatch.setattr(os, "fchmod", lambda fd, _mode: real_fchmod(fd, 0o644))
+        target = home / "export.json"
+        if force:
+            target.write_text("an earlier export, longer than nothing", encoding="utf-8")
+
+        result = invoke(home, "export", "--output", str(target), *(["--force"] if force else []))
+
+        assert result.exit_code == 0
+        assert stat.S_IMODE(target.stat().st_mode) == 0o644
+        assert json.loads(target.read_text(encoding="utf-8"))["ordo_version"]
+        assert not list(home.glob(".ordo-export-*.tmp"))
+
     def test_unknown_home_tilde_exits_cleanly_without_traceback(self, home: Path) -> None:
         result = invoke(home, "export", "--output", "~nosuchuser/a.json")
         assert result.exit_code == 1
@@ -544,7 +562,10 @@ class TestExport:
     def test_export_to_dev_stdout_in_pipe_works(self, home: Path) -> None:
         if not Path("/dev/stdout").exists():
             pytest.skip("/dev/stdout is not available on this platform")
-        env = {**os.environ, "HOME": str(home)}
+        # Not the history of whoever runs the tests, which the environment may point to.
+        with Journal(home / "state" / "journal.sqlite3") as journal:
+            journal.record(planned(home, "invented.pdf"), state="applied")
+        env = {**os.environ, "HOME": str(home), "ORDO_STATE_DIR": str(home / "state")}
         proc = subprocess.run(
             [sys.executable, "-m", "ordo.cli.main", "export", "--output", "/dev/stdout", "--force"],
             capture_output=True,
@@ -554,6 +575,8 @@ class TestExport:
         )
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert '"ordo_version"' in proc.stdout
+        assert proc.stdout.count('"source_path"') == 1
+        assert "invented.pdf" in proc.stdout
 
     def test_export_through_symlink_updates_target_without_replacing_link(self, home: Path) -> None:
         real_target = home / "real-export.json"
