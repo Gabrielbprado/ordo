@@ -8,7 +8,10 @@ every unit test in the tree and still be a feature that does not work.
 
 from __future__ import annotations
 
+import re
+import sqlite3
 from collections.abc import Iterator
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -169,6 +172,23 @@ class TestSettlingOneById:
 
         invoke("undo", "--last")
         assert target.exists(), "an approved move is an ordinary move, and reversible"
+
+    def test_undo_since_counts_from_the_move_and_not_from_the_scan(self, home: Path) -> None:
+        """A file can wait in the queue for longer than the window."""
+        assisted(home)
+        for name in ("a.png", "b.png", "c.png"):
+            download(home, name, content=name)
+        invoke("scan", str(home / "Downloads"), "--apply")
+        with closing(sqlite3.connect(home / ".local/share/ordo/journal.sqlite3")) as database:
+            database.execute("UPDATE operations SET created_at = '2026-01-01T00:00:00+00:00'")
+            database.commit()
+        for operation in ("2", "1", "3"):
+            invoke("review", "--approve", operation)
+
+        output = invoke("undo", "--since", "1h")
+
+        assert re.findall(r"#(\d+) restored", output) == ["3", "1", "2"], "newest move first"
+        assert len(list((home / "Downloads").iterdir())) == 3
 
     def test_approving_the_same_id_twice_moves_the_file_once(self, home: Path) -> None:
         assisted(home)

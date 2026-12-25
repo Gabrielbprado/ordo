@@ -21,6 +21,7 @@ from ordo.cli.render import (
     console,
     error,
     operations_table,
+    printable,
     queue_table,
     shorten,
     warn_source_left,
@@ -34,7 +35,7 @@ from ordo.pipeline.approval import (
     requeue_operation,
     stale_reason,
 )
-from ordo.pipeline.undo import undo_operation
+from ordo.pipeline.undo import UndoResult, undo_operation
 
 __all__ = [
     "explain_command",
@@ -183,7 +184,10 @@ def undo_command(
     since: str | None,
     last: bool,
 ) -> None:
-    """Reverse one operation, the most recent one, or everything in a window."""
+    """Reverse one operation, the most recent one, or everything in a window.
+
+    Exits with 1 if any of them was not undone, after trying them all.
+    """
     journal = context.journal
     targets = _targets(context, operation_id, since=since, last=last)
 
@@ -191,20 +195,37 @@ def undo_command(
         console.print("[dim]nothing to undo.[/dim]")
         return
 
-    reversed_count = 0
+    refused: list[UndoResult] = []
     for record in targets:
         result = undo_operation(record, journal=journal)
-        if result.reversed_:
-            reversed_count += 1
-            console.print(
-                f"[green]✓[/green] #{record.id} restored to {shorten(result.restored_to)}"  # type: ignore[arg-type]
+        if not result.reversed_:
+            refused.append(result)
+            continue
+        # `Text` for the names, which somebody else chose.
+        console.print(
+            Text.assemble(
+                ("✓", "green"),
+                f" #{record.id} restored to {shorten(result.restored_to)}",  # type: ignore[arg-type]
             )
-            if result.left_at is not None:
-                warn_source_left(result.left_at)
-        else:
-            console.print(f"[yellow]•[/yellow] #{record.id} not undone: {result.refusal}")
+        )
+        if result.left_at is not None:
+            warn_source_left(result.left_at)
 
-    console.print(f"\n{reversed_count} of {len(targets)} operation(s) undone.")
+    summary = f"\n{len(targets) - len(refused)} of {len(targets)} operation(s) undone"
+    if not refused:
+        console.print(f"{summary}.")
+        return
+
+    left = "1 left as it is" if len(refused) == 1 else f"{len(refused)} left as they are"
+    console.print(f"{summary}, {left}:")
+    for result in refused:
+        console.print(
+            Text.assemble(
+                ("•", "yellow"),
+                f" #{result.operation_id} not undone: {printable(result.refusal or '')}",
+            )
+        )
+    raise typer.Exit(code=1)
 
 
 def _targets(
@@ -229,7 +250,7 @@ def _targets(
         except ValueError as exc:
             error(str(exc))
             raise typer.Exit(code=1) from exc
-        return journal.recent(limit=1000, states=["applied"], since=moment)
+        return journal.applied_since(moment)
 
     if last:
         record = journal.last_applied()

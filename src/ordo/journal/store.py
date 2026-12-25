@@ -644,6 +644,24 @@ class Journal:
         found = self.recent(limit=1, states=["applied"])
         return found[0] if found else None
 
+    def applied_since(self, moment: datetime) -> list[OperationRecord]:
+        """Every move finished since then and not undone, the last one first.
+
+        Without a limit, because undo has to reach all of them.  By when the
+        file moved: one approved with `ordo review` may have been recorded long
+        before that.
+        """
+        with self._lock:
+            rows = self._connection.execute(
+                """
+                SELECT * FROM operations
+                 WHERE state = 'applied' AND applied_at >= ?
+                 ORDER BY applied_at DESC, id DESC
+                """,
+                (moment.astimezone(UTC).isoformat(),),
+            ).fetchall()
+        return [_to_record(row) for row in rows]
+
     def pending(self) -> list[OperationRecord]:
         """Operations in flight, or that were when their process stopped."""
         with self._lock:
