@@ -11,6 +11,8 @@ and store in the journal.  User-facing documentation is bilingual; see
 
 from __future__ import annotations
 
+import codecs
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -33,11 +35,18 @@ __all__ = [
     "shorten",
     "source_label",
     "state_style",
+    "stdout_is_utf8",
     "warn",
     "warn_source_left",
 ]
 
 console = Console()
+
+
+def stdout_is_utf8() -> bool:
+    """In-memory text streams need no encoding fallback either."""
+    return codecs.lookup(sys.stdout.encoding or "utf-8").name in {"utf-8", "utf-8-sig"}
+
 
 _STATE_STYLES = {
     "applied": "green",

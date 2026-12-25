@@ -20,7 +20,7 @@ import typer
 from rich.text import Text
 
 from ordo.cli.context import AppContext
-from ordo.cli.render import console, error, extraction_panel, printable
+from ordo.cli.render import console, error, extraction_panel, printable, stdout_is_utf8
 from ordo.errors import OrdoError
 from ordo.extract.base import ExtractLimits
 from ordo.extract.registry import build_registry
@@ -78,7 +78,7 @@ def extract_command(
         # Plain `print` rather than the rich console, for the same reason as
         # `--raw` below: this output is for another program, so it must be the
         # bytes and nothing else — no styling, no reflowing to the terminal.
-        print(json.dumps(_as_json(outcome, redaction), ensure_ascii=False))
+        print(json.dumps(_as_json(outcome, redaction), ensure_ascii=not stdout_is_utf8()))
         if not outcome.succeeded:
             raise typer.Exit(code=1)
         return

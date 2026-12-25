@@ -8,8 +8,11 @@ tests on the individual layers cannot see.
 
 from __future__ import annotations
 
+import codecs
 import json
 import os
+import subprocess
+import sys
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 
@@ -65,6 +68,55 @@ def set_mode(home: Path, mode: str) -> None:
         config.read_text(encoding="utf-8").replace('mode = "shadow"', f'mode = "{mode}"'),
         encoding="utf-8",
     )
+
+
+@pytest.mark.parametrize(
+    ("encoding", "display_name"),
+    [
+        ("ascii", "caf?-?.txt"),
+        ("latin-1", "café-?.txt"),
+        ("utf-8", "café-猫.txt"),
+        ("utf-8-sig", "café-猫.txt"),
+    ],
+)
+def test_cli_output_encoding(home: Path, encoding: str, display_name: str) -> None:
+    """An unprintable character must not turn a successful move into a failed command."""
+    initialized(home)
+    set_mode(home, "auto")
+    source = home / "Downloads" / "café-猫.txt"
+    content = "café and 猫"
+    source.write_text(content, encoding="utf-8")
+
+    def run(*args: str, expected: int = 0) -> str:
+        result = subprocess.run(
+            [sys.executable, "-m", "ordo.cli.main", *args],
+            env={**os.environ, "PYTHONIOENCODING": encoding},
+            check=False,
+            capture_output=True,
+            timeout=30,
+        )
+        assert result.returncode == expected, (result.stdout, result.stderr)
+        if args[0] in {"export", "extract"} and encoding in {"utf-8", "utf-8-sig"}:
+            # Keep Unicode literal in JSON, not just equivalent after parsing.
+            literal = source.name if args[0] == "export" else content
+            assert literal.encode("utf-8") in result.stdout
+            assert result.stdout.startswith(codecs.BOM_UTF8) == (encoding == "utf-8-sig")
+        return result.stdout.decode(encoding)
+
+    assert display_name in run("scan", str(source.parent), "--apply")
+    assert not source.exists()
+    assert display_name in run("history")
+    assert "All good" in run("doctor")
+    # Replacement is for display only. Structured output keeps the original data.
+    row = json.loads(run("export"))["operations"][0]
+    assert row["source_path"] == str(source)
+    moved = Path(row["applied_path"])
+    assert moved.read_text(encoding="utf-8") == content
+    assert json.loads(run("extract", str(moved), "--json"))["text"] == content
+    assert display_name in run("run", str(source), expected=1)
+    run("undo", "--last")
+    assert source.read_text(encoding="utf-8") == content
+    assert not moved.exists()
 
 
 class TestInit:

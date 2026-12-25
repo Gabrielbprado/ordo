@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import sys
+from io import TextIOWrapper
 from pathlib import Path
 from typing import Annotated
 
@@ -21,7 +23,7 @@ from ordo.cli.commands.review import (
 )
 from ordo.cli.commands.setup import doctor_command, init_command
 from ordo.cli.context import AppContext, resolve_state_dir
-from ordo.cli.render import console, error
+from ordo.cli.render import console, error, stdout_is_utf8
 from ordo.errors import OrdoError, PrivilegeError
 
 app = typer.Typer(
@@ -274,6 +276,10 @@ def version() -> None:
 
 def main() -> None:
     """Entry point that turns ordo's errors into readable messages."""
+    # Keep the terminal's encoding. Replace only characters it cannot display,
+    # including the borders and symbols Rich adds after formatting each table.
+    if isinstance(sys.stdout, TextIOWrapper) and not stdout_is_utf8():
+        sys.stdout.reconfigure(errors="replace")
     try:
         app()
     except OrdoError as exc:
