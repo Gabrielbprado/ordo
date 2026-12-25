@@ -35,15 +35,24 @@ ANSWER = {
     "choices": [{"message": {"content": "{}"}}],
     "embeddings": [[1.0, 2.0]],
     "models": [{"name": "qwen2.5:7b"}],
+    "details": {},
 }
+
+#: Asked before the first text: where the model runs.
+SHOW = "/api/show"
 
 PROXY_VARIABLES = ("http_proxy", "https_proxy", "all_proxy", "no_proxy")
 
 
 class Server:
-    """A loopback server that keeps the request line of everything it is sent."""
+    """A loopback server that keeps the request line of everything it is sent.
 
-    def __init__(self, *, status: int = 200, location: str | None = None) -> None:
+    `status` and `location` are for the routes in `on`, or for all of them.
+    """
+
+    def __init__(
+        self, *, status: int = 200, location: str | None = None, on: str | None = None
+    ) -> None:
         self.received: list[str] = []
         received = self.received
 
@@ -55,8 +64,9 @@ class Server:
                 self.rfile.read(int(self.headers.get("Content-Length", "0")))
                 received.append(f"{self.command} {self.path}")
                 body = json.dumps(ANSWER).encode()
-                self.send_response(status)
-                if location is not None:
+                applies = on is None or self.path == on
+                self.send_response(status if applies else 200)
+                if location is not None and applies:
                     self.send_header("Location", location)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -139,9 +149,9 @@ def embed(host: str) -> None:
 
 
 CALLS = [
-    pytest.param(chat, "/api/chat", id="chat"),
-    pytest.param(embed, "/api/embed", id="embed"),
-    pytest.param(remote_chat, "/chat/completions", id="remote"),
+    pytest.param(chat, [SHOW, "/api/chat"], id="chat"),
+    pytest.param(embed, [SHOW, "/api/embed"], id="embed"),
+    pytest.param(remote_chat, ["/chat/completions"], id="remote"),
 ]
 
 Call = Callable[[str], None]
@@ -149,11 +159,11 @@ Call = Callable[[str], None]
 
 @pytest.mark.parametrize("no_proxy", [None, "localhost", "127.0.0.0/8"])
 @pytest.mark.parametrize("variable", ["http_proxy", "HTTP_PROXY"])
-@pytest.mark.parametrize(("call", "route"), CALLS)
+@pytest.mark.parametrize(("call", "routes"), CALLS)
 def test_a_model_on_this_machine_is_never_reached_through_a_proxy(
     *,
     call: Call,
-    route: str,
+    routes: list[str],
     variable: str,
     no_proxy: str | None,
     start: StartServer,
@@ -167,12 +177,12 @@ def test_a_model_on_this_machine_is_never_reached_through_a_proxy(
     call(model.host)
 
     assert proxy.received == []
-    assert model.received == [f"POST {route}"]
+    assert model.received == [f"POST {route}" for route in routes]
 
 
-@pytest.mark.parametrize(("call", "route"), CALLS)
+@pytest.mark.parametrize(("call", "routes"), CALLS)
 def test_this_machine_by_name_is_this_machine_too(
-    call: Call, route: str, start: StartServer, monkeypatch: pytest.MonkeyPatch
+    call: Call, routes: list[str], start: StartServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     model, proxy = start(), start()
     monkeypatch.setenv("http_proxy", proxy.host)
@@ -180,7 +190,7 @@ def test_this_machine_by_name_is_this_machine_too(
     call(f"http://localhost:{model.port}")
 
     assert proxy.received == []
-    assert model.received == [f"POST {route}"]
+    assert model.received == [f"POST {route}" for route in routes]
 
 
 def test_asking_whether_the_model_is_there_skips_the_proxy(
@@ -234,18 +244,21 @@ def test_a_proxy_set_after_the_first_request_is_used(
 
 
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
-@pytest.mark.parametrize(("call", "route"), CALLS)
+@pytest.mark.parametrize(("call", "routes"), CALLS)
 def test_a_redirect_is_reported_and_not_followed(
-    call: Call, route: str, status: int, start: StartServer
+    call: Call, routes: list[str], status: int, start: StartServer
 ) -> None:
     second = start()
-    first = start(status=status, location=f"{second.host}/login?token={LOCATION_SECRET}")
+    first = start(
+        status=status, location=f"{second.host}/login?token={LOCATION_SECRET}", on=routes[-1]
+    )
 
     with pytest.raises(ClassificationError) as failure:
         call(first.host)
 
     assert second.received == []
-    assert first.received == [f"POST {route}"], "a redirect is not worth a second attempt"
+    expected = [f"POST {route}" for route in routes]
+    assert first.received == expected, "a redirect is not worth a second attempt"
     message = str(failure.value)
     assert str(status) in message
     assert "redirect" in message
@@ -255,18 +268,32 @@ def test_a_redirect_is_reported_and_not_followed(
     assert str(second.port) not in message
 
 
-@pytest.mark.parametrize(("call", "route"), CALLS)
+@pytest.mark.parametrize(("call", "routes"), CALLS)
 def test_a_redirect_that_is_not_a_web_address_is_not_quoted(
-    call: Call, route: str, start: StartServer
+    call: Call, routes: list[str], start: StartServer
 ) -> None:
-    server = start(status=302, location=f"file:///{LOCATION_SECRET}")
+    server = start(status=302, location=f"file:///{LOCATION_SECRET}", on=routes[-1])
 
     with pytest.raises(ClassificationError) as failure:
         call(server.host)
 
-    assert server.received == [f"POST {route}"]
+    assert server.received == [f"POST {route}" for route in routes]
     assert "redirect" in str(failure.value)
     assert LOCATION_SECRET not in str(failure.value)
+
+
+@pytest.mark.parametrize("call", [chat, embed])
+def test_a_redirected_question_about_the_model_sends_no_text(
+    call: Call, start: StartServer
+) -> None:
+    second = start()
+    first = start(status=302, location=f"{second.host}{SHOW}", on=SHOW)
+
+    with pytest.raises(ClassificationError, match="redirect"):
+        call(first.host)
+
+    assert second.received == []
+    assert first.received == [f"POST {SHOW}"]
 
 
 def test_a_redirected_availability_check_is_a_no(start: StartServer) -> None:

@@ -35,6 +35,7 @@ with nowhere to go.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import time
@@ -45,11 +46,14 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
 from ordo.classify.transport import RedirectedError, open_request
+from ordo.config.models import is_cloud_model
 from ordo.errors import ClassificationError
 from ordo.privacy.consent import ConsentRecord
 
 __all__ = [
     "CircuitBreaker",
+    "CloudModelError",
+    "LocalModelCheck",
     "OllamaProvider",
     "Provider",
     "ProviderError",
@@ -87,6 +91,10 @@ _SERVER_ERROR = 500
 #: is what stops a confused model from generating until the timeout.
 DEFAULT_MAX_TOKENS = 512
 
+#: Asking Ollama about a model reads a few small files and loads no weights, so
+#: this can be much shorter than the budget for an answer.
+_CHECK_TIMEOUT_SECONDS = 10.0
+
 #: The environment variable a remote provider reads its key from, unless the
 #: configuration names another.  The key is never in the configuration itself.
 DEFAULT_API_KEY_ENV = "ORDO_API_KEY"
@@ -102,6 +110,20 @@ class ProviderError(ClassificationError):
     A subclass of `ClassificationError` because that is what it is from the
     engine's point of view: one more reason a file ends up in triage.
     """
+
+
+class CloudModelError(ProviderError):
+    """The model runs on Ollama's servers, so nothing may be sent to it.
+
+    Separate from the other failures because it is not an outage: the breaker
+    does not count it, and the resemblance layer does not step over it.
+    """
+
+    def __init__(self, model: str) -> None:
+        super().__init__(
+            f"{model} runs on Ollama's servers, not on this machine, so nothing was "
+            "sent; choose a model that runs here"
+        )
 
 
 class _TransientProviderError(ProviderError):
@@ -164,8 +186,8 @@ class Provider(Protocol):
 class CircuitBreaker:
     """Stop asking a provider that has stopped answering.
 
-    Mutable on purpose, and the only mutable state in this package: it is a
-    record of what just happened, which is inherently not a value.
+    Mutable on purpose, like `LocalModelCheck` and nothing else in this package:
+    it is a record of what just happened, which is inherently not a value.
     """
 
     failure_threshold: int = DEFAULT_FAILURE_THRESHOLD
@@ -204,17 +226,70 @@ class CircuitBreaker:
 
 
 @dataclass(slots=True)
+class LocalModelCheck:
+    """Ask Ollama whether a model runs here, before any text is sent to it.
+
+    A loopback address is not enough.  Ollama also lists models that run on its
+    own servers, answers for them on the same socket and passes the text on.
+    The name often says so, but a copied model can have any name, and then only
+    Ollama knows.  The question holds the name of the model and nothing else.
+
+    Each answer is kept for as long as this object lives, which is one command,
+    so a folder of two hundred files costs one question for each model.  A
+    question that failed is not an answer: nothing is sent, and the next file
+    asks again.
+    """
+
+    #: By host and model: whether the model runs on this machine.
+    _runs_here: dict[tuple[str, str], bool] = field(default_factory=dict, init=False)
+
+    def require(
+        self, *, host: str, model: str, timeout_seconds: float = _CHECK_TIMEOUT_SECONDS
+    ) -> None:
+        """Return only when Ollama has said that `model` runs on this machine.
+
+        Raises `CloudModelError` when it does not, and `ProviderError` when
+        Ollama did not say.  The caller sends nothing in either case.
+        """
+        key = (host, model)
+        if key not in self._runs_here:
+            self._runs_here[key] = not is_cloud_model(model) and self._ask(
+                host=host, model=model, timeout_seconds=timeout_seconds
+            )
+        if not self._runs_here[key]:
+            raise CloudModelError(model)
+
+    @staticmethod
+    def _ask(*, host: str, model: str, timeout_seconds: float) -> bool:
+        body = _attempt_json(
+            name="ollama",
+            host=host,
+            route="/api/show",
+            payload={"model": model},
+            timeout_seconds=timeout_seconds,
+        )
+        # Every description of a model has this object.  Without it the reply is
+        # something else, and the missing remote fields prove nothing.
+        if not isinstance(body.get("details"), dict):
+            msg = f"ollama did not say where {model} runs, so nothing was sent"
+            raise ProviderError(msg)
+        return all(body.get(key) in (None, "") for key in ("remote_host", "remote_model"))
+
+
+@dataclass(slots=True)
 class OllamaProvider:
     """A local model, reached over Ollama's HTTP API.
 
     Local in the sense that matters: the excerpt goes to a socket on this
     machine and no further.  That is what lets the engine use it without the
-    consent record a remote provider will require.
+    consent record a remote provider will require, and `locality` is what holds
+    Ollama to the second half of it.
     """
 
     model: str = DEFAULT_MODEL
     host: str = DEFAULT_HOST
     breaker: CircuitBreaker = field(default_factory=CircuitBreaker)
+    locality: LocalModelCheck = field(default_factory=LocalModelCheck)
 
     @property
     def name(self) -> str:
@@ -282,6 +357,11 @@ class OllamaProvider:
 
         started = time.monotonic()
         try:
+            self.locality.require(
+                host=self.host,
+                model=self.model,
+                timeout_seconds=min(timeout_seconds, _CHECK_TIMEOUT_SECONDS),
+            )
             body = _attempt_json(
                 name=self.name,
                 host=self.host,
@@ -289,6 +369,8 @@ class OllamaProvider:
                 payload=payload,
                 timeout_seconds=timeout_seconds,
             )
+        except CloudModelError:
+            raise
         except ProviderError:
             self.breaker.record_failure()
             raise
@@ -554,6 +636,9 @@ def _request_json(
         raise ProviderError(msg) from exc
     except OSError as exc:  # pragma: no cover — socket errors below URLError
         msg = f"{name} at {host} could not be reached: {exc}"
+        raise ProviderError(msg) from exc
+    except http.client.HTTPException as exc:
+        msg = f"{name} answered {route} with something that is not HTTP"
         raise ProviderError(msg) from exc
 
     try:

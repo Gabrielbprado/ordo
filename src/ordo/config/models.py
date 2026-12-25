@@ -39,6 +39,7 @@ __all__ = [
     "Rule",
     "SafetyConfig",
     "WatchFolder",
+    "is_cloud_model",
     "is_loopback",
 ]
 
@@ -115,6 +116,19 @@ def is_loopback(host: str) -> bool:
     An address that cannot be used is not this machine.
     """
     return _server_name(host) in _LOOPBACK_HOSTS
+
+
+def is_cloud_model(name: str) -> bool:
+    """Whether `name` is one Ollama gives to a model it runs on its own servers.
+
+    Ollama says so in the tag, the part after the last colon: `cloud` alone, or
+    a size followed by `-cloud`.  A slash there means the colon was not in front
+    of a tag.  This reads the name only, and a copied model can have any name,
+    so `LocalModelCheck` asks Ollama before the first text is sent.
+    """
+    _, colon, tag = name.rpartition(":")
+    tag = tag.strip().lower()
+    return bool(colon) and (tag == "cloud" or (tag.endswith("-cloud") and "/" not in tag))
 
 
 def _server_name(host: str) -> str | None:
@@ -490,6 +504,29 @@ class ClassifyConfig(_Strict):
                 "neighbours = false to use this host"
             )
             raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _a_local_model_must_run_here(self) -> ClassifyConfig:
+        """Refuse a model that is named as running on Ollama's servers.
+
+        Ollama answers on this machine for those too, and passes the text on, so
+        the address alone does not keep the promise that `local` makes.  The
+        embedding model is held to it with either provider, because it is
+        documented as local with either provider.
+        """
+        asked = []
+        if self.provider == "local":
+            asked.append(("model", self.model))
+        if self.neighbours:
+            asked.append(("embedding_model", self.embedding_model))
+        for key, name in asked:
+            if is_cloud_model(name):
+                msg = (
+                    f"{key} {name!r} runs on Ollama's servers, not on this machine; "
+                    "choose a model that runs here"
+                )
+                raise ValueError(msg)
         return self
 
 

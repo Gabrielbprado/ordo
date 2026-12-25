@@ -43,7 +43,7 @@ from ordo.classify.prompt import (
     render_system_prompt,
     render_user_prompt,
 )
-from ordo.classify.providers import Provider, ProviderError
+from ordo.classify.providers import CloudModelError, Provider, ProviderError
 from ordo.classify.schema import Classification, Taxonomy
 from ordo.config.models import TRIAGE_SLUG, Config
 from ordo.errors import ClassificationError, ConsentError
@@ -151,11 +151,14 @@ class Engine:
         # is on.  A layer allowed to read more than the model reads would be a
         # second, quieter answer to the question the consent panel enumerates.
         if self.neighbours is not None:
-            verdict, vector = self.neighbours.decide(
-                outbound.excerpt,
-                allowed=self.taxonomy.slugs,
-                skip=content_hash,
-            )
+            try:
+                verdict, vector = self.neighbours.decide(
+                    outbound.excerpt,
+                    allowed=self.taxonomy.slugs,
+                    skip=content_hash,
+                )
+            except CloudModelError as exc:
+                return self._triage(str(exc), extraction=extraction, started=started)
             if verdict is not None:
                 return ClassificationOutcome(
                     decision=verdict.as_decision(model=self.neighbours.embedder.model),

@@ -315,6 +315,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reported when the configuration is read.
   `http://[::1]` without a port and `http://LOCALHOST` are now recognized as
   this machine.
+- **`provider = "local"` now asks for a model that runs on this machine.** The
+  models Ollama runs on its own servers, such as `name:cloud`, are a
+  configuration error there and as the `embedding_model`. ordo also asks Ollama
+  about the model once per run, before the first excerpt. If it runs elsewhere,
+  or Ollama does not say, nothing is sent to it: the file goes to triage with
+  the reason, and `ordo doctor` shows it. A server that imitates Ollama has to
+  answer `/api/show` as well.
 - **A file name that is not valid UTF-8 no longer stops a scan.** Archives made
   on other systems can leave names like that behind. `ordo scan` now lists the
   file as an error, with the odd bytes written as `\xe9`, leaves it where it is

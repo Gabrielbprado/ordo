@@ -433,6 +433,43 @@ class TestTheRemoteProvider:
         )
         assert parse_config(minimal(tmp_path, extra=extra)).classify.neighbours is False
 
+    @pytest.mark.parametrize("name", ["x:cloud", "x:20b-cloud", "X:Cloud", "usuario/x:CLOUD "])
+    @pytest.mark.parametrize(
+        "section",
+        [
+            'provider = "local"\nmodel = "{name}"\n',
+            'provider = "local"\nneighbours = true\nembedding_model = "{name}"\n',
+            'provider = "remote"\nhost = "http://127.0.0.1:8000/v1"\n'
+            'neighbours = true\nembedding_model = "{name}"\n',
+        ],
+        ids=["model", "embedding", "embedding-remote"],
+    )
+    def test_a_model_named_as_running_on_ollamas_servers_is_refused(
+        self, tmp_path: Path, section: str, name: str
+    ) -> None:
+        extra = "\n[classify]\n" + section.format(name=name)
+        with pytest.raises(ConfigError, match="runs on Ollama's servers") as failure:
+            parse_config(minimal(tmp_path, extra=extra))
+        assert "choose a model that runs here" in str(failure.value)
+
+    @pytest.mark.parametrize(
+        "name", ["cloudy:7b", "cloud-tools:7b", "usuario/cloud", "cloud", "x-cloud", "x:cloudy"]
+    )
+    def test_a_name_that_only_mentions_a_cloud_is_accepted(self, tmp_path: Path, name: str) -> None:
+        extra = f'\n[classify]\nmodel = "{name}"\nneighbours = true\nembedding_model = "{name}"\n'
+        section = parse_config(minimal(tmp_path, extra=extra)).classify
+        assert (section.model, section.embedding_model) == (name, name)
+
+    def test_a_cloud_model_is_only_refused_where_it_would_be_used_as_local(
+        self, tmp_path: Path
+    ) -> None:
+        """A remote provider is redacted and consented to, whatever the name."""
+        extra = (
+            '\n[classify]\nprovider = "remote"\nhost = "https://api.example.com/v1"\n'
+            'model = "x:cloud"\nembedding_model = "x:cloud"\n'
+        )
+        assert parse_config(minimal(tmp_path, extra=extra)).classify.model == "x:cloud"
+
     def test_leaving_the_host_at_the_ollama_default_is_refused(self, tmp_path: Path) -> None:
         """It means one key was changed and the other was forgotten."""
         extra = '\n[classify]\nprovider = "remote"\n'
