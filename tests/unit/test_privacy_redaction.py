@@ -8,6 +8,8 @@ a class for each, and the second one is longer.
 
 from __future__ import annotations
 
+import re
+import time
 import unicodedata
 from typing import Literal
 
@@ -15,9 +17,11 @@ import pytest
 
 from ordo.privacy.redaction import (
     DEFAULT_DETECTORS,
+    Detector,
     PlaceholderKind,
     Redactor,
     Span,
+    _without_borders,
     find_spans,
     placeholder_for,
     resolve_spans,
@@ -159,6 +163,24 @@ class TestWhatIsRemoved:
         result = redactor.redact(f"E-mail {filler * 100}ana@exemplo.com")
         assert result.text.endswith(f"{filler}[EMAIL]")
 
+    @pytest.mark.parametrize(
+        ("text", "redacted"),
+        [
+            ("https://chave@servidor/v1", "https://[TOKEN]@servidor/v1"),
+            ("https://ana:segredo@servidor", "https://[TOKEN]@servidor"),
+            ("https://ana:se@gredo@servidor", "https://[TOKEN]@servidor"),
+            ("https://chave@localhost:8000/v1", "https://[TOKEN]@localhost:8000/v1"),
+            ("postgres://ana:segredo@banco/notas", "postgres://[TOKEN]@banco/notas"),
+            ("https://chave@api.example.com/v1", "https://[TOKEN]/v1"),
+        ],
+    )
+    def test_the_credentials_of_an_address(
+        self, redactor: Redactor, text: str, redacted: str
+    ) -> None:
+        """An e-mail needs a dot after the `@`, and a server name does not."""
+        assert redactor.redact(f"ver {text} fim").text == f"ver {redacted} fim"
+        assert redactor.redact(redactor.redact(text).text).text == redacted
+
 
 class TestWhatSurvives:
     """The false positives.  Each of these destroys meaning if redacted."""
@@ -245,6 +267,7 @@ class TestWhatSurvives:
             "git@ação:projeto",
             "joão@localhost",
             "https://exemplo.com/@josé.silva/publicação",
+            "https://exemplo.com/busca?autor=@ana e https://intranet/ @ana",
             "l'été, c'est d'où? 'não' é 'não'",
         ],
     )
@@ -286,6 +309,147 @@ class TestOverlaps:
         backwards = Redactor(detectors=tuple(reversed(DEFAULT_DETECTORS))).redact(text)
         assert forwards.text == backwards.text
         assert forwards.counts == backwards.counts
+
+
+class TestSeams:
+    """What a deleted character leaves behind: two neighbours that were not."""
+
+    #: One of each kind whose detector asks what stands next to it.
+    GLUED = (
+        ("CPF", CPF),
+        ("CNPJ", CNPJ),
+        ("CNPJ", CNPJ_WITH_LETTERS),
+        ("CNPJ", "12ABC34501DE35"),
+        ("CARD", CARD),
+        ("IBAN", IBAN),
+        ("PHONE", "(11) 98765-4321"),
+        ("CEP", "01310-100"),
+        ("PIX", "123e4567-e89b-42d3-a456-426614174000"),
+        ("TOKEN", "ghp_abcdefghij1234567890ABCDEFGH"),
+        ("TOKEN", "eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.abcdefghijk"),
+        ("TOKEN", "aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zA"),
+    )
+
+    @pytest.mark.parametrize(("kind", "value"), GLUED)
+    @pytest.mark.parametrize("inside", ["", "\u200b"])
+    @pytest.mark.parametrize(
+        ("before", "after"),
+        [("x\u200b", ""), ("", "\u200bg"), ("7\u200b", "\u200b7"), ("g\u3164", "\ufe0fz")],
+    )
+    def test_what_was_glued_to_an_identifier_does_not_hide_it(
+        self, redactor: Redactor, *, kind: str, value: str, inside: str, before: str, after: str
+    ) -> None:
+        written = f"{value[:6]}{inside}{value[6:]}"
+        result = redactor.redact_line(f"pix chave {before}{written}{after} fim")
+
+        assert f"[{kind}]" in result.text
+        assert result.text.startswith("pix chave ")
+        assert result.text.endswith(" fim")
+        assert value[:6] not in result.text
+        assert value[-6:] not in result.text
+
+    def test_the_neighbours_stay_and_the_count_is_one(self, redactor: Redactor) -> None:
+        result = redactor.redact_line(f"nota7\u200b{CPF}\u200b2024")
+        assert result.text == "nota7[CPF]2024"
+        assert result.counts == (("CPF", 1),)
+
+    def test_two_identifiers_with_only_a_deletion_between_them(self, redactor: Redactor) -> None:
+        assert redactor.redact_line(f"{CPF}\u200b01310-100").text == "[CPF][CEP]"
+
+    def test_without_the_character_it_is_a_longer_number_and_stays(
+        self, redactor: Redactor
+    ) -> None:
+        """The seam is what says so.  A digit really written there still counts."""
+        assert redactor.redact("752998224725").total == 0
+        assert redactor.redact_line("752998224725").total == 0
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "A respon\u00adsabi\u00adlidade do contri\u00adbuinte em 12/03/2024, item 12\u00ad34",
+            "Pedido 2024\u200b0001\u200b7788, nota fiscal 000\u200b123\u200b456",
+            "The quar\u00adterly state\u00adment, page 12\u200bof\u200b34, form W\u20118BEN",
+            "sha256 \u200be3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ],
+    )
+    def test_ordinary_text_with_seams_in_it_survives(self, redactor: Redactor, text: str) -> None:
+        assert redactor.redact_line(text).total == 0
+
+    @pytest.mark.parametrize(("kind", "value"), GLUED)
+    @pytest.mark.parametrize("around", ["7", "x", "7x "])
+    def test_a_deletion_after_every_character_hides_nothing(
+        self, redactor: Redactor, *, kind: str, value: str, around: str
+    ) -> None:
+        text = f"{around * 40}pix chave {value}{around * 40}"
+        result = redactor.redact_line("\u200b".join(text))
+
+        assert f"[{kind}]" in result.text or "[TOKEN]" in result.text
+        assert value[:6] not in result.text
+        assert value[-6:] not in result.text
+
+    #: The shortest and the longest way to write what may be written in several.
+    LIMITS = (
+        ("CPF", CPF.replace(".", "").replace("-", "")),
+        ("CPF", CPF),
+        ("CNPJ", "11222333000181"),
+        ("CNPJ", "11.222.333/0001-81"),
+        ("CNPJ", "12ABC34501DE35"),
+        ("CNPJ", "12.ABC.345/01DE-35"),
+        ("CARD", "4222222222222"),
+        ("CARD", " ".join("4000000000000000006")),
+        ("IBAN", "NO9386011117947"),
+        ("IBAN", " ".join(["GB16", *"A" * 30])),
+        ("PHONE", "1132654321"),
+        ("PHONE", "+ 55 (11) 98765-4321"),
+        ("CEP", "01310-100"),
+        ("TOKEN", "xoxb-1234567890"),
+        ("TOKEN", "github_pat_" + "a1" * 48),
+        ("TOKEN", "xoxb-" + "a1" * 60),
+        ("TOKEN", "eyJabcdefgh.abcdefgh.abcde"),
+        ("TOKEN", ("aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zA" * 8)[:32]),
+        ("TOKEN", "aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zA" * 8),
+    )
+
+    @pytest.mark.parametrize(("kind", "value"), LIMITS)
+    def test_the_shortest_and_the_longest_are_found_between_two_seams(
+        self, kind: str, value: str
+    ) -> None:
+        """`reach` and `least` say how far to look, and must not fall short."""
+        beside = "7" if value[0].isdigit() or value[0] == "+" else "x"
+        text = f"{beside}{value}{beside}"
+        spans = find_spans(text, seams=[1, len(text) - 1])
+        assert any(
+            span.kind == kind and span.start <= 1 and span.end >= len(text) - 1 for span in spans
+        )
+
+    def test_a_number_on_the_line_above_does_not_hide_what_ends_at_a_seam(
+        self, redactor: Redactor
+    ) -> None:
+        text = f"7\n{CARD}7"
+        assert redactor.redact(text, seams=[len(text) - 1]).text == "7\n[CARD]7"
+
+    @pytest.mark.parametrize("detector", DEFAULT_DETECTORS, ids=lambda detector: detector.name)
+    def test_no_pattern_keeps_a_border_when_it_is_looked_for_without_one(
+        self, detector: Detector
+    ) -> None:
+        loose = _without_borders(detector.pattern, before=True).pattern
+        assert not re.search(r"\(\?!(?!\\\[)|\(\?<!", loose)
+
+    def test_a_seam_after_every_character_is_not_slow(self, redactor: Redactor) -> None:
+        text = "\u00ad".join("A responsabilidade do contribuinte " * 30)
+        started = time.monotonic()
+        redactor.redact_line(text)
+        assert time.monotonic() - started < 5
+
+    @pytest.mark.parametrize("character", ["1", "A"])
+    def test_one_long_run_of_seams_is_not_slow(self, redactor: Redactor, character: str) -> None:
+        """Every seam in it may start or end something, and nothing does.
+
+        Processor time, so that a busy machine does not decide the result.
+        """
+        started = time.process_time()
+        assert redactor.redact(character * 32_000, seams=range(1, 32_000)).total == 0
+        assert time.process_time() - started < 6
 
 
 class TestReporting:

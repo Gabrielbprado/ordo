@@ -4,7 +4,8 @@ The only interesting decision here is how much to read.  A two-gigabyte log
 yields exactly the same four thousand characters as its first thirty-two
 kilobytes, so reading the rest is pure cost paid for nothing.  The head is
 sized from the character ceiling with generous slack for multibyte characters
-and for whitespace that normalization will collapse away.
+and for whitespace that normalization will collapse away.  A little more is
+read to see whether that cut goes through an identifier, and is never shown.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from pathlib import Path
 from ordo.errors import ExtractionError
 from ordo.extract.base import ExtractedText, ExtractLimits, FileProbe
 from ordo.extract.text import decode_text, strip_tags
+from ordo.privacy.redaction import LOOK_AHEAD, end_between_identifiers
 
 __all__ = ["PLAIN_EXTENSIONS", "PLAIN_MEDIA_TYPES", "PlainTextExtractor"]
 
@@ -71,7 +73,8 @@ class PlainTextExtractor:
             limits.max_input_bytes,
             limits.max_chars * _BYTES_PER_CHAR + _SLACK_BYTES,
         )
-        raw = _read_head(path, wanted)
+        ahead = _read_head(path, wanted + LOOK_AHEAD)
+        raw = ahead[:wanted]
 
         if not raw:
             msg = "the file has no content to read"
@@ -86,8 +89,17 @@ class PlainTextExtractor:
             raise ExtractionError(msg)
 
         media_type = _media_type(text)
-        if media_type in _MARKUP_TYPES:
+        markup = media_type in _MARKUP_TYPES
+        if markup:
             text = strip_tags(text)
+        if len(ahead) > wanted:
+            unfinished = len(ahead) == wanted + LOOK_AHEAD
+            beyond = ahead.decode(encoding, errors="replace")
+            if markup:
+                beyond = strip_tags(beyond, unfinished=unfinished)
+            text = end_between_identifiers(
+                text, beyond, max_chars=limits.max_chars, unfinished=unfinished
+            )
 
         return ExtractedText(
             text=text,

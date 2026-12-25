@@ -38,6 +38,7 @@ from pathlib import Path
 
 from ordo.errors import ExtractionError
 from ordo.extract.base import ExtractedText, ExtractLimits, FileProbe
+from ordo.privacy.redaction import LOOK_AHEAD, VALUE_LOOK_AHEAD, end_between_identifiers
 
 __all__ = ["EXIF_TAGS", "IMAGE_MEDIA_TYPES", "ImageExtractor", "read_metadata"]
 
@@ -250,7 +251,8 @@ def _read_png(raw: bytes) -> tuple[str, tuple[tuple[str, str], ...]]:
             break
         (length,) = struct.unpack_from(">I", raw, offset)
         kind = raw[offset + 4 : offset + 8]
-        body = raw[offset + 8 : offset + 8 + min(length, _MAX_VALUE_BYTES)]
+        # A little more than is shown, to see what the cut goes through.
+        body = raw[offset + 8 : offset + 8 + min(length, _MAX_VALUE_BYTES + LOOK_AHEAD)]
 
         if kind == b"IHDR" and len(body) >= _MIN_IHDR_BYTES:
             width, height = struct.unpack_from(">II", body, 0)
@@ -258,7 +260,10 @@ def _read_png(raw: bytes) -> tuple[str, tuple[tuple[str, str], ...]]:
             key, _, value = body.partition(b"\x00")
             name = key.decode("latin-1", errors="replace")
             if name in ("Software", "Description", "Title", "Author"):
-                found.append((name, _clean_value(value.lstrip(b"\x00"))))
+                value = value.lstrip(b"\x00")
+                shown = max(_MAX_VALUE_BYTES - (len(body) - len(value)), 0)
+                cleaned = _clean_value(value, shown=shown, cut=len(body) < length)
+                found.append((name, cleaned))
         elif kind == b"IDAT":
             break  # pixel data starts; nothing textual follows that we want
 
@@ -362,10 +367,20 @@ def _read_rationals(raw: bytes, start: int, endian: str, code: str, length: int)
     return out[0] if length == 1 else tuple(out)
 
 
-def _clean_value(raw: bytes) -> str:
-    """Decode an ASCII tag value, stopping at its first NUL."""
-    text = raw.split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
-    return text[:_MAX_TEXT_CHARS]
+def _clean_value(raw: bytes, *, shown: int = _MAX_VALUE_BYTES, cut: bool = False) -> str:
+    """Decode an ASCII tag value, stopping at its first NUL.
+
+    Only the first `shown` bytes of it may be returned.  `cut` says that `raw`
+    is not the whole value.
+    """
+    value, ended, _ = raw.partition(b"\x00")
+    text = value.decode("utf-8", errors="replace").strip()
+    head = value[:shown].decode("utf-8", errors="replace").strip()[:_MAX_TEXT_CHARS]
+    if head == text and (ended or not cut):
+        return text
+    ahead = text[: len(head) + VALUE_LOOK_AHEAD]
+    unfinished = len(ahead) < len(text) or (cut and not ended)
+    return end_between_identifiers(head, ahead, max_chars=_MAX_TEXT_CHARS, unfinished=unfinished)
 
 
 def _select(

@@ -246,7 +246,9 @@ class Engine:
     def _outbound(self, path: Path, extraction: ExtractionOutcome) -> Outbound:
         """What the provider will be shown, redacted or not."""
         assert extraction.text is not None
-        return prepare_outbound(path.name, extraction.text, self.redactor)
+        return prepare_outbound(
+            path.name, extraction.text, self.redactor, max_chars=self.limits.max_chars
+        )
 
     def _parse(self, raw: str) -> Classification:
         """Read the model's text as JSON, then hold it to the schema.

@@ -428,7 +428,9 @@ class TestRedactionOnTheWayOut:
         assert counts == (("EMAIL", 1),)
         assert engine.redactor is redactor
 
-    @pytest.mark.parametrize("invisible", ["\u200b", "\u00ad", "\u2060", "\ufeff", "\u202e"])
+    @pytest.mark.parametrize(
+        "invisible", [*"\u200b\u00ad\u2060\ufeff\u202e\u034f\ufe0f\u3164\u115f"]
+    )
     def test_an_invisible_character_does_not_hide_an_identifier(
         self, tmp_path: Path, invisible: str
     ) -> None:
@@ -446,6 +448,49 @@ class TestRedactionOnTheWayOut:
         assert "author: [EMAIL]\n" in sent
         assert "4 redacted: 2 CPF, 2 EMAIL" in outcome.decision.detail
         assert path.exists()
+
+    @pytest.mark.parametrize("invisible", [*"\u200b\u00ad\u2060\ufeff\u034f\ufe0f"])
+    def test_an_invisible_character_between_a_letter_and_its_accent(
+        self, tmp_path: Path, invisible: str
+    ) -> None:
+        """The accent has to meet its letter before the address is looked for."""
+        email = f"joa{invisible}\u0303o@exemplo.com.br"
+        path = tmp_path / f"de {email} .docx"
+        write_docx(path, title=f"Recibo de {email}", author=email)
+        note = tmp_path / "nota.txt"
+        note.write_text(f"Contato: {email}\n", encoding="utf-8")
+
+        shown = []
+        for file in (path, note):
+            provider = FakeProvider(replies=[json.dumps(VALID)])
+            build_engine(tmp_path, provider, redactor=Redactor()).classify(file)
+            shown.append(self._sent(provider))
+
+        assert "File name: de [EMAIL] .docx\n" in shown[0]
+        assert "title: Recibo de [EMAIL]\n" in shown[0]
+        assert "author: [EMAIL]\n" in shown[0]
+        assert "Contato: [EMAIL]\n" in shown[1]
+
+    def test_what_an_invisible_character_kept_apart_is_still_found(self, tmp_path: Path) -> None:
+        """Deleting it glues the neighbour on, in every channel."""
+        iban = "x\u200bGB82WEST12345698765432\u3164y"
+        card = "7\ufe0f4111 1111 1111 1111"
+        listing, document = tmp_path / f"{iban}.zip", tmp_path / f"{card}.docx"
+        with zipfile.ZipFile(listing, "w") as archive:
+            archive.writestr(f"docs/{iban}.pdf", "x")
+        write_docx(document, title=f"Recibo {card}", author=iban)
+
+        shown = []
+        for path in (listing, document):
+            provider = FakeProvider(replies=[json.dumps(VALID)])
+            build_engine(tmp_path, provider, redactor=Redactor()).classify(path)
+            shown.append(self._sent(provider))
+
+        assert "File name: x[IBAN]y.zip\n" in shown[0]
+        assert "docs/x[IBAN]y.pdf" in shown[0]
+        assert "File name: 7[CARD].docx\n" in shown[1]
+        assert "title: Recibo 7[CARD]\n" in shown[1]
+        assert "author: x[IBAN]y\n" in shown[1]
 
     def test_a_line_break_in_a_name_does_not_start_a_new_line_of_the_prompt(
         self, tmp_path: Path
@@ -537,3 +582,17 @@ class TestRedactionOnTheWayOut:
         outcome = build_engine(tmp_path, provider, redactor=Redactor()).classify(path)
 
         assert outcome.decision.doc_date == date(2024, 3, 11)
+
+    def test_placeholders_do_not_push_the_excerpt_over_the_ceiling(self, tmp_path: Path) -> None:
+        """`[EMAIL]` is longer than the shortest addresses it stands for."""
+        path = tmp_path / "lista.txt"
+        path.write_text("a@b.co " * 142, encoding="utf-8")
+        provider = FakeProvider(replies=[json.dumps(VALID)])
+        engine = build_engine(tmp_path, provider, redactor=Redactor())
+        engine.classify(path)
+
+        sent = self._sent(provider)
+        assert "@" not in sent
+        assert engine.limits.max_chars == 1000
+        assert " ".join(["[EMAIL]"] * 120) in sent
+        assert " ".join(["[EMAIL]"] * 126) not in sent

@@ -11,10 +11,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ordo.extract.base import ExtractedText
-from ordo.extract.text import normalize_text
+from ordo.extract.text import truncate_text
 from ordo.privacy.redaction import PlaceholderKind, Redaction, Redactor
 
-__all__ = ["Outbound", "one_clean_line", "prepare_outbound"]
+__all__ = ["Outbound", "prepare_outbound"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,7 +53,9 @@ class Outbound:
         return f" ({self.total} redacted: {self.summary})" if self.total else ""
 
 
-def prepare_outbound(name: str, text: ExtractedText, redactor: Redactor | None) -> Outbound:
+def prepare_outbound(
+    name: str, text: ExtractedText, redactor: Redactor | None, *, max_chars: int
+) -> Outbound:
     """What the provider will be shown, redacted or not.
 
     All three channels go through it, not just the excerpt.  A filename
@@ -62,30 +64,25 @@ def prepare_outbound(name: str, text: ExtractedText, redactor: Redactor | None) 
     and a photograph's EXIF — redacting the body and forwarding those would
     be a control that looks complete and is not.
 
-    The runner cleaned the excerpt already.  The other two are cleaned here,
-    before any detector looks: an invisible character inside a number hides
-    it from a pattern and from nobody else.
+    The runner cleaned the excerpt already, and says where it deleted
+    something.  The other two are cleaned here, on their way to the detectors.
+
+    A placeholder can be longer than what it replaces, so the excerpt is held
+    to `max_chars` once more after it was redacted.
     """
     if redactor is None:
         return Outbound(name=name, excerpt=text.text, metadata=text.metadata, redacted=False)
 
-    shown_name = redactor.redact(one_clean_line(name))
-    excerpt = redactor.redact(text.text)
-    metadata, metadata_counts = redactor.redact_pairs(
-        [(key, one_clean_line(value)) for key, value in text.metadata]
-    )
+    shown_name = redactor.redact_line(name)
+    excerpt = redactor.redact(text.text, text.seams)
+    metadata, metadata_counts = redactor.redact_pairs(text.metadata)
     combined = Redaction(text="", counts=shown_name.merge_counts(excerpt)).merge_counts(
         Redaction(text="", counts=metadata_counts)
     )
     return Outbound(
         name=shown_name.text,
-        excerpt=excerpt.text,
+        excerpt=truncate_text(excerpt.text, max_chars=max_chars)[0],
         metadata=metadata,
         redacted=True,
         counts=combined,
     )
-
-
-def one_clean_line(value: str) -> str:
-    """`value` as the excerpt would be cleaned, on the one line a prompt gives it."""
-    return normalize_text(value).replace("\n", " ")

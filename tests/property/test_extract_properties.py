@@ -26,7 +26,7 @@ from ordo.extract.base import ExtractLimits
 from ordo.extract.builtins.image import read_metadata
 from ordo.extract.registry import Registry, build_registry, builtin_extractors
 from ordo.extract.runner import extract_text
-from ordo.extract.text import normalize_text, strip_tags, truncate_text
+from ordo.extract.text import clean_text, normalize_text, strip_tags, truncate_text
 
 SETTINGS = settings(
     max_examples=200,
@@ -158,6 +158,17 @@ def test_normalization_is_idempotent(text: str) -> None:
 def test_normalization_removes_every_forbidden_category(text: str) -> None:
     # NFC can lengthen a text by itself; nothing else here may.
     assert_clean(normalize_text(text), len(unicodedata.normalize("NFC", text)))
+
+
+@given(text=st.text(alphabet="ab1 \t\n\u0301\u200b\u3164\x00é", max_size=60))
+@example(text="a\u200b\u0301")
+@settings(max_examples=400, deadline=None)
+def test_seams_do_not_change_the_text_and_stay_inside_it(text: str) -> None:
+    cleaned, seams = clean_text(text)
+    plain = "".join(char for char in text if char not in "\u200b\u3164\x00")
+    assert cleaned == normalize_text(plain)
+    assert list(seams) == sorted(set(seams))
+    assert all(0 <= seam < len(cleaned) for seam in seams)
 
 
 @given(text=st.text(max_size=3000), ceiling=st.integers(min_value=1, max_value=3000))

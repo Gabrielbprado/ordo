@@ -23,7 +23,7 @@ from ordo.errors import OrdoError
 from ordo.journal.cache import ClassificationCache
 from ordo.journal.store import Journal, PlannedOperation
 from ordo.pipeline.decision import Decision
-from ordo.privacy.consent import ConsentTerms, consent_path, store_consent
+from ordo.privacy.consent import RELAY_NOTE, ConsentTerms, consent_path, store_consent
 
 runner = CliRunner()
 
@@ -121,6 +121,24 @@ class TestConsent:
         assert "api.example.com" in result.stdout
         assert "gpt-4o-mini" in result.stdout
         assert "4000 characters" in result.stdout
+
+    @pytest.mark.parametrize("command", ["consent", "doctor"])
+    @pytest.mark.parametrize(
+        ("host", "said"),
+        [
+            ("http://127.0.0.1:8000/v1", True),
+            ("http://localhost:11434/v1", True),
+            ("https://api.example.com/v1", False),
+        ],
+    )
+    def test_a_server_here_may_pass_the_text_on_and_that_is_said(
+        self, home: Path, command: str, host: str, said: bool
+    ) -> None:
+        extra = REMOTE.replace("https://api.example.com/v1", host)
+        result = invoke(home, command, extra=extra, stdin="no\n")
+
+        assert host in result.stdout
+        assert (RELAY_NOTE in result.stdout) is said
 
     def test_the_panel_admits_what_redaction_does_not_catch(self, home: Path) -> None:
         """Promising more than it delivers is the failure to avoid here."""
@@ -329,7 +347,7 @@ class TestExport:
         assert operation["applied_path"] == "/home/ana/nf/[CPF] a.txt"
         assert operation["decision_detail"] == "matched [CPF]"
         assert operation["reasoning"] == "from [EMAIL]"
-        assert operation["error"] == "could not read [CPF]"
+        assert operation["error"] == "could not read 7[CPF]"
         assert remembered["reasoning"] == "from [EMAIL]"
         assert remembered["title_slug"] == "recibo-[CPF]"
 
@@ -341,7 +359,7 @@ class TestExport:
 
         assert operation["source_path"] == f"/home/ana/Downloads/{HIDDEN_CPF}  a.txt"
         assert operation["reasoning"] == f"from {HIDDEN_EMAIL}"
-        assert operation["error"] == f"could not read {HIDDEN_CPF}"
+        assert operation["error"] == f"could not read 7\u200b{HIDDEN_CPF}"
         assert document["classifications"][0]["reasoning"] == f"from {HIDDEN_EMAIL}"
         assert document["classifications"][0]["title_slug"] == "recibo-52998224725"
 
@@ -351,6 +369,7 @@ class TestExport:
             ("https://api.example.com/v1", "https://api.example.com/v1"),
             ("https://ana:segredo@api.example.com/v1", "https://[TOKEN]@api.example.com/v1"),
             ("https://ana:seg/re@do@intranet", "https://[TOKEN]@intranet"),
+            ("https://api.example.com/v1?key=segredo", "https://api.example.com/v1?[TOKEN]"),
         ],
     )
     def test_redact_leaves_out_credentials_in_an_old_consent_record(
@@ -365,6 +384,24 @@ class TestExport:
 
         assert redacted == complete | {"host": shown_as}
         assert complete["host"] == host
+
+    @pytest.mark.parametrize(
+        "host", ["https://ana:segredo@api.example.com/v1", "https://api.example.com/v1?k=segredo"]
+    )
+    @pytest.mark.parametrize("command", [["consent", "--show"], ["run", "{file}"], ["doctor"]])
+    def test_no_command_prints_the_secret_of_an_old_consent_record(
+        self, home: Path, host: str, command: list[str]
+    ) -> None:
+        terms = ConsentTerms(
+            provider="remote", host=host, model="gpt-4o-mini", max_excerpt_chars=4000
+        )
+        store_consent(home / "state", terms)
+        file = home / "Downloads" / "a.txt"
+        file.write_text("recibo", encoding="utf-8")
+        result = invoke(home, *(part.format(file=file) for part in command), extra=REMOTE)
+
+        assert "https://api.example.com/v1" in shown(result)
+        assert "segredo" not in shown(result) + result.output
 
     def _record_hidden(self, home: Path) -> None:
         """One operation and one remembered answer, in every free-text field.
@@ -384,7 +421,7 @@ class TestExport:
             with journal.transaction() as cursor:
                 cursor.execute(
                     "UPDATE operations SET applied_path = planned_path, error = ? WHERE id = ?",
-                    (f"could not read {HIDDEN_CPF}", record.id),
+                    (f"could not read 7\u200b{HIDDEN_CPF}", record.id),
                 )
             ClassificationCache(journal).put(
                 content_hash="a" * 64,

@@ -25,7 +25,7 @@ from ordo.cli.render import console, error, shorten
 from ordo.cli.template import render_config
 from ordo.config.defaults import SUGGESTED_CATEGORIES, SUGGESTED_RULES
 from ordo.config.loader import load_config
-from ordo.config.models import Config
+from ordo.config.models import Config, is_loopback
 from ordo.errors import ConfigError, ConsentError, JournalError, OrdoError
 from ordo.extract.builtins.pdf import PDF_TOOL, POPPLER_HINT
 from ordo.extract.registry import Registry, build_registry
@@ -34,7 +34,7 @@ from ordo.journal.embeddings import EmbeddingStore
 from ordo.journal.reconcile import reconcile
 from ordo.journal.store import TERMINAL_STATES, Journal
 from ordo.pipeline.approval import stale_reason
-from ordo.privacy.consent import describe_mismatch, load_consent
+from ordo.privacy.consent import RELAY_NOTE, describe_mismatch, load_consent
 from ordo.privacy.retention import enforce_retention
 from ordo.safety.forbidden import forbidden_reason
 from ordo.safety.fsops import ensure_directory
@@ -356,6 +356,7 @@ def _check_classification(config: Config) -> list[Check]:
                 detail=(
                     f"remote — {section.model} at {section.host}. "
                     "Excerpts leave this machine, redacted, once you have consented. "
+                    f"{RELAY_NOTE + ' ' if is_loopback(section.host) else ''}"
                     "Reachability is not tested here: a diagnostic that contacts a "
                     "third party has told the third party something."
                 ),

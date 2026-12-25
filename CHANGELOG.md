@@ -279,6 +279,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **More invisible characters are removed from what a model is shown.** The list
+  now covers every character Unicode marks as ignorable, such as variation
+  selectors and the blank Hangul letters. File names on disk are not touched.
+  Data that had such a character right before or after it is found too, whatever
+  letter or digit is on the other side.
+- **An excerpt no longer ends in the middle of a card number or another
+  identifier.** The cut moves back to where the identifier starts, and the text
+  that is sent stays within `max_chars` after redaction too.
+  The same goes for a document property, a name inside an archive, a text field
+  of an image, and a file of which only the first part is read.
 - **Files can be organized into, and inside, a USB stick or memory card.** Those
   formatted as FAT or exFAT have no hard links, and moving a file there failed. Now
   ordo renames instead, in a way that makes the kernel refuse a name that is
@@ -294,9 +304,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   character**, in paths, reasons and errors. A run of spaces in those fields may
   come out as one. The short title a model gave a document is covered as well.
   Without `--redact` the export is unchanged.
-- **A `host` with a user name or password in it is refused.** The message says
-  where the key goes instead (`api_key_env`) and does not repeat the value. If a
-  consent record from before has one, `ordo export --redact` leaves it out.
+- **A `host` with a user name or password in it is refused, and so is one with a
+  `?` or a `#`.** The message says where the key goes instead (`api_key_env`) and
+  does not repeat the value. If a consent record from before has one, no command
+  prints it and `ordo export --redact` leaves it out.
+- **A `remote` provider on this computer comes with one more sentence.** `ordo
+  consent` and `ordo doctor` say that such a server can pass the text on to
+  another computer, as Ollama does with a cloud model.
+- **A server name in letters a request cannot carry, such as `例え.example`, is a
+  configuration error.** The message gives the form to write instead (`xn--…`).
+- **The user name and password in a web address are redacted** when the server
+  name has no dot in it too, as in `https://key@intranet`.
 - **An invisible character no longer hides personal data in a file name or in
   document metadata.** When redaction is on, both are cleaned the way the
   excerpt already was, before anything is looked for. The file on disk keeps its
@@ -516,6 +534,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ordo as it stands: the cage forbids `fork`, so there is never a helper. It is
   fixed because the group kill is the layer meant to hold on the day that one
   does not.
+- **Documents with many unclosed tags are read in reasonable time.** So are
+  those with very long runs of blanks, control characters or accents.
 - **The project's links lead to the repository.** Eight of them named a GitHub
   organisation that was never created: the
   package metadata, `NOTICE`, the issue tracker in `PRIVACY.md` and

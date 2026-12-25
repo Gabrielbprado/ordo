@@ -9,11 +9,13 @@ a document rather than the document.
 
 from __future__ import annotations
 
+import time
 import unicodedata
+from collections.abc import Callable
 
 import pytest
 
-from ordo.extract.text import decode_text, normalize_text, strip_tags, truncate_text
+from ordo.extract.text import clean_text, decode_text, normalize_text, strip_tags, truncate_text
 
 #: Characters that must never survive normalization, with the attack each one
 #: enables.  Written as escapes so this file stays readable.
@@ -31,7 +33,18 @@ DANGEROUS: list[tuple[str, str]] = [
     ("\x00", "NUL"),
     ("\x07", "bell"),
     ("\x9b", "C1 control sequence introducer"),
+    ("\u034f", "combining grapheme joiner: a mark nobody sees"),
+    ("\ufe0f", "variation selector, a mark as well"),
+    ("\u3164", "Hangul filler: a letter that is blank"),
+    ("\u115f", "Hangul initial filler"),
 ]
+
+#: Every range Unicode 18 lists as `Default_Ignorable_Code_Point`, written out
+#: here a second time so that a slip in the module's own list shows.
+DEFAULT_IGNORABLE = (
+    "00AD 034F 061C 115F..1160 17B4..17B5 180B..180F 200B..200F 202A..202E 2060..206F 3164 "
+    "FE00..FE0F FEFF FFA0 FFF0..FFF8 1BCA0..1BCA3 1D173..1D17A E0000..E0FFF"
+)
 
 
 class TestDecoding:
@@ -100,6 +113,17 @@ class TestNormalizing:
     def test_removes_what_renders_unlike_it_reads(self, char: str, why: str) -> None:
         assert char not in normalize_text(f"antes{char}depois"), why
 
+    def test_removes_every_character_unicode_calls_ignorable(self) -> None:
+        for listed in DEFAULT_IGNORABLE.split():
+            first, _, last = listed.partition("..")
+            for code in range(int(first, 16), int(last or first, 16) + 1):
+                assert normalize_text(f"a{chr(code)}b") == "ab", hex(code)
+
+    def test_what_is_next_to_an_ignorable_range_stays(self) -> None:
+        """Letters and marks a reader does see, one step outside the list."""
+        for char in "\u034e\u0350\u115e\u1161\u17b3\u17b6\u3163\u3165\ufdff\ufe10\uff9f":
+            assert char in normalize_text(f"a {char} b"), hex(ord(char))
+
     def test_keeps_tabs_and_newlines(self) -> None:
         assert normalize_text("a\tb\nc") == "a\tb\nc"
 
@@ -125,6 +149,11 @@ class TestNormalizing:
     def test_composes_an_accent_the_removed_character_kept_apart(self, char: str, why: str) -> None:
         assert normalize_text(f"relato{char}\u0301rio") == "relat\u00f3rio", why
 
+    @pytest.mark.parametrize("marks", ["\u0301\u0316", "\u0f73\u0327", "\u0344\u2500\u0316"])
+    def test_a_long_run_of_accents_composes_as_a_short_one_does(self, marks: str) -> None:
+        text = f"nota e{marks * 40}a\u0301"
+        assert normalize_text(text) == unicodedata.normalize("NFC", text)
+
     def test_is_idempotent(self) -> None:
         messy = "  a\u202eb\r\n\r\n\r\nc   d\t\u200b\n\n\n\ne  "
         once = normalize_text(messy)
@@ -132,6 +161,21 @@ class TestNormalizing:
 
     def test_a_terminal_escape_sequence_loses_its_escape(self) -> None:
         assert normalize_text("\x1b[31mvermelho\x1b[0m") == "[31mvermelho[0m"
+
+
+class TestSeams:
+    def test_they_say_where_something_was_deleted(self) -> None:
+        assert clean_text("nota\u200b123\u3164\ufe0f456") == ("nota123456", (4, 7))
+
+    def test_a_clean_text_has_none(self) -> None:
+        assert clean_text("nota 123\n456") == ("nota 123\n456", ())
+
+    def test_they_count_in_the_cleaned_text(self) -> None:
+        """Whitespace that collapses and accents that meet their letter move them."""
+        assert clean_text("  a   relato\u0301rio\u200b7") == ("a relatório7", (11,))
+
+    def test_none_is_kept_where_it_would_get_in_the_way(self) -> None:
+        assert clean_text("a \u200b b\u200b\u0301 ") == ("a b\u0301", ())
 
 
 class TestStrippingTags:
@@ -192,6 +236,60 @@ class TestStrippingTags:
 
     def test_markup_with_no_tags_is_returned_as_is(self) -> None:
         assert strip_tags("sem marcacao") == "sem marcacao"
+
+    @pytest.mark.parametrize(
+        ("markup", "text"),
+        [
+            ("a<f>b<script>c</SCRIPT >d", "ab d"),
+            ("a<f b<f c</f>d", "ad"),
+            ("a<style>b</f>c<f>d</f>e</style>f", "a f"),
+            ("a<style><f>b</f>c", "a c"),
+            ("<!--a--><!--b", "<!--b"),
+            ("<?a?><?b>c", "c"),
+            ("a<w:tab / >b<w:tab  c", "a\tb<w:tab  c"),
+        ],
+    )
+    def test_what_is_never_closed_hides_nothing_else(self, markup: str, text: str) -> None:
+        assert strip_tags(markup) == text
+
+
+def _growth(work: Callable[[str], object], unit: str, end: str) -> float:
+    """How many times longer four times the text takes."""
+
+    def best(count: int) -> float:
+        spent = []
+        for _ in range(3):
+            start = time.process_time()
+            work(unit * count + end)
+            spent.append(time.process_time() - start)
+        return min(spent)
+
+    return best(12_000) / best(3_000)
+
+
+class TestTimeGrowsWithTheLength:
+    """Four times the text takes four times as long, and not sixteen."""
+
+    @pytest.mark.parametrize("unfinished", [False, True])
+    @pytest.mark.parametrize("end", ["", "/>", "</f>"])
+    @pytest.mark.parametrize(
+        "unit",
+        [
+            *("<", "<!", "<!--", "<?", "<script", "<style", "<f", "<f>", "<w:tab", "<w:p"),
+            "<!--<?<script<style<f<w:tab<w:p<!<",
+            "<script><style><f><!--<?",
+        ],
+    )
+    def test_marks_that_are_never_closed(self, unit: str, end: str, unfinished: bool) -> None:
+        assert _growth(lambda text: strip_tags(text, unfinished=unfinished), unit, end) < 9
+
+    @pytest.mark.parametrize("start", ["<w:tab", "<w:p", "<"])
+    def test_blanks_inside_a_tag(self, start: str) -> None:
+        assert _growth(lambda text: strip_tags(start + text), " ", "") < 9
+
+    @pytest.mark.parametrize("unit", ["\x01", "\u0600", "\u0301\u0316", "\u0f73"])
+    def test_characters_that_are_deleted_or_put_in_order(self, unit: str) -> None:
+        assert _growth(clean_text, unit, "a") < 9
 
 
 class TestTruncating:

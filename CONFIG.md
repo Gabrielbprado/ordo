@@ -288,7 +288,7 @@ Asking a local model where a file belongs, when no rule matched.
 | `enabled` | bool | `false` | Whether anything reads your documents at all. |
 | `provider` | `"local"` \| `"remote"` | `"local"` | Ollama on this machine, or an OpenAI-compatible API. See below. |
 | `model` | str | `"qwen2.5:7b"` | The model to ask. With `local`, one that runs on this machine. |
-| `host` | str | `"http://127.0.0.1:11434"` | Where it is listening. The address alone: one with a user name or password in it is refused, and so is one whose server name or port is not valid. |
+| `host` | str | `"http://127.0.0.1:11434"` | Where it is listening. The address alone: one with a user name, a password, a `?` or a `#` in it is refused, and so is one whose server name or port is not valid. |
 | `api_key_env` | str | `"ORDO_API_KEY"` | The **name** of the variable holding the API key. Never the key. |
 | `timeout_seconds` | float | `120` | Budget for one classification. |
 | `confidence_threshold` | float | `0.6` | Below this, the answer is treated as "I do not know". |
@@ -380,7 +380,9 @@ it with `OLLAMA_NO_CLOUD=1`.
 host is permitted, because running vLLM or llama.cpp behind an
 OpenAI-compatible API is a real deployment and a privacy-positive one. Calling
 it remote costs it a consent record and forced redaction — stricter than the
-truth, never looser. What `remote` refuses is plaintext `http://` to anywhere
+truth, never looser. ordo sees that first server only: if it passes the text on
+to another computer, as Ollama does with a cloud model, ordo cannot tell, and
+`ordo consent` and `ordo doctor` say so. What `remote` refuses is plaintext `http://` to anywhere
 that is not this machine, since the API key travels with the excerpt.
 
 ### The API key

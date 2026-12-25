@@ -36,10 +36,12 @@ from ordo import __version__
 from ordo.classify.layer import consent_terms
 from ordo.cli.context import AppContext
 from ordo.cli.render import console, error, warn
+from ordo.config.models import is_loopback, printable_host
 from ordo.journal.cache import ClassificationCache
 from ordo.journal.store import Journal, OperationRecord
 from ordo.privacy.consent import (
     POLICY_VERSION,
+    RELAY_NOTE,
     ConsentRecord,
     ConsentTerms,
     consent_path,
@@ -48,7 +50,6 @@ from ordo.privacy.consent import (
     revoke_consent,
     store_consent,
 )
-from ordo.privacy.outbound import one_clean_line
 from ordo.privacy.redaction import Redactor, placeholder_for
 from ordo.privacy.retention import (
     UNTOUCHED,
@@ -195,7 +196,7 @@ def _show_consent(context: AppContext) -> None:
         return
 
     console.print(f"Agreed at {record.granted_at}, under policy {record.policy_version}.")
-    console.print(f"  host  {record.terms.host}")
+    console.print(f"  host  {printable_host(record.terms.host)}")
     console.print(f"  model {record.terms.model}")
     console.print(f"  up to {record.terms.max_excerpt_chars} characters per file, redacted")
 
@@ -229,6 +230,7 @@ def _consent_panel(terms: ConsentTerms, api_key_env: str) -> Panel:
             f"  model   {terms.model}",
             f"  at most {terms.max_excerpt_chars} characters of text per file",
             "",
+            *([RELAY_NOTE, ""] if is_loopback(terms.host) else []),
             "Personal data is removed first, and that cannot be switched off: CPF,",
             "CNPJ, cards, phones, e-mail, PIX keys and API tokens become typed",
             "placeholders like [CPF]. Names are NOT removed — catching those needs a",
@@ -329,17 +331,21 @@ def _export_document(context: AppContext, *, redact: bool) -> dict[str, Any]:
 
 
 def _consent_json(record: ConsentRecord, *, redact: bool) -> dict[str, Any]:
-    """The consent record, without any credentials an old one has in its host.
+    """The consent record, without any secret an old one has in its host.
 
     The configuration refuses such a host now, but a record written before it
     did is still on disk.  The rest of the record is what the person chose, and
     says nothing about a document.
     """
     document = record.as_json()
-    credentials, found, address = record.terms.host.rpartition("@")
-    if redact and found:
-        scheme, _, _ = credentials.partition("://")
-        document["host"] = f"{scheme}://{placeholder_for('TOKEN')}@{address}"
+    host = printable_host(record.terms.host)
+    if redact and host != record.terms.host:
+        hidden = placeholder_for("TOKEN")
+        document["host"] = (
+            host.replace("://", f"://{hidden}@", 1)
+            if "@" in record.terms.host
+            else f"{host}?{hidden}"
+        )
     return document
 
 
@@ -380,7 +386,7 @@ def _shareable(value: str, redactor: Redactor) -> str:
     That may close up a run of spaces in a path, which is fine here: this copy
     is for reading, and nothing is ever restored from it.
     """
-    return redactor.redact(one_clean_line(value)).text
+    return redactor.redact_line(value).text
 
 
 def _classifications_json(journal: Journal, redactor: Redactor | None) -> list[dict[str, Any]]:
