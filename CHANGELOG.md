@@ -418,6 +418,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reserves the name of a running download. The output says how many were left, and
   to run the command again. `0` turns the time check off.
   ([#44](https://github.com/Gabrielbprado/ordo/issues/44))
+- **A folder with many empty files is scanned faster.** To recognise the name of
+  a running Firefox download, `ordo scan` listed the folder once for each empty
+  file. It now lists it once, and the kernel reports the downloads that start
+  after that. If the kernel cannot, empty files are left where they are.
+- **A file in use that waits for approval shows where it would go.** In `assisted`
+  mode, `ordo scan --apply` said `awaiting_approval` next to "it was left in
+  place", without the destination.
 - **The preview shows a file that cannot be moved yet.** `ordo scan` said `planned`
   for a file that another program had open for writing and that belongs on another
   disk, and `--apply` then left it in place. It now says `in_use`, and why.
