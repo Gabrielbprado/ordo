@@ -33,8 +33,9 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-from ordo.errors import OrdoError, TrashError
+from ordo.errors import OrdoError, SourceChangedError, TrashError
 from ordo.safety.paths import numbered_variants
+from ordo.safety.writers import no_writers
 
 __all__ = [
     "TrashEntry",
@@ -221,8 +222,9 @@ def trash_file(
     raising.  It is how a caller that already inspected the file makes sure
     the name still leads to that file.
 
-    Raises `TrashError` if the file cannot be trashed.  On failure the original
-    file is left exactly where it was.
+    Raises `TrashError` if the file cannot be trashed, and `SourceChangedError`
+    if that takes a copy and another program changes the file or may still write
+    to it.  On failure the original file is left exactly where it was.
     """
     if not path.is_absolute():
         msg = f"trash_file() requires an absolute path, got {path}"
@@ -274,8 +276,9 @@ def _move_into_trash(
 ) -> None:
     """Rename when possible, copy-then-remove when the trash is on another mount.
 
-    The copy can take a while, so `confirm` is asked again after it: a file
-    that changed in the meantime stays, and the copy goes.
+    The copy can take a while, so the file is looked at again after it, and
+    `confirm` is asked again: a file that changed in the meantime, or that a
+    program may still be writing to, stays, and the copy goes.
     """
     if confirm is not None:
         confirm()
@@ -284,14 +287,40 @@ def _move_into_trash(
     except OSError as exc:
         if exc.errno != errno.EXDEV:
             raise
+        before = source.lstat()
+        _check_unused(source, before)
         shutil.copy2(source, destination, follow_symlinks=False)
-        if confirm is not None:
-            try:
+        try:
+            if confirm is not None:
                 confirm()
-            except OrdoError:
-                destination.unlink(missing_ok=True)
-                raise
+            _check_unused(source, before)
+            if not _is_still(source, before, unedited=True):
+                msg = f"{source} was changed by another program and was left in place"
+                raise SourceChangedError(msg)
+        except (OSError, OrdoError):
+            destination.unlink(missing_ok=True)
+            raise
         source.unlink()
+
+
+def _check_unused(path: Path, info: os.stat_result) -> None:
+    """Raise `SourceInUseError` if a program may still write to the file `info` describes."""
+    if stat_module.S_ISLNK(info.st_mode):
+        return
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    try:
+        with no_writers(fd, path):
+            pass
+    finally:
+        os.close(fd)
+
+
+def _is_unused(path: Path, info: os.stat_result) -> bool:
+    try:
+        _check_unused(path, info)
+    except (OSError, OrdoError):
+        return False
+    return True
 
 
 def info_path_for(trashed_path: Path) -> Path:
@@ -307,6 +336,9 @@ def restore_from_trash(trashed_path: Path, *, destination: Path) -> Path:
     is changed.  Takes the path rather than a `TrashEntry` so that `ordo undo`
     can restore a file trashed by an earlier run, using only what the journal
     recorded.
+
+    The trash entry stays as well if restoring took a copy and the trashed file
+    was changed meanwhile, or a program may still be writing to it.
     """
     if not trashed_path.exists() and not trashed_path.is_symlink():
         msg = f"cannot restore {trashed_path}: it is no longer in the trash"
@@ -321,6 +353,7 @@ def restore_from_trash(trashed_path: Path, *, destination: Path) -> Path:
     try:
         destination.parent.mkdir(parents=True, exist_ok=True)
         trashed = trashed_path.lstat()
+        unused = _is_unused(trashed_path, trashed)
     except OSError as exc:
         msg = f"cannot restore {trashed_path} to {destination}: {exc}"
         raise TrashError(msg) from exc
@@ -341,10 +374,11 @@ def restore_from_trash(trashed_path: Path, *, destination: Path) -> Path:
         # move, and with the same limit: a program that saves its own file here
         # after this look is not seen.
         linked = os.path.samestat(placed, trashed)
+        removable = linked or (unused and _is_unused(trashed_path, trashed))
         same_entry = _is_still(trashed_path, trashed, unedited=not linked)
         if not _is_still(destination, placed, unedited=not linked):
             raise TrashError(taken)
-        if same_entry:
+        if removable and same_entry:
             trashed_path.unlink()
             info_path_for(trashed_path).unlink(missing_ok=True)
     return destination

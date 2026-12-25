@@ -56,8 +56,8 @@ class ApprovalResult:
     outcome: ApprovalOutcome
     final_path: Path | None = None
     deduplicated: bool = False
-    #: Where a file is still sitting because another program put it there
-    #: during the move.
+    #: Where a file is still sitting because another program changed it
+    #: during the move, or may still be writing to it.
     left_at: Path | None = None
     refusal: str | None = None
 

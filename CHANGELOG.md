@@ -283,6 +283,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `´` with one between them stayed two characters instead of becoming `á`. The
   word did not compare equal to the same word written normally.
   ([#39](https://github.com/Gabrielbprado/ordo/issues/39))
+- **`ordo doctor` leaves a move that is still running alone.** With `ordo scan`
+  or `ordo review` working in another terminal, `ordo doctor` could take the
+  move in progress for one that had been interrupted, and stop it. The file
+  stayed where it was. Now `doctor` says that another ordo is at it and touches
+  nothing. That includes the temporary copy of a move to another disk, which
+  could be taken for an old leftover. A move whose process really ended is
+  still settled as before.
+  ([#30](https://github.com/Gabrielbprado/ordo/issues/30))
+- **`ordo scan --apply` exits with 1 when a file failed.** It used to exit with
+  0, so a script could not tell. The other files are still processed. A name
+  that is not valid UTF-8 counts as a failure too.
+  ([#30](https://github.com/Gabrielbprado/ordo/issues/30))
 - **A file name that is not valid UTF-8 no longer stops a scan.** Archives made
   on other systems can leave names like that behind. `ordo scan` now lists the
   file as an error, with the odd bytes written as `\xe9`, leaves it where it is
@@ -294,6 +306,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   operations already exists` or `duplicate column name`. A journal that really
   cannot be opened is now reported in a sentence that names it.
   ([#17](https://github.com/Gabrielbprado/ordo/issues/17))
+- **A file another program is still writing stays where it is.** When the
+  destination or the trash is on another disk, or an identical file is already
+  there, organizing removed the original even while a download was still writing
+  to it, and the rest of the download was lost. ordo now asks the system first,
+  and leaves the file in place if a program has it open for writing or if ordo
+  cannot tell, as on some network folders or for a file that belongs to another
+  user. Such a file could be moved to another disk before, and now stays where
+  it is. `ordo undo` still brings a file back in that case, and says where the
+  other copy is. `ordo scan` now prints why a file was not moved.
+- **`ignore_globs` match whatever the case.** Unfinished qBittorrent downloads
+  end in `.!qB`, and the default list has `*.!qb`, so they were organized like
+  finished files.
 - **A file that changes while it is being moved is kept.** ordo looks at the
   original again right before removing it. If another program has changed or
   replaced it in the meantime, what is there now stays there and the output

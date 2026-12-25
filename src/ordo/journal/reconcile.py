@@ -2,7 +2,8 @@
 
 A row left in `pending` means the process wrote its intent, and then stopped
 before recording the outcome.  The filesystem holds the answer, and this
-module reads it.
+module reads it.  A row whose process is still running is not left over, and is
+skipped.
 
 The invariant being restored is the one the whole design rests on: **the
 content exists in exactly one live place**.  Never zero (lost), never two
@@ -26,6 +27,7 @@ from ordo.errors import OrdoError, SourceChangedError
 from ordo.journal.store import Journal, OperationRecord
 from ordo.safety.fsops import confirm_removable, hash_fd, open_regular_file
 from ordo.safety.paths import numbered_variants
+from ordo.safety.writers import no_writers
 from ordo.trash import trash_file
 
 __all__ = ["ReconcileReport", "ReconcileResult", "reconcile"]
@@ -49,8 +51,8 @@ class ReconcileResult:
     operation_id: int
     outcome: str
     detail: str
-    #: The operation is settled, and a file another program changed is still at
-    #: the old path.
+    #: The operation is settled, and a file another program changed, or may
+    #: still be writing to, is still at the old path.
     left_at: Path | None = None
 
 
@@ -61,6 +63,9 @@ class ReconcileReport:
     completed: list[ReconcileResult] = field(default_factory=list)
     rolled_back: list[ReconcileResult] = field(default_factory=list)
     unresolved: list[ReconcileResult] = field(default_factory=list)
+    #: Not interrupted: another process is carrying these out, so nothing was
+    #: done about them and they are not part of `total`.
+    running: list[ReconcileResult] = field(default_factory=list)
     removed_temp_files: list[Path] = field(default_factory=list)
 
     @property
@@ -78,7 +83,7 @@ def reconcile(
     duplicate_disposal: str = "unlink",
     now: float | None = None,
 ) -> ReconcileReport:
-    """Resolve every `pending` operation against the filesystem.
+    """Resolve every interrupted operation against the filesystem.
 
     `duplicate_disposal` decides what happens to a source that survived a
     crash even though its content is already safe at the destination: unlink
@@ -88,9 +93,20 @@ def reconcile(
     report = ReconcileReport()
     directories: set[Path] = set()
 
-    for record in journal.pending():
-        directories.add(record.planned_path.parent)
-        _resolve_one(journal, record, report, duplicate_disposal=duplicate_disposal)
+    for listed in journal.pending():
+        if not journal.hold(listed.id):
+            report.running.append(
+                ReconcileResult(listed.id, "running", f"{listed.source_path} is being moved")
+            )
+            continue
+        try:
+            # It may have finished between being listed and being held.
+            record = journal.get(listed.id)
+            if record is not None and record.state == "pending":
+                directories.add(record.planned_path.parent)
+                _resolve_one(journal, record, report, duplicate_disposal=duplicate_disposal)
+        finally:
+            journal.release(listed.id)
 
     for directory in directories:
         report.removed_temp_files.extend(_sweep_temp_files(directory, now=now))
@@ -126,8 +142,8 @@ def _resolve_one(
             detail, trashed = _dispose_leftover_source(record, *placed, duplicate_disposal)
             left_at = None
         except SourceChangedError as exc:
-            # It is no longer the file this record describes, so it is not
-            # ours to remove, and the move itself is over.
+            # It is no longer the file this record describes, or may not be for
+            # long, so it is not ours to remove, and the move itself is over.
             detail, trashed, left_at = str(exc), None, record.source_path
         except (OSError, OrdoError) as exc:
             # Both copies are intact.  The row stays `pending`, so the next
@@ -254,18 +270,21 @@ def _dispose_leftover_source(
     """Remove a source whose content is already verified at the destination.
 
     Returns what was done, and where the source went if it was trashed.  Raises
-    `SourceChangedError` if it is not the file the move started from, or stops
-    being it before it is removed.
+    `SourceChangedError` if it is not the file the move started from, stops
+    being it before it is removed, or may still be written to.
     """
     source = record.source_path
     fd = open_regular_file(source)
     try:
         opened = os.fstat(fd)
+        if not os.path.samestat(opened, kept):
+            with no_writers(fd, source):
+                pass
         digest, _ = hash_fd(fd)
         if digest != record.content_hash:
             msg = f"left {source} in place: its content changed since the move began"
             raise SourceChangedError(msg)
-        confirm = partial(confirm_removable, source, opened, placed, kept)
+        confirm = partial(confirm_removable, source, opened, placed, kept, source_fd=fd)
 
         # A second link to the file that was just placed is not a copy worth
         # keeping, which is why `safe_move` never trashes one either.
@@ -285,6 +304,8 @@ def _sweep_temp_files(directory: Path, *, now: float | None = None) -> list[Path
 
     A temporary file that is only seconds old may belong to a move happening
     right now in another process, so only clearly abandoned ones are removed.
+    Its age comes from `st_ctime`: a finished copy already has the date of the
+    original, which can be years ago.
     """
     if not directory.is_dir():
         return []
@@ -293,7 +314,7 @@ def _sweep_temp_files(directory: Path, *, now: float | None = None) -> list[Path
     removed: list[Path] = []
     for path in directory.glob(f"{_TEMP_PREFIX}*"):
         try:
-            if moment - path.stat().st_mtime < _TEMP_GRACE_SECONDS:
+            if moment - path.stat().st_ctime < _TEMP_GRACE_SECONDS:
                 continue
             path.unlink()
         except OSError:  # pragma: no cover — raced with another process

@@ -642,20 +642,26 @@ def _check_journal(context: AppContext, config: Config) -> list[Check]:
             detail += f", {blocked} of which cannot be approved as they stand"
         checks.append(Check("approval queue", ok=True, detail=f"{detail}. Run `ordo review`."))
 
-    stuck = journal.pending()
-    if stuck:
-        report = reconcile(journal, duplicate_disposal=config.safety.duplicate_disposal)
+    report = reconcile(journal, duplicate_disposal=config.safety.duplicate_disposal)
+    if report.running:
+        detail = f"{len(report.running)} operation(s) another ordo is carrying out now, left alone"
+        checks.append(Check("in progress", ok=True, detail=detail))
+    if report.total:
         left = [shorten(result.left_at) for result in report.completed if result.left_at]
         checks.append(
             Check(
                 "reconciliation",
                 ok=len(report.unresolved) == 0,
                 detail=(
-                    f"{len(stuck)} interrupted operation(s): "
+                    f"{report.total} interrupted operation(s): "
                     f"{len(report.completed)} completed, "
                     f"{len(report.rolled_back)} rolled back, "
                     f"{len(report.unresolved)} unresolved"
-                    + (f". Changed since, so left alone: {', '.join(left)}" if left else "")
+                    + (
+                        f". Changed since, or maybe still in use, so left alone: {', '.join(left)}"
+                        if left
+                        else ""
+                    )
                 ),
             )
         )

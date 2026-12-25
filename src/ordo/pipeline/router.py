@@ -77,7 +77,8 @@ def should_consider(path: Path, folder: WatchFolder) -> SkipReason | None:
 
     name = path.name
     for pattern in folder.ignore_globs:
-        if fnmatch.fnmatch(name, pattern):
+        # Whatever the case: qBittorrent writes `.!qB`, and Windows users `.PART`.
+        if fnmatch.fnmatchcase(name.lower(), pattern.lower()):
             return SkipReason("ignored", f"name matches the ignore pattern {pattern!r}")
 
     try:

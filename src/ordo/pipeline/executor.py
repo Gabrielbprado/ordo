@@ -51,8 +51,8 @@ class ExecutionResult:
     moved: bool
     final_path: Path | None
     deduplicated: bool = False
-    #: The move succeeded, but another program had replaced the original by
-    #: then, so what is at the old path was left there.
+    #: The move succeeded, but another program had changed the original by
+    #: then, or may still write to it, so what is at the old path was left there.
     source_left: bool = False
     error: str | None = None
 
@@ -138,9 +138,19 @@ def apply_operation(
         msg = f"operation {record.id} is {record.state}, not ready to be applied"
         raise OrdoError(msg)
 
-    if record.state == "awaiting_approval":
-        journal.set_state(record.id, "pending")
+    if record.state == "awaiting_approval" and not journal.claim_for_approval(record.id):
+        msg = f"operation {record.id} is no longer waiting for approval"
+        raise OrdoError(msg)
 
+    # Held since the row became `pending`, so `ordo doctor` in another terminal
+    # does not take this for a move that was interrupted.
+    try:
+        return _carry_out(record, journal=journal, config=config)
+    finally:
+        journal.release(record.id)
+
+
+def _carry_out(record: OperationRecord, *, journal: Journal, config: Config) -> ExecutionResult:
     def note(claim: MoveClaim) -> None:
         journal.mark_claimed(
             record.id,
