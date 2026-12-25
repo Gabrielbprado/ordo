@@ -1099,3 +1099,73 @@ class TestMarkupInWhatCameOutOfAFile:
 class TestVersion:
     def test_prints_the_version(self) -> None:
         assert __version__ in invoke("version")
+
+
+class TestDisguisedProgramNames:
+    """Issue #85: a program whose name looks like a document gets a warning."""
+
+    def test_scan_warns_for_each_disguised_program_and_nothing_else(self, home: Path) -> None:
+        initialized(home)
+        downloads = home / "Downloads"
+        names = (
+            "nota.pdf.exe",
+            "foto.jpg.sh",
+            "boleto.pdf.desktop",
+            "nota.pdf      .exe",
+            "FOTO.JPG.EXE",
+            "setup-1.2.exe",
+            "app.v2.AppImage",
+            "backup.tar.gz",
+            "install.sh",
+        )
+        for name in names:
+            (downloads / name).write_text(name, encoding="utf-8")
+
+        output = invoke("scan", str(downloads))
+
+        assert "warning: nota.pdf.exe is a program, although its name looks like a PDF." in output
+        assert "warning: foto.jpg.sh is a program, although its name looks like an image." in output
+        expected = "warning: boleto.pdf.desktop is a program, although its name looks like a PDF."
+        assert expected in output
+        expected = "warning: nota.pdf      .exe is a program, although its name looks like a PDF."
+        assert expected in output
+        expected = "warning: FOTO.JPG.EXE is a program, although its name looks like an image."
+        assert expected in output
+        for ordinary in ("setup-1.2.exe", "app.v2.AppImage", "backup.tar.gz", "install.sh"):
+            assert f"warning: {ordinary}" not in output
+        assert sorted(path.name for path in downloads.iterdir()) == sorted(names)
+
+    @pytest.mark.parametrize(
+        ("name", "kind", "folder"),
+        [
+            ("nota.pdf.exe", "a PDF", "instaladores"),
+            ("foto.jpg.sh", "an image", "_triagem"),
+            ("boleto.pdf.desktop", "a PDF", "_triagem"),
+        ],
+    )
+    def test_run_dry_run_warns_without_changing_the_plan(
+        self, home: Path, name: str, kind: str, folder: str
+    ) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        target = home / "Downloads" / name
+        target.write_text(name, encoding="utf-8")
+
+        output = invoke("run", "--dry-run", str(target))
+
+        assert f"warning: {name} is a program, although its name looks like {kind}." in output
+        assert folder in output
+        assert "nothing moved" in output
+        assert target.exists()
+
+    @pytest.mark.skipif(os.name == "nt", reason="control characters in names are not for Windows")
+    def test_scan_escapes_control_characters_in_the_warning(self, home: Path) -> None:
+        initialized(home)
+        name = "nota\x1b[31m.pdf.exe"
+        downloads = home / "Downloads"
+        (downloads / name).write_text("x", encoding="utf-8")
+
+        output = invoke("scan", str(downloads))
+
+        expected = "warning: nota\x1b[31m.pdf.exe is a program, although its name looks like a PDF."
+        assert expected in output
