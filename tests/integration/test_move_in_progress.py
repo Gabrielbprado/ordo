@@ -164,6 +164,37 @@ def test_an_interrupted_move_is_settled_while_another_one_runs(home: Path) -> No
     assert states == {"a.png": "failed", "b.png": "applied"}
 
 
+def test_doctor_reports_an_only_copy_until_it_is_dealt_with(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COLUMNS", "1000")
+    set_mode(home, "auto")
+    downloads = home / "Downloads"
+    for name in ("foto.png", "outra.png"):
+        (downloads / name).write_text(name, encoding="utf-8")
+    with held("run", str(downloads / "foto.png")) as move:
+        move.kill()
+        move.wait(timeout=60)
+    folder = operations(home)[0].planned_path.parent
+    # What a move to another disk leaves if the new name never got written.
+    copy = (downloads / "foto.png").rename(folder / ".ordo-tmp-deadbeef")
+
+    for _ in range(3):
+        output = ordo("doctor", code=1)
+        assert f"the only copy ordo can find in ~/{copy.relative_to(home)}" in output
+        assert "All good" not in output
+
+    with held("run", str(downloads / "outra.png")) as move:
+        assert copy.name not in ordo("doctor"), "something is being moved in there"
+        move.communicate("\n", timeout=60)
+    assert copy.name in ordo("doctor", code=1)
+
+    # Once the history is erased, ordo does not know what the copy is.
+    ordo("purge", "--all", "--yes")
+    ordo("doctor")
+    assert copy.read_text(encoding="utf-8") == "foto.png"
+
+
 def test_a_row_from_an_earlier_version_is_settled(home: Path) -> None:
     """Those versions held nothing, so there is a `pending` row and no lock file."""
     source = home / "Downloads" / "foto.png"

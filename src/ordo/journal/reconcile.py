@@ -22,6 +22,7 @@ import time
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
+from typing import Literal
 
 from ordo.errors import OrdoError, SourceChangedError
 from ordo.journal.store import Journal, OperationRecord
@@ -47,6 +48,9 @@ _VARIANT_SEARCH_DEPTH = 32
 #: Temporary files younger than this may belong to a move happening right now
 #: in another process, so reconciliation leaves them alone.
 _TEMP_GRACE_SECONDS = 3600
+
+#: How much of two files is compared at a time.
+_CHUNK = 1024 * 1024
 
 _TEMP_PREFIX = ".ordo-tmp-"
 
@@ -83,6 +87,9 @@ class ReconcileReport:
     #: Temporary files left where they are, because the journal knows what they
     #: hold and it was found nowhere else.
     only_copies: list[Path] = field(default_factory=list)
+    #: Old temporary files left where they are, because the journal does not know
+    #: what they hold.
+    unknown_files: list[Path] = field(default_factory=list)
 
     @property
     def total(self) -> int:
@@ -90,7 +97,9 @@ class ReconcileReport:
 
     @property
     def is_clean(self) -> bool:
-        return self.total == 0 and not self.removed_temp_files and not self.only_copies
+        return self.total == 0 and not (
+            self.removed_temp_files or self.only_copies or self.unknown_files
+        )
 
 
 def reconcile(
@@ -105,9 +114,13 @@ def reconcile(
     crash even though its content is already safe at the destination: unlink
     it (the default, since the bytes are provably preserved) or send it to the
     trash.
+
+    Every folder the journal has filed something into is also looked at for a
+    copy that never got its name, so that one is reported until it is dealt with.
     """
     report = ReconcileReport()
-    directories: set[Path] = set()
+    #: The operations that were interrupted, by the folder they were filing into.
+    interrupted: dict[Path, list[OperationRecord]] = {}
     in_progress: set[Path] = set()
 
     for listed in journal.pending():
@@ -121,15 +134,15 @@ def reconcile(
             # It may have finished between being listed and being held.
             record = journal.get(listed.id)
             if record is not None and record.state == "pending":
-                directories.add(record.planned_path.parent)
+                interrupted.setdefault(record.planned_path.parent, []).append(record)
                 _resolve_one(journal, record, report, duplicate_disposal=duplicate_disposal)
         finally:
             journal.release(listed.id)
 
     # On FAT a finished copy looks as old as the original in every way, so a
     # directory that something is being moved into has to wait.
-    for directory in directories - in_progress:
-        _sweep_temp_files(journal, directory, report, now=now)
+    for directory in sorted((journal.destinations() | interrupted.keys()) - in_progress):
+        _sweep_temp_files(journal, directory, report, interrupted.get(directory, []), now=now)
 
     return report
 
@@ -389,27 +402,50 @@ def _flush_placed(placed: Path, *, copied: bool) -> None:
 
 
 def _sweep_temp_files(
-    journal: Journal, directory: Path, report: ReconcileReport, *, now: float | None = None
+    journal: Journal,
+    directory: Path,
+    report: ReconcileReport,
+    interrupted: list[OperationRecord],
+    *,
+    now: float | None = None,
 ) -> None:
-    """Delete abandoned `.ordo-tmp-*` files, leaving recent ones alone.
+    """Report the last copies among the `.ordo-tmp-*` files, and delete abandoned ones.
+
+    `interrupted` are the operations that were cut off while filing something
+    into this folder.  Without any, nothing here is deleted.
 
     A temporary file that is only seconds old may belong to a move happening
     right now in another process, so only clearly abandoned ones are removed.
     Its age comes from `st_ctime`: a finished copy already has the date of the
     original, which can be years ago.
 
-    One that may be the last copy of a file is never deleted, however old.
+    One that may be the last copy of a file is never deleted, however old.  The
+    journal forgets, and a disk can come from another computer, so one that the
+    journal does not know stays too, unless it is the beginning of a file that
+    an interrupted operation was copying and that is still there.  It is
+    reported once it is old enough not to be a running move's.
     """
-    if not directory.is_dir():
+    try:
+        found = sorted(directory.glob(f"{_TEMP_PREFIX}*"))
+    except OSError:  # pragma: no cover — a disk that went away
         return
 
     moment = now if now is not None else time.time()
-    for path in directory.glob(f"{_TEMP_PREFIX}*"):
+    for path in found:
         try:
-            if moment - path.stat().st_ctime < _TEMP_GRACE_SECONDS:
-                continue
-            if _may_be_only_copy(journal, path):
+            holds = _what_it_holds(journal, path)
+            info = path.lstat()
+            if holds == "only copy":
                 report.only_copies.append(path)
+                continue
+            if moment - info.st_ctime < _TEMP_GRACE_SECONDS:
+                continue
+            if holds == "unknown" and not any(
+                _is_cut_short(record, path, info.st_size) for record in interrupted
+            ):
+                report.unknown_files.append(path)
+                continue
+            if not interrupted:
                 continue
             path.unlink()
         except OSError:  # pragma: no cover — raced with another process
@@ -417,20 +453,36 @@ def _sweep_temp_files(
         report.removed_temp_files.append(path)
 
 
-def _may_be_only_copy(journal: Journal, temporary: Path) -> bool:
-    """Whether the journal knows what `temporary` holds, and no other file does.
+def _what_it_holds(
+    journal: Journal, temporary: Path
+) -> Literal["only copy", "spare copy", "unknown"]:
+    """What the journal says about `temporary`, and whether another file has the same.
 
     A copy that was cut short holds nothing the journal knows.  One that cannot
-    be read might, so it stays.
+    be read might be the only one.
     """
     if temporary.is_symlink():
-        return False
+        return "unknown"
     try:
         digest, size = hash_file(temporary)
     except OrdoError:
-        return True
+        return "only copy"
     records = journal.with_content(digest, size=size, algorithm=HASH_ALGORITHM)
-    return bool(records) and not any(_is_safe_elsewhere(record) for record in records)
+    if not records:
+        return "unknown"
+    return "spare copy" if any(map(_is_safe_elsewhere, records)) else "only copy"
+
+
+def _is_cut_short(record: OperationRecord, temporary: Path, size: int) -> bool:
+    """Whether `temporary` is the beginning of a source that is still whole."""
+    source = record.source_path
+    if temporary.is_symlink() or size >= record.size_bytes or not _holds_content(record, source):
+        return False
+    with source.open("rb") as whole, temporary.open("rb") as part:
+        while chunk := part.read(_CHUNK):
+            if whole.read(len(chunk)) != chunk:
+                return False
+    return True
 
 
 def _is_safe_elsewhere(record: OperationRecord) -> bool:
