@@ -326,7 +326,7 @@ def _state_tax_notice(rng: random.Random) -> Doc:
         pools.columns(
             [
                 ["Tax", _usd(tax)],
-                ["Payments and credits", f"-{_usd(paid)}"],
+                ["Payments and credits", f"-{_usd(paid)}" if paid else _usd(0)],
                 ["Late payment penalty", _usd(penalty)],
                 [f"Interest to {_day(due)}", _usd(interest)],
                 ["Balance due", _usd(owed)],
