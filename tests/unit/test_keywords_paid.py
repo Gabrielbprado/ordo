@@ -404,8 +404,8 @@ Amount due £142.66        Please pay by 28 December 2026
 """,
 }
 
-#: Neither: a payment only asked for, a slip nobody has filled in over the name of a bill, and an
-#: invoice that only a stamp says was paid.
+#: Neither: a payment only asked for, a slip nobody has filled in over the name of a bill, and a
+#: page that looks paid and does not say so well enough: a stamp, columns, a bad scan.
 IN_DOUBT = {
     "stamped-invoice-pt": """
 Fatura de serviços
@@ -443,6 +443,33 @@ Documento de Arrecadação Municipal
 Inscrição imobiliária 012.345.0067
 Data de vencimento 10/05/2026     Pagar até 10/05/2026
 Valor do principal 187,45
+""",
+    "columns-pt": """
+Energia do Vale Distribuidora
+Informamos que a conta abaixo foi baixada em nosso sistema
+Nº da instalação 3014772908     Consumo kWh 211
+Referência    Vencimento    Valor da fatura   Data do pagamento   Valor pago
+MAI/2026      12/06/2026    228,46            15/06/2026          233,30
+Encargos por atraso: multa 2% e juros de mora
+""",
+    "cleared-pt": """
+Condomínio Edifício Monte Claro
+Cota condominial de agosto/2026, unidade 73, bloco B
+Fundo de reserva 40,60     Rateio da pintura 135,00
+Taxa ordinária 812,00      Multa 19,75     Juros 9,22
+Vencimento 10/08/2026      Total 1.016,57
+Damos plena quitação do mês acima
+""",
+    "bad-scan-pt": """
+COPROVANTE DE PAGAMEMT0 - DARF
+Banco Modelo    Internet Banking
+Período de apuração 30/06/2026
+Número de referência 0012     Código da receita 5952
+Data de vencimento 20/07/2026
+Valor do principal 1.302,00
+Valor da multa 0,00     Valor dos juros 0,00
+Valor total 1.302,00
+Dafa da transacao 17/07/2026
 """,
 }
 

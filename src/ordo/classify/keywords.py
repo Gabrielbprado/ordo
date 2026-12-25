@@ -84,6 +84,12 @@ _TITLE_WORDS: Final = 14
 _TABLE_CELLS: Final = 4
 #: A misread letter is repaired only in words at least this long, which have no neighbours.
 _REPAIR_LETTERS: Final = 8
+#: What the proof of a payment repeats the fields of: a bill, or the lease the rent is for.
+_REPEATED_BY_A_PROOF: Final = frozenset({"bills", "contracts"})
+#: The name of a proof is looked for in this many lines, with a letter wrong in about nine.
+#: "Conta paga" is too short for that: "Conta PagFácil" is one letter away.
+_FIRST_LINES: Final = 8
+_LETTERS_PER_ERROR: Final = 9
 #: How many phrases `ordo explain` prints before it counts the rest.
 _SHOWN: Final = 5
 
@@ -140,7 +146,8 @@ _COLUMNS: Final = r"(?:(?:valor|total|pago|banco|agencia|hora|amount|paid|method
 _PAID_WHEN: Final = re.compile(
     r" (?:data (?:do|de|da) (?:pagamento|arrecadacao|quitacao|recebimento|debito|credito"
     r"|operacao)"
-    r"|(?:pag[oa]|quitad[oa]|liquidad[oa]|recebid[oa]) em|payment date|date paid|date of payment"
+    r"|(?:pag[oa]|quitad[oa]|liquidad[oa]|compensad[oa]|recebid[oa]) em"
+    r"|payment date|date paid|date of payment"
     r"|(?:payment )?(?:received|paid|posted|made|sent|cleared|cashed)(?: on)?"
     r"|date (?:received|sent)|payment of [\d ]+ on)"
     rf" {_COLUMNS}{_DATE_WORDS}"
@@ -157,6 +164,28 @@ _COLLECTED: Final = re.compile(
     rf" (?:data d[ae] arrecadacao {_COLUMNS}{_DATE_WORDS}"
     r"|(?:valor|total) (?:arrecadado|recolhido) (?:no periodo )?(?:r )?\d+ \d)"
 )
+#: The same two facts as the heads of columns, with the values in a row further down.
+_WHEN_COLUMN: Final = re.compile(
+    r" (?:data (?:do|de|da) (?:pagamento|arrecadacao|quitacao|recebimento)|payment date"
+    r"|date paid|date of payment|date received) "
+)
+_HOW_MUCH_COLUMN: Final = re.compile(
+    r" (?:(?:valor|total) (?:pago|arrecadado|recebido|recolhido)|amount paid|amount received"
+    r"|total paid|total received) "
+)
+#: Those of them that a bill in Portuguese has no reason to print, unless of an earlier one.
+_PAID_COLUMN: Final = re.compile(
+    r" (?:data (?:do|de|da) (?:pagamento|arrecadacao|quitacao|recebimento)"
+    r"|(?:valor|total) (?:pago|arrecadado|recebido|recolhido)) "
+)
+#: "Data do pagamento ___/___/___", which the bank fills in when it takes the money.
+_NOT_FILLED: Final = re.compile(
+    r"(?:pagamento|pago|arrecada\w+|recebi\w+|paid|payment|received|date)\b[^\w\n]{0,9}"
+    r"(?:_{3,}|/ */)",
+    re.IGNORECASE,
+)
+#: What somebody who was paid signs.
+_CLEARED: Final = re.compile(r" (?:plena|geral|irrevogavel|damos|dou|dando) quitacao | taxes paid ")
 #: "Last payment received 28 October": the bill before this one.
 _BEFORE: Final = re.compile(
     r"\b(?:last|previous|prior|history|ultim[oa]s?|anterior(?:es)?|historico)\b",
@@ -233,7 +262,7 @@ def read_words(text: str) -> Verdict | None:
         return None
     found = {category: page.evidence(words) for category, words in CATEGORIES.items()}
     _shapes(text, found)
-    _settle(page, found)
+    _settle(text, page, found)
 
     best = max(found, key=lambda category: sum(found[category].values()))
     evidence = found.pop(best)
@@ -251,6 +280,8 @@ def read_words(text: str) -> Verdict | None:
     if _at_least(_BLANKS, _BLANK.finditer(text)):
         nowhere += _ENOUGH
     if total < _MARGIN * max(rival, nowhere):
+        return None
+    if best in _REPEATED_BY_A_PROOF and _opens_as_a_proof(text, CATEGORIES[best]):
         return None
     return Verdict(best, tuple(sorted(evidence, key=lambda one: -evidence[one])))
 
@@ -328,7 +359,7 @@ def _tells(payment: re.Pattern[str], text: str) -> bool:
     )
 
 
-def _settle(page: _Page, found: dict[str, dict[str, int]]) -> None:
+def _settle(text: str, page: _Page, found: dict[str, dict[str, int]]) -> None:
     """Tell a bill from the proof that it was paid, which repeats its fields.
 
     The proof has a name of its own and says when or how much was paid.  A bill can print
@@ -345,12 +376,56 @@ def _settle(page: _Page, found: dict[str, dict[str, int]]) -> None:
             if not page.is_headed(CATEGORIES[category]):
                 found[category] = {}
     elif not (_tells(_COLLECTED, page.words) or (when and how_much)):
-        if page.begins_as_a_proof():
+        if page.begins_as_a_proof() or _may_be_paid(text, page, named=named):
             found["bills"] = {}
         return
     if named or found["bills"]:
         found["receipts"]["fields of a paid bill"] = _STRONG
     found["bills"] = {}
+
+
+def _may_be_paid(text: str, page: _Page, *, named: bool) -> bool:
+    """Whether the page has the columns of a payment, or clears a debt.
+
+    That is too little for a receipt, and too much for a bill.
+    """
+    if _CLEARED.search(page.words):
+        return True
+    columns = [_tells(_WHEN_COLUMN, page.words), _tells(_HOW_MUCH_COLUMN, page.words)]
+    told = any(columns) if named else all(columns) or _tells(_PAID_COLUMN, page.words)
+    return told and not _NOT_FILLED.search(text)
+
+
+def _opens_as_a_proof(text: str, best: Words) -> bool:
+    """Whether the page names the proof of a payment before `best`, however badly scanned.
+
+    A bill has that name lower down, over the slip the bank keeps.
+    """
+    lines = [line for line in text[:_HEAD_CHARS].splitlines() if _TOKEN.search(line)]
+    for line in lines[:_FIRST_LINES]:
+        cells = map(_letters, _COLUMN_GAP.split(line))
+        if any(_starts_with(cell, name) for cell in cells if cell for name in _proof_letters()):
+            return True
+        if not _titles_of(best).isdisjoint(_headings(line)):
+            return False
+    return False
+
+
+def _starts_with(line: str, name: str, errors: int | None = None) -> bool:
+    """Whether `line` begins with `name`, less a few letters misread, lost or added."""
+    if errors is None:
+        errors = (len(name) - 2) // _LETTERS_PER_ERROR
+    same = next((i for i, (a, b) in enumerate(zip(line, name, strict=False)) if a != b), None)
+    if same is None:
+        return len(name) - len(line) <= errors
+    if not errors:
+        return False
+    line, name = line[same:], name[same:]
+    return (
+        _starts_with(line[1:], name[1:], errors - 1)
+        or _starts_with(line, name[1:], errors - 1)
+        or _starts_with(line[1:], name, errors - 1)
+    )
 
 
 def _at_least(count: int, matches: Iterator[re.Match[str]]) -> bool:
@@ -501,6 +576,16 @@ def _names_a_proof(title: str) -> bool:
 @cache
 def _filed_titles() -> frozenset[str]:
     return frozenset().union(*map(_titles_of, CATEGORIES.values()))
+
+
+def _letters(line: str) -> str:
+    """The letters of `line` with nothing between them, and a zero read as the letter."""
+    return "".join(char for char in _fold(line.replace("0", "o")) if char.isalpha())
+
+
+@cache
+def _proof_letters() -> tuple[str, ...]:
+    return tuple(map(_letters, PROOFS))
 
 
 def _within(phrase: str, others: Iterable[str]) -> bool:
