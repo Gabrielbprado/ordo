@@ -285,6 +285,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`ordo init` no longer leaves a configuration that ordo cannot load.** An
+  answer such as `Downloads`, which is not a whole path, is asked again with an
+  example. The new configuration is checked before it is written, so if anything
+  is wrong with it no file is left, and with `--force` the old one stays as it
+  was.
 - **A scan can continue when another scan starts moving a file.** Automatic
   retention waits for the next run if a move starts just before cleanup.
   An explicit `ordo purge` still refuses while a move is pending.
