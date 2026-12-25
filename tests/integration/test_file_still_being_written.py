@@ -493,14 +493,21 @@ def test_scan_says_why_a_file_was_not_moved(
     assert filed.read_bytes() == writer.whole
 
 
+@pytest.mark.parametrize("folder", ["existing folder", "new folder"])
 @pytest.mark.parametrize("unsure", ["in use", "cannot tell"])
 def test_the_preview_says_what_a_move_to_another_disk_would(
     home: Path,
     other_fs: Path,
     monkeypatch: pytest.MonkeyPatch,
     writing: Callable[..., Writer],
+    *,
     unsure: str,
+    folder: str,
 ) -> None:
+    documents = home / "Documents"
+    if folder == "new folder":
+        # And the one above it, as when the whole destination is new.
+        shutil.rmtree(documents)
     source = other_fs / "foto.png"
     source.write_bytes(FIRST)
     assert "planned" in ordo("scan", str(other_fs))
@@ -516,6 +523,7 @@ def test_the_preview_says_what_a_move_to_another_disk_would(
     assert "in_use" in preview
     assert "planned" not in preview
     assert reason in preview
+    assert documents.exists() == (folder == "existing folder")
     assert reason in ordo("scan", str(other_fs), "--apply", code=1)
     assert source.read_bytes() == FIRST
 

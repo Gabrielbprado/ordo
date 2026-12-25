@@ -114,8 +114,16 @@ def preview_operation(
 
 
 def _is_on_another_disk(operation: PlannedOperation, final_path: Path) -> bool:
+    """Whether the move would leave the disk the source is on.
+
+    A folder that does not exist yet will be on the disk of the nearest one
+    above it that does.
+    """
+    folder = final_path.parent
     try:
-        return operation.source_path.stat().st_dev != final_path.parent.stat().st_dev
+        while not folder.exists():
+            folder = folder.parent
+        return operation.source_path.stat().st_dev != folder.stat().st_dev
     except OSError:
         return False
 
