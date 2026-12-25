@@ -249,7 +249,7 @@ reads under.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `enabled` | bool | `true` | Whether any content is read at all. With `false`, files are routed by name and size only. |
+| `enabled` | bool | `true` | Whether ordo reads what a file says. With `false`, files are routed by name and size only, and no model is asked, even with `[classify]` on. |
 | `max_input_size_mb` | int | `64` | Files larger than this are never opened for extraction. |
 | `timeout_seconds` | float | `10` | Wall-clock budget for reading one file, shared across every attempt. |
 | `max_chars` | int | `4000` | The excerpt ceiling. |
@@ -263,7 +263,10 @@ reads under.
 | `allow_plugins` | bool | `false` | Whether third-party extractors are loaded. |
 | `disabled_extractors` | list of str | `[]` | Extractors to leave out by name. |
 
-These are not performance knobs. Each one bounds what a malformed or hostile
+With `enabled = false`, ordo still computes a hash of the bytes of each file, on
+this machine, to recognize duplicates and to move and undo safely.
+
+The limits are not performance knobs. Each one bounds what a malformed or hostile
 file is able to cost.
 
 **`max_chars` is the one that matters.** ordo never sends a file anywhere, only
@@ -307,7 +310,7 @@ Asking a local model where a file belongs, when no rule matched.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `enabled` | bool | `false` | Whether anything reads your documents at all. |
+| `enabled` | bool | `false` | Whether a model is asked. It also needs `enabled = true` under `[extract]`. |
 | `provider` | `"local"` \| `"remote"` | `"local"` | Ollama on this machine, or an OpenAI-compatible API. See below. |
 | `model` | str | `"qwen2.5:7b"` | The model to ask. With `local`, one that runs on this machine. |
 | `host` | str | `"http://127.0.0.1:11434"` | Where it is listening. The address alone: one with a user name, a password, a `?` or a `#` in it is refused, and so is one whose server name or port is not valid. |
