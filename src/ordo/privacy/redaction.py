@@ -40,10 +40,11 @@ from __future__ import annotations
 
 import os.path
 import re
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
+from functools import cache
 from itertools import pairwise
 from typing import Literal, get_args
 
@@ -137,6 +138,10 @@ _SEAM_MARK = "\u200b"
 #: Makes no difference to `clean_text`, except to how long it takes.
 _LONG_BLANK = re.compile(r"(?<=  ) +|(?<=\n\n)\n+")
 
+#: What a pattern asks of the character after it, and of the one before it.
+_BORDER_AFTER = re.compile(r"\(\?!(?:\\d|\[[^\]]*\])\)")
+_BORDER_BEFORE = re.compile(r"\(\?<!(?:\\d|\[[^\]]*\])\)")
+
 #: Separators tolerated *inside* an identifier, as a character class fragment.
 #: U+00A0 is here for the same reason it is in the validators: `pdftotext`
 #: emits it between digit groups.
@@ -186,9 +191,11 @@ class Detector:
     can then overlap, so a run of words that merely has the right shape cannot
     use up the first characters of the identifier that follows it.
 
-    `reach` is how long the pattern's longest match can be.  Only a match that
-    ends or starts at a seam needs it, so it is zero for a pattern that asks
-    nothing of the next character that its own class would not have taken.
+    `reach` is how long the pattern's longest match can be, and `least` its
+    shortest.  Only a match that ends or starts at a seam needs them, so `reach`
+    is zero for a pattern that asks nothing of the next character that its own
+    class would not have taken.  A text may have a seam after every character,
+    and then the distance between the two is what the search costs.
     """
 
     name: str
@@ -197,6 +204,7 @@ class Detector:
     verify: Callable[[str], bool] | None = None
     anchor: re.Pattern[str] | None = None
     reach: int = 40
+    least: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,12 +295,16 @@ DEFAULT_DETECTORS: tuple[Detector, ...] = (
         kind="CPF",
         pattern=_cpf_pattern(),
         verify=is_valid_cpf,
+        reach=14,
+        least=11,
     ),
     Detector(
         name="cnpj",
         kind="CNPJ",
         pattern=_cnpj_pattern(),
         verify=is_valid_cnpj,
+        reach=18,
+        least=14,
     ),
     # Three ways to write a CNPJ with letters.  About one code in a hundred has
     # check digits that agree by chance, which is cheap for codes of this exact
@@ -306,6 +318,8 @@ DEFAULT_DETECTORS: tuple[Detector, ...] = (
             "[A-Za-z0-9]", dot=r"\.", slash=r"[/.\-]", dash="-", after=r"(?!\d)"
         ),
         verify=_is_lettered_cnpj,
+        reach=18,
+        least=18,
     ),
     Detector(
         name="cnpj-letters-bare",
@@ -314,6 +328,8 @@ DEFAULT_DETECTORS: tuple[Detector, ...] = (
             "[A-Za-z0-9]", dot="", slash="", dash="", after=r"(?![A-Za-z0-9])"
         ),
         verify=_is_lettered_cnpj,
+        reach=14,
+        least=14,
     ),
     Detector(
         name="cnpj-letters-spaced",
@@ -322,12 +338,16 @@ DEFAULT_DETECTORS: tuple[Detector, ...] = (
             "[A-Z0-9]", dot=_SEP, slash=_SEP, dash=_SEP, after=r"(?![A-Za-z0-9])"
         ),
         verify=_is_lettered_cnpj,
+        reach=18,
+        least=14,
     ),
     Detector(
         name="card",
         kind="CARD",
         pattern=re.compile(r"(?<!\d)\d(?:[\s\u00a0-]?\d){12,18}(?!\d)"),
         verify=passes_luhn,
+        reach=37,
+        least=13,
     ),
     Detector(
         name="iban",
@@ -335,6 +355,7 @@ DEFAULT_DETECTORS: tuple[Detector, ...] = (
         pattern=re.compile(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?:\s?[A-Z0-9]){11,30}(?![A-Za-z0-9])"),
         verify=is_valid_iban,
         reach=64,
+        least=15,
     ),
     Detector(
         name="phone",
@@ -345,6 +366,8 @@ DEFAULT_DETECTORS: tuple[Detector, ...] = (
             r"(?<!\d)(?:\+\s?55[\s-]?)?\(?\d{2}\)?[\s\u00a0-]?9?\d{4}[\s\u00a0-]?\d{4}(?!\d)"
         ),
         verify=_is_brazilian_phone,
+        reach=20,
+        least=10,
     ),
     Detector(
         name="email",
@@ -374,6 +397,8 @@ DEFAULT_DETECTORS: tuple[Detector, ...] = (
         # it is a product code, and redacting every one of them would take more
         # meaning out of an invoice than the postcode puts in.
         pattern=re.compile(r"(?<!\d)\d{5}-\d{3}(?!\d)"),
+        reach=9,
+        least=9,
     ),
     Detector(
         name="pix-random",
@@ -387,6 +412,8 @@ DEFAULT_DETECTORS: tuple[Detector, ...] = (
             r"-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![0-9a-fA-F-])"
         ),
         anchor=_PIX_ANCHOR,
+        reach=36,
+        least=36,
     ),
     Detector(
         name="token-prefixed",
@@ -402,6 +429,7 @@ DEFAULT_DETECTORS: tuple[Detector, ...] = (
             r")(?![A-Za-z0-9_-])"
         ),
         reach=125,
+        least=15,
     ),
     Detector(
         name="token-jwt",
@@ -410,6 +438,7 @@ DEFAULT_DETECTORS: tuple[Detector, ...] = (
             r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,1024}"
             r"\.[A-Za-z0-9_-]{8,1024}\.[A-Za-z0-9_=-]{5,1024}(?![A-Za-z0-9_-])"
         ),
+        least=26,
     ),
     Detector(
         name="token-entropy",
@@ -419,9 +448,10 @@ DEFAULT_DETECTORS: tuple[Detector, ...] = (
         # secret — and it would also take the `[PIX]` label off an anchored PIX
         # key by merging over it.  Hyphenated secrets have issued prefixes and
         # are caught above.
-        pattern=re.compile(r"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_]{32,256}={0,2}(?![A-Za-z0-9+/_-])"),
+        pattern=re.compile(r"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_]{32,256}+={0,2}(?![A-Za-z0-9+/_-])"),
         verify=_looks_random,
         reach=258,
+        least=32,
     ),
     Detector(
         name="token-hex",
@@ -429,9 +459,10 @@ DEFAULT_DETECTORS: tuple[Detector, ...] = (
         # Hex is excluded from the entropy detector so that a SHA-256 digest in
         # a README survives — including the ones ordo writes itself. With the
         # word "key" or "senha" in front of it, it is not a digest any more.
-        pattern=re.compile(r"(?<![A-Za-z0-9])[0-9a-fA-F]{32,128}(?![A-Za-z0-9])"),
+        pattern=re.compile(r"(?<![A-Za-z0-9])[0-9a-fA-F]{32,128}+(?![A-Za-z0-9])"),
         anchor=_SECRET_ANCHOR,
         reach=128,
+        least=32,
     ),
 )
 
@@ -509,6 +540,7 @@ def find_spans(
     return tuple(
         Span(start, end, kind=detector.kind)
         for detector in detectors
+        if detector.anchor is None or detector.anchor.search(text) is not None
         for start, end in (
             *_between_borders(text, detector),
             *_ending_at_a_seam(text, detector, glued),
@@ -531,11 +563,32 @@ def _between_borders(
 def _ending_at_a_seam(
     text: str, detector: Detector, seams: Sequence[int]
 ) -> Iterator[tuple[int, int]]:
-    """What it accepts when the text is taken to stop at a seam."""
-    for seam in seams if detector.reach else ():
-        for span in _between_borders(text, detector, max(0, seam - detector.reach), seam):
-            if span[1] == seam:
+    """What it accepts when the text is taken to stop at a seam.
+
+    The first one accepted is enough: the later ones are inside it.
+    """
+    if not detector.reach:
+        return
+    whole = detector.pattern.groups
+    candidates = _without_borders(detector.pattern, before=False)
+    nearest = -1
+    for seam in seams:
+        start = max(0, seam - detector.reach)
+        if nearest < start:
+            candidate = candidates.search(text, start)
+            if candidate is None:
+                return
+            nearest = candidate.start()
+        start = nearest
+        while start <= seam - detector.least:
+            match = detector.pattern.search(text, start, seam)
+            if match is None:
+                break
+            span = match.span(whole)
+            if span[1] == seam and _accepted(detector, text, *span):
                 yield span
+                break
+            start = span[0] + 1
 
 
 def _starting_at_a_seam(
@@ -549,10 +602,22 @@ def _starting_at_a_seam(
     the only one worth asking about.
     """
     whole = detector.pattern.groups
+    candidates = _without_borders(detector.pattern, before=True)
+    nearest = farthest = -1
     for index, seam in enumerate(seams):
-        tail = text[seam:]
-        within = seams[index + 1 : bisect_right(seams, seam + detector.reach)]
-        for end in (len(tail), *(later - seam for later in reversed(within))):
+        if nearest < seam:
+            candidate = candidates.search(text, seam)
+            if candidate is None:
+                return
+            nearest, farthest = candidate.start(), candidate.end(whole)
+        if nearest > seam:
+            continue
+        # One character more than a match can need, to see what comes after it.
+        tail = text[seam : seam + _LONGEST_MATCH + 1]
+        first = bisect_left(seams, seam + detector.least, index + 1)
+        last = bisect_right(seams, min(farthest, seam + detector.reach), first)
+        for later in range(last, first - 1, -1):
+            end = len(tail) if later == last else seams[later] - seam
             match = detector.pattern.match(tail, 0, end)
             if match is None:
                 continue
@@ -561,6 +626,18 @@ def _starting_at_a_seam(
                 yield seam, seam + match.end(whole)
             if accepted or detector.kind == "TOKEN":
                 break
+
+
+@cache
+def _without_borders(pattern: re.Pattern[str], *, before: bool) -> re.Pattern[str]:
+    """`pattern`, whatever character comes next, and `before` it too if asked.
+
+    Where this finds nothing, `pattern` finds nothing wherever the text is taken
+    to stop.  Every pattern takes as much as it can, so what this finds is also
+    as long as anything `pattern` can find from the same place.
+    """
+    loose = _BORDER_AFTER.sub("", pattern.pattern)
+    return re.compile(_BORDER_BEFORE.sub("", loose) if before else loose, pattern.flags)
 
 
 def _accepted(detector: Detector, text: str, start: int, end: int) -> bool:

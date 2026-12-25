@@ -8,6 +8,7 @@ a class for each, and the second one is longer.
 
 from __future__ import annotations
 
+import re
 import time
 import unicodedata
 from typing import Literal
@@ -16,9 +17,11 @@ import pytest
 
 from ordo.privacy.redaction import (
     DEFAULT_DETECTORS,
+    Detector,
     PlaceholderKind,
     Redactor,
     Span,
+    _without_borders,
     find_spans,
     placeholder_for,
     resolve_spans,
@@ -372,11 +375,81 @@ class TestSeams:
     def test_ordinary_text_with_seams_in_it_survives(self, redactor: Redactor, text: str) -> None:
         assert redactor.redact_line(text).total == 0
 
+    @pytest.mark.parametrize(("kind", "value"), GLUED)
+    @pytest.mark.parametrize("around", ["7", "x", "7x "])
+    def test_a_deletion_after_every_character_hides_nothing(
+        self, redactor: Redactor, *, kind: str, value: str, around: str
+    ) -> None:
+        text = f"{around * 40}pix chave {value}{around * 40}"
+        result = redactor.redact_line("\u200b".join(text))
+
+        assert f"[{kind}]" in result.text or "[TOKEN]" in result.text
+        assert value[:6] not in result.text
+        assert value[-6:] not in result.text
+
+    #: The shortest and the longest way to write what may be written in several.
+    LIMITS = (
+        ("CPF", CPF.replace(".", "").replace("-", "")),
+        ("CPF", CPF),
+        ("CNPJ", "11222333000181"),
+        ("CNPJ", "11.222.333/0001-81"),
+        ("CNPJ", "12ABC34501DE35"),
+        ("CNPJ", "12.ABC.345/01DE-35"),
+        ("CARD", "4222222222222"),
+        ("CARD", " ".join("4000000000000000006")),
+        ("IBAN", "NO9386011117947"),
+        ("IBAN", " ".join(["GB16", *"A" * 30])),
+        ("PHONE", "1132654321"),
+        ("PHONE", "+ 55 (11) 98765-4321"),
+        ("CEP", "01310-100"),
+        ("TOKEN", "xoxb-1234567890"),
+        ("TOKEN", "github_pat_" + "a1" * 48),
+        ("TOKEN", "xoxb-" + "a1" * 60),
+        ("TOKEN", "eyJabcdefgh.abcdefgh.abcde"),
+        ("TOKEN", ("aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zA" * 8)[:32]),
+        ("TOKEN", "aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zA" * 8),
+    )
+
+    @pytest.mark.parametrize(("kind", "value"), LIMITS)
+    def test_the_shortest_and_the_longest_are_found_between_two_seams(
+        self, kind: str, value: str
+    ) -> None:
+        """`reach` and `least` say how far to look, and must not fall short."""
+        beside = "7" if value[0].isdigit() or value[0] == "+" else "x"
+        text = f"{beside}{value}{beside}"
+        spans = find_spans(text, seams=[1, len(text) - 1])
+        assert any(
+            span.kind == kind and span.start <= 1 and span.end >= len(text) - 1 for span in spans
+        )
+
+    def test_a_number_on_the_line_above_does_not_hide_what_ends_at_a_seam(
+        self, redactor: Redactor
+    ) -> None:
+        text = f"7\n{CARD}7"
+        assert redactor.redact(text, seams=[len(text) - 1]).text == "7\n[CARD]7"
+
+    @pytest.mark.parametrize("detector", DEFAULT_DETECTORS, ids=lambda detector: detector.name)
+    def test_no_pattern_keeps_a_border_when_it_is_looked_for_without_one(
+        self, detector: Detector
+    ) -> None:
+        loose = _without_borders(detector.pattern, before=True).pattern
+        assert not re.search(r"\(\?!(?!\\\[)|\(\?<!", loose)
+
     def test_a_seam_after_every_character_is_not_slow(self, redactor: Redactor) -> None:
         text = "\u00ad".join("A responsabilidade do contribuinte " * 30)
         started = time.monotonic()
         redactor.redact_line(text)
         assert time.monotonic() - started < 5
+
+    @pytest.mark.parametrize("character", ["1", "A"])
+    def test_one_long_run_of_seams_is_not_slow(self, redactor: Redactor, character: str) -> None:
+        """Every seam in it may start or end something, and nothing does.
+
+        Processor time, so that a busy machine does not decide the result.
+        """
+        started = time.process_time()
+        assert redactor.redact(character * 32_000, seams=range(1, 32_000)).total == 0
+        assert time.process_time() - started < 6
 
 
 class TestReporting:
