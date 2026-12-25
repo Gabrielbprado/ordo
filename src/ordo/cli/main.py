@@ -12,6 +12,7 @@ import typer
 from typer.core import TyperGroup
 
 from ordo import __version__
+from ordo.cli.commands.gui import gui_command
 from ordo.cli.commands.inspect import extract_command
 from ordo.cli.commands.organize import run_command, scan_command
 from ordo.cli.commands.privacy import consent_command, export_command, purge_command
@@ -25,7 +26,7 @@ from ordo.cli.commands.review import (
 from ordo.cli.commands.setup import doctor_command, init_command
 from ordo.cli.context import AppContext, resolve_state_dir
 from ordo.cli.render import console, error
-from ordo.errors import ConfigError, OrdoError, PrivilegeError
+from ordo.errors import ConfigError, NoWindowError, OrdoError, PrivilegeError
 from ordo.visible import one_line
 
 
@@ -159,6 +160,12 @@ def scan(
     failures = scan_command(ctx.obj, directory, apply=apply, limit=limit)
     if apply and failures:
         raise typer.Exit(code=1)
+
+
+@app.command("gui")
+def gui(ctx: typer.Context) -> None:
+    """Open a window that shows the plan for a folder. It moves nothing."""
+    raise typer.Exit(code=gui_command(ctx.obj))
 
 
 @app.command("history")
@@ -315,8 +322,8 @@ def main() -> None:
     try:
         app()
     except OrdoError as exc:
-        # These two are laid out in lines, and spell out the names they quote.
-        error(str(exc), multiline=isinstance(exc, ConfigError | PrivilegeError))
+        # These are laid out in lines, and spell out the names they quote.
+        error(str(exc), multiline=isinstance(exc, ConfigError | PrivilegeError | NoWindowError))
         raise SystemExit(1) from exc
 
 
