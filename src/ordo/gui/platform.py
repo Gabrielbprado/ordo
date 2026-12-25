@@ -89,6 +89,8 @@ def _problem_with(name: str, plugins: Path, environ: Mapping[str, str]) -> str |
     if name.startswith("wayland") and not _wayland_answers(environ):
         return "The Wayland session does not answer, so there is no screen to open a window on."
     if name == "xcb" and not _x11_answers():
+        if not environ.get("DISPLAY"):
+            return "There is no X11 screen to open a window on: DISPLAY is not set."
         return (
             f"The X11 screen {one_line(environ.get('DISPLAY', ''))!r} does not answer, so there "
             "is no screen to open a window on."

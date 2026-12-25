@@ -315,6 +315,7 @@ class TestTheRealQt:
             ({"DISPLAY": ":9871"}, "to open a window on"),
             ({"WAYLAND_DISPLAY": "gone"}, "Wayland session does not answer"),
             ({"QT_QPA_PLATFORM": "nope"}, "no support for the platform 'nope'"),
+            ({"QT_QPA_PLATFORM": "xcb"}, "to open a window on"),
         ],
     )
     def test_there_is_a_message_and_no_abort(

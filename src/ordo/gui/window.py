@@ -241,6 +241,7 @@ class PlanWindow(QWidget):
         self.model.clear()
         self.details.clear()
         self.folder.setText(plain(shorten(directory)))
+        self.folder.setPlaceholderText("")  # Orca reads it even when there is text
         self._say("Working out the plan…")
         self.choose.setEnabled(False)
         self.cancel.setEnabled(True)
