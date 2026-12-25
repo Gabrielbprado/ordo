@@ -479,7 +479,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   name.** If the file is already back where it came from and also still at the
   destination, under a second name, undo now says where that one is, counts the
   operation as not undone and exits with 1. That is what the scans above left in
-  older histories. It does not remove the second name itself.
+  older histories. It does not remove the second name itself; once you have
+  removed one of the two, the same command finishes the undo.
   ([#70](https://github.com/Gabrielbprado/ordo/issues/70))
 - **`ordo doctor` tells its own file from an identical one.** If a move is
   interrupted and the same document is then saved under the destination's name

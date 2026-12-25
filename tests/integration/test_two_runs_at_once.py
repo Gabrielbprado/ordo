@@ -14,7 +14,6 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -459,6 +458,9 @@ class TestTwoCommands:
     def test_a_file_that_somebody_deleted_is_not_put_down_to_another_run(
         self, source: Path
     ) -> None:
+        # Moving one with the same name earlier does not count.
+        ordo(*scan(source))
+        source.write_bytes(b"outra imagem")
         with held(f"{ORGANIZE}:should_consider", *scan(source)) as second:
             source.unlink()
             output = let_go(second)
@@ -515,49 +517,110 @@ class TestUndoOfAFileWithTwoNames:
             mode="auto",
         )
 
-    def test_the_command_says_which_name_is_left(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def record_moves(self, journal: Journal, *moves: tuple[Path, Path]) -> None:
+        for source, filed in moves:
+            row = journal.record(self.applied(source, filed), state="planned")
+            journal.mark_applied(row.id, applied_path=filed)
+
+    @pytest.fixture
+    def folders(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
         monkeypatch.setenv("ORDO_STATE_DIR", str(tmp_path / "state"))
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setenv("COLUMNS", "10000")
-        documents, source = tmp_path / "Documents", tmp_path / "Downloads" / "same.jpg"
+        downloads, documents = tmp_path / "Downloads", tmp_path / "Documents"
+        downloads.mkdir()
         documents.mkdir()
-        source.parent.mkdir()
+        return downloads, documents
+
+    def test_the_command_says_which_name_is_left(
+        self, tmp_path: Path, folders: tuple[Path, Path]
+    ) -> None:
+        downloads, documents = folders
+        source, older = downloads / "same.jpg", downloads / "older.jpg"
         first, extra = documents / "same.jpg", documents / "same-2.jpg"
+        (documents / "older.jpg").write_bytes(b"mais antigo")
         first.write_bytes(CONTENT)
         extra.hardlink_to(first)
         with Journal(tmp_path / "state" / "journal.sqlite3") as journal:
-            for path in (first, extra):
-                row = journal.record(self.applied(source, path), state="planned")
-                journal.mark_applied(row.id, applied_path=path)
+            self.record_moves(
+                journal, (older, documents / "older.jpg"), (source, first), (source, extra)
+            )
+
+        assert "restored to ~/Downloads/same.jpg" in ordo("undo", "--last")
+        output = ordo("undo", "--last", code=1)
+
+        assert f"#2 not undone: the file is back at {source}, but {first} is still there" in output
+        assert "Both names are the same file; keep one of them" in output
+        assert source.read_bytes() == CONTENT
+        assert names(documents) == ["older.jpg", "same.jpg"]
+
+        # Doing what it says is the end of it, and the one before can be undone.
+        first.unlink()
+        assert "#2 restored to ~/Downloads/same.jpg" in ordo("undo", "--last")
+        assert "#1 restored to ~/Downloads/older.jpg" in ordo("undo", "--last")
+        assert source.read_bytes() == CONTENT
+        assert older.read_bytes() == b"mais antigo"
+        assert names(documents) == []
+
+    def test_moves_in_both_directions_do_not_advise_deleting_both(
+        self, tmp_path: Path, folders: tuple[Path, Path]
+    ) -> None:
+        one, other = (folder / "same.jpg" for folder in folders)
+        one.write_bytes(CONTENT)
+        other.hardlink_to(one)
+        with Journal(tmp_path / "state" / "journal.sqlite3") as journal:
+            self.record_moves(journal, (one, other), (other, one))
 
         output = ordo("undo", "--since", "1h", code=1)
 
-        assert "✓ #2 restored to ~/Downloads/same.jpg" in output
-        assert "1 of 2 operation(s) undone, 1 left as it is:" in output
-        assert f"#1 not undone: the file is back at {source}, but {first} is still there" in output
-        assert "Delete that one" in output
-        assert source.read_bytes() == CONTENT
-        assert names(documents) == ["same.jpg"]
+        assert output.count("Both names are the same file; keep one of them") == 2
+        assert "elete" not in output
+        assert one.samefile(other)
 
-    def test_one_name_reached_by_two_paths_is_not_said_to_be_spare(
-        self, tmp_path: Path, journal: Journal
+    @pytest.mark.parametrize("original", [None, b"outra!", "link"])
+    def test_a_filed_name_that_is_gone_is_not_enough(
+        self, tmp_path: Path, folders: tuple[Path, Path], original: bytes | str | None
     ) -> None:
-        documents = tmp_path / "Documents"
-        documents.mkdir()
-        filed = documents / "same.jpg"
+        """What was moved has to be back as well."""
+        source, filed = (folder / "same.jpg" for folder in folders)
         filed.write_bytes(CONTENT)
-        # A backup made of links, so that counting them does not tell.
-        (tmp_path / "backup.jpg").hardlink_to(filed)
-        (tmp_path / "Downloads").symlink_to(documents)
-        source = tmp_path / "Downloads" / "same.jpg"
-        record = journal.record(self.applied(source, filed), state="planned")
-        journal.mark_applied(record.id, applied_path=filed)
+        with Journal(tmp_path / "state" / "journal.sqlite3") as journal:
+            self.record_moves(journal, (source, filed))
+        filed.rename(tmp_path / "elsewhere.jpg")
+        if isinstance(original, bytes):
+            source.write_bytes(original)
+        elif original is not None:
+            source.symlink_to(tmp_path / "elsewhere.jpg")
 
-        result = undo_operation(replace(record, state="applied"), journal=journal)
+        assert f"{filed} is no longer there" in ordo("undo", "--last", code=1)
+
+    def test_two_names_in_one_folder(self, tmp_path: Path, journal: Journal) -> None:
+        source, filed = tmp_path / "same.jpg", tmp_path / "2026 same.jpg"
+        source.write_bytes(CONTENT)
+        filed.hardlink_to(source)
+        self.record_moves(journal, (source, filed))
+
+        result = undo_operation(journal.recent()[0], journal=journal)
 
         assert not result.reversed_
-        assert "are the same file, so there is nothing to move back" in (result.refusal or "")
-        assert "Delete" not in (result.refusal or "")
+        assert "keep one of them" in (result.refusal or "")
+
+    @pytest.mark.parametrize("backup", [False, True])
+    def test_one_name_reached_by_two_paths_is_back(
+        self, tmp_path: Path, folders: tuple[Path, Path], journal: Journal, backup: bool
+    ) -> None:
+        """There is no second name to remove, and advice to do so would lose the file."""
+        downloads, documents = folders
+        downloads.rmdir()
+        downloads.symlink_to(documents)
+        filed = documents / "same.jpg"
+        filed.write_bytes(CONTENT)
+        if backup:  # so that counting links does not tell
+            (tmp_path / "backup.jpg").hardlink_to(filed)
+        self.record_moves(journal, (downloads / "same.jpg", filed))
+
+        result = undo_operation(journal.recent()[0], journal=journal)
+
+        assert result.reversed_
+        assert result.left_at is None
         assert filed.read_bytes() == CONTENT

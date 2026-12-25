@@ -109,6 +109,9 @@ def _undo_move(record: OperationRecord) -> UndoResult:
     if unusable is not None:
         return UndoResult(record.id, reversed_=False, refusal=unusable)
 
+    if not os.path.lexists(current) and _is_back(record):
+        return UndoResult(record.id, reversed_=True, restored_to=record.source_path)
+
     if not current.is_file() or current.is_symlink():
         return UndoResult(
             record.id,
@@ -136,9 +139,14 @@ def _undo_move(record: OperationRecord) -> UndoResult:
         # work there too.  The file goes back, and the other one stays.
         copy_if_in_use=True,
     )
-    if outcome.already_in_place:
+    if outcome.already_in_place and _have_two_names(current, outcome.destination):
         return UndoResult(
-            record.id, reversed_=False, refusal=_one_file(current, outcome.destination)
+            record.id,
+            reversed_=False,
+            refusal=(
+                f"the file is back at {outcome.destination}, but {current} is still there. "
+                "Both names are the same file; keep one of them"
+            ),
         )
     return UndoResult(
         record.id,
@@ -148,20 +156,34 @@ def _undo_move(record: OperationRecord) -> UndoResult:
     )
 
 
-def _one_file(filed: Path, original: Path) -> str:
-    """Why there is nothing to move when both paths lead to one file.
+def _is_back(record: OperationRecord) -> bool:
+    """Whether the file is where it came from, now that the filed one is gone.
 
-    An undo that could not remove the filed name leaves this behind.  So did
-    two scans at once, in versions that gave one file two names.
+    So it is after an undo that found it under both names, once somebody has
+    deleted the filed one.
     """
-    if filed.stat().st_nlink > 1 and not filed.parent.samefile(original.parent):
-        return (
-            f"the file is back at {original}, but {filed} is still there and is the same "
-            "file under a second name. Delete that one if you do not need it"
-        )
-    # Reached by two paths, through a linked folder for example.  Deleting
-    # either would delete the file.
-    return f"{filed} and {original} are the same file, so there is nothing to move back"
+    original = record.source_path
+    return (
+        original.is_file()
+        and not original.is_symlink()
+        and hash_file(original)[0] == record.content_hash
+    )
+
+
+def _have_two_names(filed: Path, original: Path) -> bool:
+    """Whether these paths, which lead to one file, are two names of it.
+
+    An undo that could not remove the filed name leaves two.  So did two scans
+    at once, in versions that gave one file two names.  It is only one name if
+    the paths differ by a linked folder, or by case on a disk that ignores it.
+    Deleting either would delete the file then.
+    """
+    if filed.stat().st_nlink == 1:
+        return False
+    if not filed.parent.samefile(original.parent):
+        return True
+    listed = {path.name for path in original.parent.iterdir()}
+    return len({filed.name, original.name} & listed) > 1
 
 
 def _undo_deduplication(record: OperationRecord) -> UndoResult:
