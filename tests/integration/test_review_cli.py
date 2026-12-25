@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from ordo.cli.commands import review
 from ordo.cli.main import app
 
 runner = CliRunner()
@@ -284,6 +285,24 @@ class TestWalkingTheQueue:
         assert not first.exists(), "the first was approved"
         assert second.exists(), "the second was rejected"
         assert "1 approved, 1 rejected, 0 left in the queue" in output
+
+    def test_another_reviewer_moves_the_file_while_the_prompt_is_open(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assisted(home)
+        target = queue_one(home)
+
+        def reject_after_approval(*, stale: str | None) -> str:
+            invoke("review", "--approve", "1")
+            return "r"
+
+        monkeypatch.setattr(review, "_ask", reject_after_approval)
+        output = invoke("review")
+
+        assert "no longer queued" in output
+        assert "0 approved, 0 rejected, 0 left in the queue" in output
+        invoke("undo", "1")
+        assert target.read_text(encoding="utf-8") == "imagem"
 
     def test_pressing_enter_leaves_an_operation_queued(self, home: Path) -> None:
         """Skip is the default: the safe answer about moving a file is to not."""
