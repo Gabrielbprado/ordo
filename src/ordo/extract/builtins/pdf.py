@@ -30,13 +30,14 @@ Graceful absence means a useful message, not silence.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ordo.errors import ExtractionError
 from ordo.extract.base import ExtractedText, ExtractLimits, FileProbe
 from ordo.extract.sandbox import INPUT, run_tool, tool_available
 from ordo.extract.text import decode_text
+from ordo.privacy.redaction import LOOK_AHEAD, end_between_identifiers
 
 __all__ = ["PDF_MEDIA_TYPE", "PDF_TOOL", "POPPLER_HINT", "PdfExtractor"]
 
@@ -88,12 +89,23 @@ class PdfExtractor:
             INPUT,
             "-",
         ]
-        result = run_tool(PDF_TOOL, arguments, source=path, limits=limits)
+        wanted = limits.max_output_bytes
+        # A little more, to see whether the ceiling goes through an identifier.
+        ceiling = replace(limits, max_output_bytes=wanted + LOOK_AHEAD)
+        result = run_tool(PDF_TOOL, arguments, source=path, limits=ceiling)
 
         if result.exit_code != 0:
             raise ExtractionError(_failure(result.exit_code, result.stderr))
 
-        text, _ = decode_text(result.stdout)
+        text, encoding = decode_text(result.stdout[:wanted])
+        truncated = len(result.stdout) > wanted
+        if truncated:
+            text = end_between_identifiers(
+                text,
+                result.stdout.decode(encoding, errors="replace"),
+                max_chars=limits.max_chars,
+                unfinished=result.truncated,
+            )
         if not text.strip():
             # Honest rather than vague, and the hook a future OCR extractor
             # plugs into: this is exactly the case OCR would answer.
@@ -105,7 +117,7 @@ class PdfExtractor:
             extractor=self.name,
             extractor_version=self.version,
             media_type=PDF_MEDIA_TYPE,
-            truncated=result.truncated,
+            truncated=truncated,
             metadata=(("pages_read", str(limits.pdf_max_pages)),),
         )
 

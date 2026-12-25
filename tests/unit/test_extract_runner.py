@@ -97,6 +97,29 @@ class TestTheRunnerOwnsTheCeiling:
         assert outcome.text is not None
         assert not outcome.text.truncated
 
+    @pytest.mark.parametrize("value", ["4111 1111 1111 1111", "GB82 WEST 1234 5698 7654 32"])
+    @pytest.mark.parametrize("after", [" fim", "\u200bx fim"])
+    def test_the_cut_does_not_go_through_an_identifier(
+        self, sample: Path, value: str, after: str
+    ) -> None:
+        """Its first groups alone are something no detector recognises."""
+        for shown in range(1, len(value)):
+            before = ("palavra " * 20)[: LIMITS.max_chars - shown - 1].rstrip()
+            fake = Fake(produces=f"{before} {value}{after}")
+            outcome = extract_text(sample, registry=registry_of(fake), limits=LIMITS)
+
+            assert outcome.text is not None
+            assert outcome.text.text == before
+            assert outcome.text.truncated
+
+    def test_an_identifier_that_ends_before_the_cut_is_kept_whole(self, sample: Path) -> None:
+        text = f"{'a' * 70} 4111 1111 1111 1111"
+        fake = Fake(produces=f"{text} {'b' * 50}")
+        outcome = extract_text(sample, registry=registry_of(fake), limits=LIMITS)
+
+        assert outcome.text is not None
+        assert outcome.text.text == text
+
     def test_the_excerpt_is_hashed(self, sample: Path) -> None:
         outcome = extract_text(sample, registry=registry_of(Fake()), limits=LIMITS)
         assert outcome.excerpt_hash is not None

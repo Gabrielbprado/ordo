@@ -38,7 +38,8 @@ from ordo.errors import ExtractionError, SafetyError
 from ordo.extract.base import ExtractedText, ExtractLimits, FileProbe
 from ordo.extract.probe import probe_fd
 from ordo.extract.registry import Registry
-from ordo.extract.text import normalize_text, truncate_text
+from ordo.extract.text import clean_text
+from ordo.privacy.redaction import cut_between_identifiers
 from ordo.safety.fsops import fd_path, hash_bytes, open_regular_file
 
 __all__ = ["ExtractionOutcome", "extract_text", "limits_from_config"]
@@ -163,14 +164,18 @@ def _try_each(
             attempted.append(f"{extractor.name} crashed: {exc!r}")
             continue
 
-        cleaned, truncated = truncate_text(
-            normalize_text(produced.text), max_chars=limits.max_chars
-        )
+        whole, seams = clean_text(produced.text)
+        cleaned, truncated = cut_between_identifiers(whole, max_chars=limits.max_chars, seams=seams)
         if not cleaned.strip():
             attempted.append(f"{extractor.name}: produced no text")
             continue
 
-        final = replace(produced, text=cleaned, truncated=produced.truncated or truncated)
+        final = replace(
+            produced,
+            text=cleaned,
+            truncated=produced.truncated or truncated,
+            seams=tuple(seam for seam in seams if seam < len(cleaned)),
+        )
         return ExtractionOutcome(
             probe=probe,
             text=final,

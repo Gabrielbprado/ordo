@@ -12,6 +12,8 @@ import json
 import stat
 import textwrap
 from collections.abc import Iterator
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -19,10 +21,16 @@ from typer.testing import CliRunner, Result
 
 from ordo.cli.main import app
 from ordo.errors import OrdoError
+from ordo.journal.cache import ClassificationCache
 from ordo.journal.store import Journal, PlannedOperation
-from ordo.privacy.consent import consent_path
+from ordo.pipeline.decision import Decision
+from ordo.privacy.consent import RELAY_NOTE, ConsentTerms, consent_path, store_consent
 
 runner = CliRunner()
+
+#: An identifier and an address, each split by a character nobody sees.
+HIDDEN_CPF = "529.982\u200b.247-25"
+HIDDEN_EMAIL = "ana\u200b@example.com"
 
 
 @pytest.fixture
@@ -37,11 +45,12 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     yield tmp_path
 
 
-def write_config(home: Path, *, extra: str = "") -> Path:
+def write_config(home: Path, *, extra: str = "", mode: str = "shadow") -> Path:
     path = home / "config.toml"
     path.write_text(
         textwrap.dedent(f"""
             version = 1
+            mode = "{mode}"
 
             [triage]
             destination = "{home}/Documentos/_triagem"
@@ -66,8 +75,10 @@ REMOTE = textwrap.dedent("""
 """)
 
 
-def invoke(home: Path, *args: str, extra: str = "", stdin: str | None = None) -> Result:
-    config = write_config(home, extra=extra)
+def invoke(
+    home: Path, *args: str, extra: str = "", mode: str = "shadow", stdin: str | None = None
+) -> Result:
+    config = write_config(home, extra=extra, mode=mode)
     return runner.invoke(
         app,
         ["-c", str(config), "--state-dir", str(home / "state"), *args],
@@ -86,6 +97,19 @@ def shown(result: Result) -> str:
     if isinstance(result.exception, OrdoError):
         return f"{result.stdout}{result.exception}"
     return result.stdout
+
+
+def age(journal: Journal, *, days: int) -> None:
+    """Move every date on record this many days into the past."""
+    past = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+    with journal.transaction() as cursor:
+        cursor.execute("UPDATE operations SET created_at = ?", (past,))
+        cursor.execute("UPDATE operations SET applied_at = ? WHERE applied_at NOT NULL", (past,))
+
+
+def states(home: Path) -> dict[str, int]:
+    with Journal(home / "state" / "journal.sqlite3") as journal:
+        return journal.count_by_state()
 
 
 def planned(home: Path, name: str) -> PlannedOperation:
@@ -114,6 +138,24 @@ class TestConsent:
         assert "api.example.com" in result.stdout
         assert "gpt-4o-mini" in result.stdout
         assert "4000 characters" in result.stdout
+
+    @pytest.mark.parametrize("command", ["consent", "doctor"])
+    @pytest.mark.parametrize(
+        ("host", "said"),
+        [
+            ("http://127.0.0.1:8000/v1", True),
+            ("http://localhost:11434/v1", True),
+            ("https://api.example.com/v1", False),
+        ],
+    )
+    def test_a_server_here_may_pass_the_text_on_and_that_is_said(
+        self, home: Path, command: str, host: str, said: bool
+    ) -> None:
+        extra = REMOTE.replace("https://api.example.com/v1", host)
+        result = invoke(home, command, extra=extra, stdin="no\n")
+
+        assert host in result.stdout
+        assert (RELAY_NOTE in result.stdout) is said
 
     def test_the_panel_admits_what_redaction_does_not_catch(self, home: Path) -> None:
         """Promising more than it delivers is the failure to avoid here."""
@@ -248,6 +290,118 @@ class TestPurge:
         assert result.exit_code == 1
         assert "ordo doctor" in result.stdout
 
+    @pytest.mark.parametrize("days", ["0", "-5"])
+    @pytest.mark.parametrize("scope", [(), ("--all",)])
+    def test_less_than_one_day_is_refused_before_asking(
+        self, home: Path, days: str, scope: tuple[str, ...]
+    ) -> None:
+        with Journal(home / "state" / "journal.sqlite3") as journal:
+            journal.record(planned(home, "a.pdf"), state="applied")
+            age(journal, days=20)
+            journal.record(planned(home, "b.pdf"), state="applied")
+
+        # The "y" would erase, if there were a question to answer.
+        result = invoke(home, "purge", *scope, "--older-than", days, stdin="y\n")
+
+        assert result.exit_code == 1
+        assert "ordo purge --all" in result.stdout
+        assert "This cannot be undone" not in result.stdout
+        with Journal(home / "state" / "journal.sqlite3") as journal:
+            assert len(journal.recent()) == 2
+
+    def test_a_file_moved_a_moment_ago_can_still_be_undone(self, home: Path) -> None:
+        original = home / "Downloads" / "nota.txt"
+        original.write_text("nota", encoding="utf-8")
+        assert invoke(home, "run", str(original), mode="auto").exit_code == 0
+        assert not original.exists()
+
+        invoke(home, "purge", "--older-than", "-5", "--yes", mode="auto")
+
+        assert invoke(home, "undo", "--last", mode="auto").exit_code == 0
+        assert original.read_text(encoding="utf-8") == "nota"
+
+    def test_one_day_is_accepted(self, home: Path) -> None:
+        with Journal(home / "state" / "journal.sqlite3") as journal:
+            journal.record(planned(home, "a.pdf"), state="applied")
+            age(journal, days=2)
+            journal.record(planned(home, "b.pdf"), state="applied")
+
+        assert invoke(home, "purge", "--older-than", "1", "--yes").exit_code == 0
+
+        with Journal(home / "state" / "journal.sqlite3") as journal:
+            assert [record.source_path.name for record in journal.recent()] == ["b.pdf"]
+
+
+class TestAPlanExpires:
+    """What `ordo scan` shows without moving is recorded, and does not stay forever."""
+
+    @pytest.fixture
+    def scanned(self, home: Path) -> Path:
+        for name in ("a.txt", "b.txt"):
+            (home / "Downloads" / name).write_text(name, encoding="utf-8")
+        assert invoke(home, "scan", str(home / "Downloads")).exit_code == 0
+        assert states(home) == {"planned": 2}
+        return home
+
+    @pytest.mark.parametrize("command", [("doctor",), ("purge", "--older-than", "30", "--yes")])
+    def test_after_the_retention_days(self, scanned: Path, command: tuple[str, ...]) -> None:
+        with Journal(scanned / "state" / "journal.sqlite3") as journal:
+            age(journal, days=181)
+
+        invoke(scanned, *command)
+
+        assert states(scanned) == {}
+
+    def test_doctor_counts_it(self, scanned: Path) -> None:
+        with Journal(scanned / "state" / "journal.sqlite3") as journal:
+            age(journal, days=181)
+
+        assert "2 expired operation(s) will be removed" in invoke(scanned, "doctor").stdout
+        assert "will be removed" not in invoke(scanned, "doctor").stdout
+
+    def test_not_before(self, scanned: Path) -> None:
+        with Journal(scanned / "state" / "journal.sqlite3") as journal:
+            age(journal, days=179)
+
+        assert "will be removed" not in invoke(scanned, "doctor").stdout
+        invoke(scanned, "purge", "--older-than", "180", "--yes")
+
+        assert states(scanned) == {"planned": 2}
+
+    def test_scanning_again_records_it_again(self, scanned: Path) -> None:
+        with Journal(scanned / "state" / "journal.sqlite3") as journal:
+            age(journal, days=181)
+
+        result = invoke(scanned, "scan", str(scanned / "Downloads"))
+
+        assert result.exit_code == 0
+        assert "removed 2 operation(s)" in result.stdout
+        assert states(scanned) == {"planned": 2}
+        recorded = [
+            row["created_at"] for row in json.loads(invoke(scanned, "export").stdout)["operations"]
+        ]
+        yesterday = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+        assert all(created_at > yesterday for created_at in recorded)
+
+    @pytest.mark.parametrize(
+        "command", [("doctor",), ("scan",), ("purge", "--older-than", "1", "--yes")]
+    )
+    def test_the_approval_queue_does_not(self, home: Path, command: tuple[str, ...]) -> None:
+        (home / "Downloads" / "a.txt").write_text("a", encoding="utf-8")
+        folder = str(home / "Downloads")
+        invoke(home, "scan", folder, "--apply", mode="assisted")
+        assert states(home) == {"awaiting_approval": 1}
+        with Journal(home / "state" / "journal.sqlite3") as journal:
+            waiting = journal.recent()[0].id
+            age(journal, days=900)
+
+        if command == ("scan",):
+            command = ("scan", folder, "--apply")
+        invoke(home, *command, mode="assisted")
+
+        with Journal(home / "state" / "journal.sqlite3") as journal:
+            assert [record.id for record in journal.awaiting_approval()] == [waiting]
+
 
 class TestExport:
     def test_it_writes_one_json_document_to_stdout(self, home: Path) -> None:
@@ -309,6 +463,108 @@ class TestExport:
 
         assert "52998224725" not in json.dumps(document)
         assert document["redacted"] is True
+
+    def test_redact_sees_through_an_invisible_character(self, home: Path) -> None:
+        self._record_hidden(home)
+
+        document = json.loads(invoke(home, "export", "--redact").stdout)
+        operation = document["operations"][0]
+        remembered = document["classifications"][0]
+
+        assert operation["source_path"] == "/home/ana/Downloads/[CPF] a.txt"
+        assert operation["planned_path"] == "/home/ana/nf/[CPF] a.txt"
+        assert operation["applied_path"] == "/home/ana/nf/[CPF] a.txt"
+        assert operation["decision_detail"] == "matched [CPF]"
+        assert operation["reasoning"] == "from [EMAIL]"
+        assert operation["error"] == "could not read 7[CPF]"
+        assert remembered["reasoning"] == "from [EMAIL]"
+        assert remembered["title_slug"] == "recibo-[CPF]"
+
+    def test_without_redact_an_invisible_character_is_exported_as_it_is(self, home: Path) -> None:
+        self._record_hidden(home)
+
+        document = json.loads(invoke(home, "export").stdout)
+        operation = document["operations"][0]
+
+        assert operation["source_path"] == f"/home/ana/Downloads/{HIDDEN_CPF}  a.txt"
+        assert operation["reasoning"] == f"from {HIDDEN_EMAIL}"
+        assert operation["error"] == f"could not read 7\u200b{HIDDEN_CPF}"
+        assert document["classifications"][0]["reasoning"] == f"from {HIDDEN_EMAIL}"
+        assert document["classifications"][0]["title_slug"] == "recibo-52998224725"
+
+    @pytest.mark.parametrize(
+        ("host", "shown_as"),
+        [
+            ("https://api.example.com/v1", "https://api.example.com/v1"),
+            ("https://ana:segredo@api.example.com/v1", "https://[TOKEN]@api.example.com/v1"),
+            ("https://ana:seg/re@do@intranet", "https://[TOKEN]@intranet"),
+            ("https://api.example.com/v1?key=segredo", "https://api.example.com/v1?[TOKEN]"),
+        ],
+    )
+    def test_redact_leaves_out_credentials_in_an_old_consent_record(
+        self, home: Path, host: str, shown_as: str
+    ) -> None:
+        """The configuration refuses them now; a record from before is still there."""
+        terms = ConsentTerms(provider="remote", host=host, model="m", max_excerpt_chars=4000)
+        store_consent(home / "state", terms)
+
+        redacted = json.loads(invoke(home, "export", "--redact").stdout)["consent"]
+        complete = json.loads(invoke(home, "export").stdout)["consent"]
+
+        assert redacted == complete | {"host": shown_as}
+        assert complete["host"] == host
+
+    @pytest.mark.parametrize(
+        "host", ["https://ana:segredo@api.example.com/v1", "https://api.example.com/v1?k=segredo"]
+    )
+    @pytest.mark.parametrize("command", [["consent", "--show"], ["run", "{file}"], ["doctor"]])
+    def test_no_command_prints_the_secret_of_an_old_consent_record(
+        self, home: Path, host: str, command: list[str]
+    ) -> None:
+        terms = ConsentTerms(
+            provider="remote", host=host, model="gpt-4o-mini", max_excerpt_chars=4000
+        )
+        store_consent(home / "state", terms)
+        file = home / "Downloads" / "a.txt"
+        file.write_text("recibo", encoding="utf-8")
+        result = invoke(home, *(part.format(file=file) for part in command), extra=REMOTE)
+
+        assert "https://api.example.com/v1" in shown(result)
+        assert "segredo" not in shown(result) + result.output
+
+    def _record_hidden(self, home: Path) -> None:
+        """One operation and one remembered answer, in every free-text field.
+
+        The paths are made up rather than under `home`: the name of a temporary
+        directory can be random enough to be taken for a token.
+        """
+        operation = replace(
+            planned(home, "a.txt"),
+            source_path=Path(f"/home/ana/Downloads/{HIDDEN_CPF}  a.txt"),
+            planned_path=Path(f"/home/ana/nf/{HIDDEN_CPF}  a.txt"),
+            decision_detail=f"matched {HIDDEN_CPF}",
+            reasoning=f"from {HIDDEN_EMAIL}",
+        )
+        with Journal(home / "state" / "journal.sqlite3") as journal:
+            record = journal.record(operation, state="applied")
+            with journal.transaction() as cursor:
+                cursor.execute(
+                    "UPDATE operations SET applied_path = planned_path, error = ? WHERE id = ?",
+                    (f"could not read 7\u200b{HIDDEN_CPF}", record.id),
+                )
+            ClassificationCache(journal).put(
+                content_hash="a" * 64,
+                taxonomy_fingerprint="t",
+                prompt_version="1",
+                decision=Decision(
+                    category="nf",
+                    decided_by="llm_local",
+                    detail="",
+                    title_slug="recibo-52998224725",
+                    reasoning=f"from {HIDDEN_EMAIL}",
+                ),
+                model="m",
+            )
 
     def test_the_default_export_is_complete(self, home: Path) -> None:
         """An export for yourself should not be missing what you asked for."""

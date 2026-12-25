@@ -92,6 +92,24 @@ class TestWhatInvalidatesIt:
     def test_no_record_at_all(self) -> None:
         assert describe_mismatch(None, TERMS) == "there is no consent record"
 
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "https://ana:segredo@{}",
+            "https://{}?key=segredo",
+        ],
+    )
+    def test_an_old_host_is_named_without_its_secret(self, state_dir: Path, host: str) -> None:
+        """The configuration refuses such a host now; the record is from before."""
+        address = "api.example.com/v1"
+        record = store_consent(state_dir, replace(TERMS, host=host.format(address)))
+
+        same = describe_mismatch(record, TERMS)
+        other = describe_mismatch(record, replace(TERMS, host="https://intranet/v1"))
+        assert same is not None
+        assert same.startswith(f"the address you agreed to, https://{address}, also had")
+        assert other == f"you agreed to send this to https://{address}, not https://intranet/v1"
+
     def test_a_different_host(self, state_dir: Path) -> None:
         record = store_consent(state_dir, TERMS)
         elsewhere = replace(TERMS, host="https://api.elsewhere.com/v1")

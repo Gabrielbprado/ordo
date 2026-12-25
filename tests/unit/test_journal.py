@@ -486,9 +486,6 @@ class TestRetention:
         """`TERMINAL_STATES` is the whole answer, for every state that exists.
 
         Retention deletes exactly these and `ordo doctor` counts exactly these.
-        The two used to spell the list out separately, so adding a state meant
-        remembering to edit both — and forgetting made doctor's "will be removed
-        on the next run" quietly disagree with what was removed.
         """
         ages = {}
         for state in get_args(OperationState):
@@ -499,6 +496,7 @@ class TestRetention:
             )
             ages[state] = record.id
 
+        assert journal.count_older_than(1) == len(TERMINAL_STATES)
         journal.purge_older_than(1)
 
         for state, operation_id in ages.items():
@@ -507,6 +505,38 @@ class TestRetention:
                 f"{state!r} is {'not ' if survived else ''}purged, "
                 f"which contradicts TERMINAL_STATES"
             )
+
+    @pytest.mark.parametrize(
+        ("state", "finished"),
+        [("applied", "applied_at"), ("undone", "undone_at"), ("rejected", "rejected_at")],
+    )
+    def test_the_days_count_from_when_it_finished(
+        self, journal: Journal, tmp_path: Path, state: OperationState, finished: str
+    ) -> None:
+        def recorded(name: str, **days_ago: int) -> int:
+            record = journal.record(planned(tmp_path, name), state=state)
+            for column, days in days_ago.items():
+                journal._connection.execute(
+                    f"UPDATE operations SET {column} = ? WHERE id = ?",
+                    ((datetime.now(UTC) - timedelta(days=days)).isoformat(), record.id),
+                )
+            return record.id
+
+        # An undone move also has the date it was applied, which does not count.
+        earlier = {"applied_at": 300} if state == "undone" else {}
+        kept = recorded("a.pdf", created_at=400, **earlier, **{finished: 179})
+        expired = recorded("b.pdf", created_at=400, **earlier, **{finished: 181})
+        undated = recorded("c.pdf", created_at=181)
+        recent = recorded("d.pdf", created_at=179)
+
+        assert journal.count_older_than(180) == 2
+        assert journal.purge_older_than(180) == 2
+
+        assert journal.count_older_than(180) == 0
+        assert journal.get(expired) is None
+        assert journal.get(undated) is None
+        assert journal.get(kept) is not None
+        assert journal.get(recent) is not None
 
     def test_never_purges_a_pending_operation(self, journal: Journal, tmp_path: Path) -> None:
         # A pending row describes a file whose fate is unresolved; dropping it

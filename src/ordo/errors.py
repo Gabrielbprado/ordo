@@ -46,8 +46,19 @@ class ConfigError(OrdoError):
     """The configuration file is missing, malformed or semantically invalid."""
 
 
+class NoWindowError(OrdoError):
+    """`ordo gui` cannot open a window, for a reason the person can act on."""
+
+
 class JournalError(OrdoError):
     """The operation journal could not be read or written."""
+
+
+class HandledElsewhereError(JournalError):
+    """Another ordo is moving this file, or has just done it.
+
+    Raised instead of moving it a second time.  Nothing went wrong.
+    """
 
 
 class FileSystemError(OrdoError):
@@ -59,6 +70,13 @@ class SourceChangedError(FileSystemError):
 
     Raised instead of removing it.  Whatever is at that name now belongs to
     whoever put it there.
+    """
+
+
+class SourceInUseError(SourceChangedError):
+    """Another program may still be writing to the file, or ordo cannot tell.
+
+    Raised instead of removing it, because what is written next would be lost.
     """
 
 

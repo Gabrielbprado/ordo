@@ -130,3 +130,22 @@ def test_second_planned_file_with_same_content_is_a_duplicate(tmp_path: Path) ->
 
     assert preview.final_path == destination
     assert preview.state == "duplicate"
+
+
+def test_a_source_in_use_says_why_only_when_a_copy_is_needed(
+    tmp_path: Path, other_fs: Path
+) -> None:
+    source = tmp_path / "foto.png"
+    source.write_text("imagem", encoding="utf-8")
+    here = operation_for(source, tmp_path / "foto-nova.png")
+    there = operation_for(source, other_fs / "foto.png")
+
+    with source.open("ab"):
+        assert preview_operation(here).state == "planned"
+        in_use = preview_operation(there)
+    done = preview_operation(there)
+
+    assert (in_use.final_path, in_use.state) == (other_fs / "foto.png", "in_use")
+    assert in_use.reason is not None
+    assert "may still be writing" in in_use.reason
+    assert (done.state, done.reason) == ("planned", None)

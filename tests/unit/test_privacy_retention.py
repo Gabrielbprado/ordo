@@ -21,9 +21,11 @@ from ordo.journal.cache import ClassificationCache
 from ordo.journal.store import Journal, PlannedOperation
 from ordo.pipeline.decision import Decision, FileCandidate
 from ordo.pipeline.planner import plan_operation
+from ordo.privacy import retention
 from ordo.privacy.retention import (
     UNTOUCHED,
     PurgeRefusedError,
+    PurgeReport,
     enforce_retention,
     pending_blocking_purge,
     purge_everything,
@@ -177,6 +179,25 @@ class TestEnforcement:
 
         assert enforce_retention(journal, build_config(tmp_path)) is None
         assert journal.get(old.id) is not None
+
+    def test_a_move_starting_just_before_purge_postpones_retention(
+        self, journal: Journal, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        old = journal.record(planned(tmp_path, "antigo.pdf"), state="applied")
+        age(journal, old.id, days=900)
+
+        def start_move_then_purge(
+            store: Journal, days: int, *, now: datetime | None = None
+        ) -> PurgeReport:
+            # Another scan starts a move before the purge checks for pending work.
+            with Journal(store.path) as other:
+                other.record(planned(tmp_path, "novo.pdf"), state="pending")
+            return purge_older_than(store, days, now=now)
+
+        monkeypatch.setattr(retention, "purge_older_than", start_move_then_purge)
+        assert enforce_retention(journal, build_config(tmp_path)) is None
+        assert journal.get(old.id) is not None
+        assert pending_blocking_purge(journal) == 1
 
     def test_the_configured_window_is_the_one_used(self, journal: Journal, tmp_path: Path) -> None:
         old = journal.record(planned(tmp_path, "antigo.pdf"), state="applied")

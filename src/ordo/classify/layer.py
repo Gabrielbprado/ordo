@@ -28,6 +28,7 @@ from ordo.classify.neighbours import NeighbourLayer
 from ordo.classify.prompt import effective_prompt_version
 from ordo.classify.providers import (
     CircuitBreaker,
+    LocalModelCheck,
     OllamaProvider,
     Provider,
     RemoteProvider,
@@ -165,7 +166,9 @@ def build_content_layer(
     Returning `None` rather than a disabled object is deliberate: the cascade's
     "is there a content layer" question then has one answer rather than two,
     and a reader of `route` can see that nothing looks inside files without
-    following a flag into another module.
+    following a flag into another module.  `[extract] enabled = false` turns the
+    whole layer off: not even a file's name is sent, and no answer remembered
+    from its content is used.
 
     **This is where a remote provider is refused for want of consent**, and the
     refusal is a raise rather than a decision.  Wiring happens once, before any
@@ -173,13 +176,14 @@ def build_content_layer(
     naming what to do — where the same check inside the per-file loop would
     become two hundred triage decisions and a folder that looks organized.
     """
-    if not config.classify.enabled:
+    if not config.asks_a_model:
         return None
 
     breaker = CircuitBreaker(
         failure_threshold=config.classify.failure_threshold,
         cooldown_seconds=config.classify.cooldown_seconds,
     )
+    locality = LocalModelCheck()
     provider: Provider
     if config.classify.provider == "remote":
         provider = RemoteProvider(
@@ -194,9 +198,10 @@ def build_content_layer(
             model=config.classify.model,
             host=config.classify.host,
             breaker=breaker,
+            locality=locality,
         )
 
-    neighbours = _neighbour_layer(config, journal)
+    neighbours = _neighbour_layer(config, journal, locality)
     engine = Engine(
         provider=provider,
         taxonomy=build_taxonomy(config),
@@ -220,20 +225,26 @@ def build_content_layer(
     )
 
 
-def _neighbour_layer(config: Config, journal: Journal) -> NeighbourLayer | None:
+def _neighbour_layer(
+    config: Config, journal: Journal, locality: LocalModelCheck
+) -> NeighbourLayer | None:
     """Assemble the resemblance layer, or `None` when it is off.
 
-    Always pointed at `classify.host`, which is Ollama on this machine, and
-    never at `classify.provider`: there is no remote embedder to point it at,
-    on purpose.  An embedding is a lossy picture of a document, so sending one
-    would need the consent machinery a classification needs, and building a
-    second copy of that to save a second of inference is not a trade worth
-    making.
+    Always pointed at `classify.host`, which the configuration only accepts as
+    this machine while this layer is on, and never at `classify.provider`:
+    there is no remote embedder to point it at, on purpose.  An embedding is
+    a lossy picture of a document, so sending one would need the consent
+    machinery a classification needs, and building a second copy of that to
+    save a second of inference is not a trade worth making.
     """
     if not config.classify.neighbours:
         return None
     return NeighbourLayer(
-        embedder=Embedder(model=config.classify.embedding_model, host=config.classify.host),
+        embedder=Embedder(
+            model=config.classify.embedding_model,
+            host=config.classify.host,
+            locality=locality,
+        ),
         store=EmbeddingStore(journal),
         count=config.classify.neighbour_count,
         threshold=config.classify.neighbour_threshold,

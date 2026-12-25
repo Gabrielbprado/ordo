@@ -16,8 +16,23 @@ it off ordo never opens a socket.
 | Configuration | What leaves |
 |---|---|
 | `[classify] enabled = false` (default) | Nothing. |
-| `provider = "local"` | Nothing leaves the machine. Ollama listens on loopback, and a `local` provider pointed anywhere else is a configuration error. |
+| `[extract] enabled = false` | Nothing, even with `[classify]` on: ordo does not read what your files say, and no model is asked, here or elsewhere. |
+| `provider = "local"` | Nothing leaves the machine. Ollama listens on loopback, and a `local` provider pointed anywhere else is a configuration error. So is a model that Ollama runs on its own servers. |
 | `provider = "remote"` | The four fields below, redacted, to the host you named — and only after you have run `ordo consent`. |
+
+Ollama can also answer for models that run on its own servers, and then it
+passes the text on. With `local`, ordo refuses those: by name when it reads the
+configuration (`something:cloud`, `something:20b-cloud`), and by asking Ollama
+about the model before the first excerpt of each run, because a copied model can
+have any name. That question holds the model's name and nothing else. If Ollama
+does not give a clear answer, nothing is sent and the file goes to triage with
+the reason. The model behind `neighbours = true` is held to the same rule,
+except that without a clear answer the resemblance step is skipped. For a second
+barrier on Ollama's side, start it with `OLLAMA_NO_CLOUD=1`.
+
+`remote` may also name a server on this computer. That server can pass the text
+on to another one, and ordo cannot tell: it sees the first server only. `ordo
+consent` and `ordo doctor` say so when the address is on this computer.
 
 For a remote provider, one request per file that no rule matched:
 
@@ -74,15 +89,21 @@ excerpt, in the filename and in the metadata.
 | `[CARD]` | Payment card | Luhn |
 | `[IBAN]` | Bank account | Mod 97, ISO 13616 |
 | `[PHONE]` | Brazilian phone | Area code that exists, 10 or 11 digits |
-| `[EMAIL]` | E-mail address | Shape |
+| `[EMAIL]` | E-mail address, with or without accents | Shape, in Latin, Greek or Cyrillic letters |
 | `[CEP]` | Postcode | Shape, hyphenated form only |
 | `[PIX]` | Random PIX key | UUID with `pix` nearby |
-| `[TOKEN]` | API key, JWT, secret | Issued prefix, JWT shape, or high entropy |
+| `[TOKEN]` | API key, JWT, secret | Issued prefix, JWT shape, high entropy, or the part before the `@` in a web address, unless a `/`, `?` or `#` is written in it as such |
 
 The placeholder is typed on purpose. `[CNPJ]` tells the classifier the document
 cites a company registration — which is the signal that separates an invoice
 from a payslip — without disclosing which company. There is no numbering, so
 two occurrences of the same value are not linkable.
+
+Characters nobody can see, such as a zero-width space, are deleted before
+anything is looked for, so one inside a number or right next to it does not hide
+it. The file on disk keeps its name. Where `max_chars`, or another limit on how
+much is read, would cut a text in the middle of one of these values, the text
+ends before that value instead.
 
 ### What it does not remove
 
@@ -96,6 +117,21 @@ indistinguishable from a CPF by shape and distinguishable by arithmetic, so a
 pattern only proposes and the checksum decides. That is what keeps redaction
 from eating the meaning out of a receipt — and it means an identifier written in
 a form ordo does not recognise will survive.
+
+**A card or an IBAN in an unusual form.** A card is found with single spaces or
+hyphens between its groups, or with nothing between them; not with a line break,
+a tab, dots or two spaces there. An IBAN is not found with hyphens, or with a
+capital letter right before it or a capital or a digit right after it. Next to
+another number, a card is only found if its groups are the ones printed on cards
+(4-4-4-4, 4-4-4-4-3, 4-6-5 or 4-6-4), if it starts as cards do today, and if it
+is not inside a long row of groups of four digits, so three or more cards on one
+line, each followed by four digits, usually leave one or more in sight. Next to
+a word in capitals or another number, an IBAN is only found if its country is in
+the ISO 13616 register.
+
+**Some numbers that are not cards do go.** One in ten numbers of the right
+length agrees with Luhn by chance, so a table of four-digit numbers with one
+space between them, or the access key of an invoice, may lose some to `[CARD]`.
 
 **Dates, amounts and addresses.** They are usually what makes a document
 classifiable at all.
@@ -134,7 +170,7 @@ and they are what lets your file manager restore it.
 
 ```bash
 ordo purge                       # reports what exists; erases nothing
-ordo purge --older-than 180      # apply your retention window now
+ordo purge --older-than 180      # apply your retention window now; 1 day or more
 ordo purge --all                 # erase every operation and every remembered answer
 ```
 
@@ -154,9 +190,15 @@ reconcile, then purge.
 | The consent record | Purge erases what ordo knows about your documents; withdrawing permission is `ordo consent --revoke` |
 | `config.toml` | Your categories and destinations, which you wrote |
 
-Retention runs on its own: finished operations older than `[journal]
-retention_days` (180) are removed by `ordo run`, `ordo scan` and `ordo doctor`.
-Never by a command that only reads.
+Retention runs on its own: operations that finished more than `[journal]
+retention_days` (180) days ago are removed by `ordo run`, `ordo scan` and `ordo
+doctor`. Never by a command that only reads. `ordo gui` records no plan, and
+removes old operations only when a model is on, because its answers may then be
+remembered. The days count from when the file
+was moved, or from when you undid or rejected the move. Without such a date,
+they count from when the operation was recorded. That includes the plans `ordo
+scan` records without moving anything. An operation waiting for your approval
+is never removed this way.
 
 ## Taking a copy
 

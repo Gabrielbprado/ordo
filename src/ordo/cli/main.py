@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from io import TextIOWrapper
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
+from typer.core import TyperGroup
 
 from ordo import __version__
+from ordo.cli.commands.gui import gui_command
 from ordo.cli.commands.inspect import extract_command
 from ordo.cli.commands.organize import run_command, scan_command
 from ordo.cli.commands.privacy import consent_command, export_command, purge_command
@@ -24,9 +28,39 @@ from ordo.cli.commands.review import (
 from ordo.cli.commands.setup import doctor_command, init_command
 from ordo.cli.context import AppContext, resolve_state_dir
 from ordo.cli.render import console, error, stdout_is_utf8
-from ordo.errors import OrdoError, PrivilegeError
+from ordo.errors import ConfigError, NoWindowError, OrdoError, PrivilegeError
+from ordo.visible import one_line
+
+
+@contextmanager
+def _quoting_visibly() -> Iterator[None]:
+    """Spell out what a mistake in the command line quotes from it.
+
+    Typer prints these itself, not through `console`.  `ordo run *` in a folder
+    with two files is enough for one of them to quote a name.
+    """
+    try:
+        yield
+    except Exception as exc:
+        format_message = getattr(exc, "format_message", None)
+        if format_message is not None:
+            message = one_line(format_message())
+            exc.format_message = lambda: message  # type: ignore[attr-defined]
+        raise
+
+
+class _Commands(TyperGroup):
+    def make_context(self, *args: Any, **kwargs: Any) -> Any:
+        with _quoting_visibly():
+            return super().make_context(*args, **kwargs)
+
+    def invoke(self, *args: Any, **kwargs: Any) -> Any:
+        with _quoting_visibly():
+            return super().invoke(*args, **kwargs)
+
 
 app = typer.Typer(
+    cls=_Commands,
     name="ordo",
     help="Safe, auditable, reversible automatic organization of downloaded files.",
     no_args_is_help=True,
@@ -125,7 +159,15 @@ def scan(
     limit: Annotated[int | None, typer.Option("--limit", help="Stop after N files.")] = None,
 ) -> None:
     """Walk a directory that already has files in it and show the whole plan."""
-    scan_command(ctx.obj, directory, apply=apply, limit=limit)
+    failures = scan_command(ctx.obj, directory, apply=apply, limit=limit)
+    if apply and failures:
+        raise typer.Exit(code=1)
+
+
+@app.command("gui")
+def gui(ctx: typer.Context) -> None:
+    """Open a window that shows the plan for a folder. It moves nothing."""
+    raise typer.Exit(code=gui_command(ctx.obj))
 
 
 @app.command("history")
@@ -245,7 +287,10 @@ def purge(
     ] = False,
     older_than: Annotated[
         int | None,
-        typer.Option("--older-than", help="Erase finished operations older than N days."),
+        typer.Option(
+            "--older-than",
+            help="Erase finished operations and plans older than N days (1 or more).",
+        ),
     ] = None,
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask for confirmation.")] = False,
 ) -> None:
@@ -276,14 +321,25 @@ def version() -> None:
 
 def main() -> None:
     """Entry point that turns ordo's errors into readable messages."""
-    # Keep the terminal's encoding. Replace only characters it cannot display,
-    # including the borders and symbols Rich adds after formatting each table.
     if isinstance(sys.stdout, TextIOWrapper) and not stdout_is_utf8():
-        sys.stdout.reconfigure(errors="replace")
+        # In the C locale, Python can default to ASCII with surrogateescape:
+        # that still raises for ordinary Unicode. Keep a caller's chosen
+        # handler (including surrogateescape) rather than replacing it.
+        implicit_surrogateescape = (
+            sys.stdout is sys.__stdout__
+            and sys.stdout.errors == "surrogateescape"
+            and (
+                sys.flags.ignore_environment
+                or not os.environ.get("PYTHONIOENCODING", "").partition(":")[2]
+            )
+        )
+        if sys.stdout.errors == "strict" or implicit_surrogateescape:
+            sys.stdout.reconfigure(errors="replace")
     try:
         app()
     except OrdoError as exc:
-        error(str(exc))
+        # These are laid out in lines, and spell out the names they quote.
+        error(str(exc), multiline=isinstance(exc, ConfigError | PrivilegeError | NoWindowError))
         raise SystemExit(1) from exc
 
 

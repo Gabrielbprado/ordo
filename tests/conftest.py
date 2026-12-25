@@ -1,20 +1,26 @@
 """Shared fixtures.
 
-Two matter here.  `other_fs`: several guarantees in ordo only hold if the
+Four matter here.  `other_fs`: several guarantees in ordo only hold if the
 cross-filesystem code path is exercised for real, and mocking `st_dev` would
 test the mock rather than the kernel.  `/dev/shm` is a tmpfs on every Linux
 system we target, including GitHub's runners, so it gives us a genuine second
 device without needing privileges to mount anything.
 
-And `trash_mounts`, which every test gets: the trash code under test is the
+`no_hard_links` is the exception: a FAT disk cannot be had without mounting one,
+so the one call that it refuses is made to fail the way it fails there.
+
+And two that every test gets.  `trash_mounts`: the trash code under test is the
 real one, and whoever runs the tests has a real trash too.  It keeps the two
-apart.
+apart.  `an_hour_later`: `ordo scan` leaves out a file that was just written, and
+every file here was.
 """
 
 from __future__ import annotations
 
+import errno
 import os
 import tempfile
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import NoReturn
@@ -22,6 +28,7 @@ from typing import NoReturn
 import pytest
 
 from ordo import trash
+from ordo.pipeline import router
 
 TMPFS = Path("/dev/shm")
 
@@ -65,19 +72,46 @@ def trash_mounts(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> It
         yield mounts
 
 
+@pytest.fixture(autouse=True)
+def an_hour_later(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let `ordo scan` see the files of a test as finished.
+
+    A test can set the mtime of a file, but nothing sets a ctime.  So it is the
+    clock that moves, for this one check.
+    """
+    monkeypatch.setattr(router, "time_ns", lambda: time.time_ns() + 3600 * 10**9)
+
+
 @pytest.fixture
-def other_fs(trash_mounts: list[Path]) -> Iterator[Path]:
+def no_hard_links(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse hard links, as FAT and exFAT do.  The rename that is left is real."""
+
+    def refuse(*_args: object, **_kwargs: object) -> NoReturn:
+        raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+
+    monkeypatch.setattr(os, "link", refuse)
+
+
+def _no_second_filesystem(reason: str) -> NoReturn:
+    """Skip on somebody's machine, and fail in CI, where nobody would notice."""
+    if os.environ.get("CI"):
+        pytest.fail(f"CI has to test moves between filesystems: {reason}")
+    pytest.skip(reason)
+
+
+@pytest.fixture
+def other_fs(trash_mounts: list[Path], tmp_path: Path) -> Iterator[Path]:
     """Yield a directory on a different filesystem than pytest's `tmp_path`.
 
     For the trash code it is the top of that filesystem, so a trash made there
     is inside it and goes away with it.
     """
     if not TMPFS.is_dir() or not os.access(TMPFS, os.W_OK):
-        pytest.skip("no writable tmpfs at /dev/shm to act as a second filesystem")
+        _no_second_filesystem("no writable tmpfs at /dev/shm to act as a second filesystem")
 
     with tempfile.TemporaryDirectory(dir=TMPFS, prefix="ordo-test-") as raw:
         directory = Path(raw).resolve()
-        if directory.stat().st_dev == Path(tempfile.gettempdir()).stat().st_dev:
-            pytest.skip("/dev/shm is on the same device as the temp directory")
+        if directory.stat().st_dev == tmp_path.stat().st_dev:
+            _no_second_filesystem("/dev/shm is on the same device as the temp directory")
         trash_mounts.append(directory)
         yield directory

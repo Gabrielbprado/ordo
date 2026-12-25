@@ -43,6 +43,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from ordo.config.models import printable_host
 from ordo.errors import ConsentError
 from ordo.state import prepare_state_dir
 
@@ -50,6 +51,7 @@ __all__ = [
     "CONSENT_FIELDS",
     "POLICY_VERSION",
     "RECORD_VERSION",
+    "RELAY_NOTE",
     "ConsentRecord",
     "ConsentTerms",
     "consent_path",
@@ -63,6 +65,13 @@ __all__ = [
 #: or when what the panel promises changes — every existing record stops
 #: counting and every user is asked again.  That is the intended cost.
 POLICY_VERSION = "1"
+
+#: Said wherever a `remote` provider has an address of this machine.  Ordo sees
+#: the first server only, so it cannot promise that the text stops there.
+RELAY_NOTE = (
+    "This server is on your computer, but it can pass the text on to another "
+    "one, as Ollama does with a cloud model."
+)
 
 #: The shape of the file on disk.  A record written by a newer ordo is refused
 #: rather than read optimistically, matching how the journal treats a schema
@@ -283,7 +292,7 @@ def describe_mismatch(record: ConsentRecord | None, terms: ConsentTerms) -> str 
         ),
         (
             agreed.host != terms.host,
-            f"you agreed to send this to {agreed.host}, not {terms.host}",
+            _different_host(agreed.host, terms.host),
         ),
         (
             agreed.model != terms.model,
@@ -308,6 +317,17 @@ def describe_mismatch(record: ConsentRecord | None, terms: ConsentTerms) -> str 
         ),
     )
     return next((message for differs, message in differences if differs), None)
+
+
+def _different_host(agreed: str, configured: str) -> str:
+    """Which two addresses differ, without the secret one of them may hold."""
+    before, now = printable_host(agreed), printable_host(configured)
+    if before == now:
+        return (
+            f"the address you agreed to, {before}, also had a user name, a password "
+            "or a value after a '?' in it, which is not shown"
+        )
+    return f"you agreed to send this to {before}, not {now}"
 
 
 def _record_from(payload: dict[str, Any]) -> ConsentRecord:

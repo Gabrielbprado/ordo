@@ -13,9 +13,10 @@ happened rather than what is configured.  Nothing is written.
 from __future__ import annotations
 
 from rich.table import Table
+from rich.text import Text
 
 from ordo.cli.context import AppContext
-from ordo.cli.render import console, source_label
+from ordo.cli.render import console, source_label, styled
 from ordo.journal.cache import ClassificationCache
 from ordo.journal.embeddings import EmbeddingStore
 
@@ -34,7 +35,9 @@ def stats_command(context: AppContext) -> None:
     total = sum(by_source.values())
 
     if total == 0:
-        console.print("Nothing has been decided yet. Run [bold]ordo scan[/bold] first.")
+        console.print(
+            styled("Nothing has been decided yet. Run ", ("ordo scan", "bold"), " first.")
+        )
         return
 
     console.print(_layers_table(by_source, total))
@@ -78,7 +81,7 @@ def _categories_table(by_category: dict[str, int], total: int) -> Table:
     return table
 
 
-def _neighbour_line(stored: int, usable: int) -> str:
+def _neighbour_line(stored: int, usable: int) -> Text:
     """What the resemblance layer can actually answer from.
 
     The two numbers differ for an ordinary reason worth naming: a document
@@ -87,11 +90,14 @@ def _neighbour_line(stored: int, usable: int) -> str:
     would suggest the layer had something to work with when it had nothing.
     """
     if usable == 0:
-        return (
-            f"[dim]{stored} document(s) embedded, none filed yet — resemblance "
-            "starts answering once moves are applied.[/dim]"
+        return styled(
+            (
+                f"{stored} document(s) embedded, none filed yet — resemblance "
+                "starts answering once moves are applied.",
+                "dim",
+            )
         )
-    return f"[dim]{usable} filed document(s) available to answer by resemblance.[/dim]"
+    return styled((f"{usable} filed document(s) available to answer by resemblance.", "dim"))
 
 
 def _cache_line(entries: int, reuses: int) -> str:

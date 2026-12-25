@@ -15,6 +15,7 @@ that happens one instruction later.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 import time
@@ -27,7 +28,8 @@ from pathlib import Path
 from types import TracebackType
 from typing import Literal, Self
 
-from ordo.errors import JournalError
+from ordo.errors import HandledElsewhereError, JournalError
+from ordo.journal.in_flight import OperationLocks
 from ordo.journal.schema import MIGRATIONS, SCHEMA_VERSION
 from ordo.state import prepare_database, prepare_state_dir
 
@@ -58,11 +60,25 @@ OperationState = Literal[
     "in_place",
 ]
 
-#: The states nothing will move on from.  Public because retention deletes
-#: exactly these and `ordo doctor` counts exactly these: two copies of the list
-#: would let doctor's "will be removed on the next run" drift away from what is
-#: actually removed the moment a new state is added.
-TERMINAL_STATES = frozenset({"applied", "failed", "undone", "rejected", "in_place"})
+#: The states nothing will move on from, which are the ones retention deletes.
+#: A plan is one of them: nothing carries it out later, and the next scan of the
+#: same file records it again.
+TERMINAL_STATES = frozenset({"planned", "applied", "failed", "undone", "rejected", "in_place"})
+
+#: When an operation reached the state it is in, as SQL.  A move approved today
+#: may have been recorded long ago, and undo needs its row from today on.  Not
+#: every state notes a date, and a row without one goes by when it was recorded,
+#: so that nothing is kept forever.
+_FINISHED_AT = """
+    COALESCE(
+        CASE state
+            WHEN 'applied' THEN applied_at
+            WHEN 'undone' THEN undone_at
+            WHEN 'rejected' THEN rejected_at
+        END,
+        created_at
+    )
+"""
 
 
 #: How long to wait for another ordo that is using the journal.
@@ -184,7 +200,9 @@ class Journal:
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        self._opened_at = _now()
         self._lock = threading.RLock()
+        self._in_flight = OperationLocks(path)
         try:
             prepare_state_dir(path.parent)
             prepare_database(path)
@@ -281,6 +299,7 @@ class Journal:
     def close(self) -> None:
         with self._lock:
             self._connection.close()
+            self._in_flight.close()
 
     def __enter__(self) -> Self:
         return self
@@ -301,10 +320,17 @@ class Journal:
         Called with `state="pending"` this is the write-ahead half of the
         two-phase protocol: it must be committed before the filesystem is
         touched, or a crash would leave a move with no record of it.
+
+        Raises `HandledElsewhereError` for a `pending` operation if another
+        process got to the file first.
         """
         row_uuid = str(uuid_module.uuid4())
         created = _now()
         with self.transaction() as cursor:
+            # Under the write lock, so that of two processes that get here with
+            # the same file, the second one sees the row of the first.
+            if state == "pending":
+                self.ensure_not_handled_elsewhere(operation.source_path)
             cursor.execute(
                 """
                 INSERT INTO operations (
@@ -334,6 +360,11 @@ class Journal:
                 ),
             )
             new_id = cursor.lastrowid
+            # Before the commit, so no other process ever sees this row
+            # `pending` without somebody behind it.
+            if state == "pending" and new_id is not None and not self.hold(new_id):
+                msg = f"operation {new_id} is already being carried out by another process"
+                raise JournalError(msg)
 
         if new_id is None:  # pragma: no cover — sqlite always reports it
             msg = "the journal did not report an id for the inserted operation"
@@ -424,13 +455,16 @@ class Journal:
 
         Conditional on purpose.  Two `ordo review` processes — or one person
         and the daemon that is coming — can both read the same queued row and
-        both decide to approve it; a plain `set_state` would let both proceed
+        both decide to approve it; a plain update would let both proceed
         and the second would find the source already gone.  One statement, one
         row, exactly one winner, and the loser is told the operation is no
         longer queued rather than being handed a move that cannot happen.
 
-        Returns whether this caller is the one that claimed it.
+        Returns whether this caller is the one that claimed it.  If it is, the
+        operation is held until `release`.
         """
+        if not self.hold(operation_id):
+            return False
         with self.transaction() as cursor:
             cursor.execute(
                 """
@@ -440,7 +474,10 @@ class Journal:
                 """,
                 (operation_id,),
             )
-            return cursor.rowcount == 1
+            claimed = cursor.rowcount == 1
+        if not claimed:
+            self.release(operation_id)
+        return claimed
 
     def mark_claimed(
         self,
@@ -573,19 +610,24 @@ class Journal:
             )
             return cursor.rowcount == 1
 
-    def set_state(self, operation_id: int, state: OperationState) -> None:
-        self._update(
-            operation_id,
-            "UPDATE operations SET state = ? WHERE id = ?",
-            (state, operation_id),
-        )
-
     def _update(self, operation_id: int, sql: str, parameters: tuple[object, ...]) -> None:
         with self.transaction() as cursor:
             cursor.execute(sql, parameters)
             if cursor.rowcount == 0:
                 msg = f"no operation with id {operation_id}"
                 raise JournalError(msg)
+
+    def hold(self, operation_id: int) -> bool:
+        """Show other processes that this one is working on an operation.
+
+        Returns `False` if another process already is.  See
+        `ordo.journal.in_flight`.
+        """
+        return self._in_flight.take(operation_id)
+
+    def release(self, operation_id: int) -> None:
+        """Stop holding an operation, whatever state it was left in."""
+        self._in_flight.release(operation_id)
 
     # -- reading ---------------------------------------------------------
 
@@ -621,17 +663,97 @@ class Journal:
             ).fetchall()
         return [_to_record(row) for row in rows]
 
+    def ensure_not_handled_elsewhere(self, source: Path) -> None:
+        """Raise `HandledElsewhereError` if another ordo has `source` in hand.
+
+        It is moving the file right now, or has done so since this journal was
+        opened.  The second only counts if the file is gone: one that is there
+        is a new file, or one the other move had to leave.  A move that was
+        interrupted has nobody behind it, so it does not count either.
+        """
+        try:
+            path = str(source).encode().decode()
+        except UnicodeEncodeError:
+            return  # no operation can have a name that is not valid UTF-8
+        with self._lock:
+            rows = self._connection.execute(
+                """
+                SELECT * FROM operations
+                 WHERE source_path = ?
+                   AND (state = 'pending' OR (state = 'applied' AND applied_at >= ?))
+                 ORDER BY id DESC
+                """,
+                (path, self._opened_at),
+            ).fetchall()
+        for found in map(_to_record, rows):
+            in_hand = found.state == "pending" and self._in_flight.held_elsewhere(found.id)
+            # Read again, because it may have finished in the meantime.
+            latest = found if in_hand else self.get(found.id)
+            moved = latest is not None and latest.state == "applied"
+            if in_hand or (moved and not os.path.lexists(source)):
+                msg = f"another ordo run is taking care of {source}"
+                raise HandledElsewhereError(msg)
+
     def last_applied(self) -> OperationRecord | None:
-        found = self.recent(limit=1, states=["applied"])
-        return found[0] if found else None
+        """The move finished last and not undone, in the order of `applied_since`."""
+        with self._lock:
+            row = self._connection.execute(
+                """
+                SELECT * FROM operations
+                 WHERE state = 'applied'
+                 ORDER BY applied_at DESC, id DESC
+                 LIMIT 1
+                """
+            ).fetchone()
+        return _to_record(row) if row else None
+
+    def applied_since(self, moment: datetime) -> list[OperationRecord]:
+        """Every move finished since then and not undone, the last one first.
+
+        Without a limit, because undo has to reach all of them.  By when the
+        file moved: one approved with `ordo review` may have been recorded long
+        before that.
+        """
+        with self._lock:
+            rows = self._connection.execute(
+                """
+                SELECT * FROM operations
+                 WHERE state = 'applied' AND applied_at >= ?
+                 ORDER BY applied_at DESC, id DESC
+                """,
+                (moment.astimezone(UTC).isoformat(),),
+            ).fetchall()
+        return [_to_record(row) for row in rows]
 
     def pending(self) -> list[OperationRecord]:
-        """Operations that were in flight when the process last stopped."""
+        """Operations in flight, or that were when their process stopped."""
         with self._lock:
             rows = self._connection.execute(
                 "SELECT * FROM operations WHERE state = 'pending' ORDER BY id"
             ).fetchall()
         return [_to_record(row) for row in rows]
+
+    def with_content(self, digest: str, *, size: int, algorithm: str) -> list[OperationRecord]:
+        """Operations on a file with this content, in any state.
+
+        One hashed with another algorithm cannot be compared.  It counts if the
+        size is the same, because it may be about this content.
+        """
+        with self._lock:
+            rows = self._connection.execute(
+                """
+                SELECT * FROM operations
+                 WHERE size_bytes = ? AND (content_hash = ? OR hash_algorithm != ?)
+                """,
+                (size, digest, algorithm),
+            ).fetchall()
+        return [_to_record(row) for row in rows]
+
+    def destinations(self) -> set[Path]:
+        """Every folder an operation was going to file something into."""
+        with self._lock:
+            rows = self._connection.execute("SELECT planned_path FROM operations").fetchall()
+        return {Path(row["planned_path"]).parent for row in rows}
 
     def awaiting_approval(self) -> list[OperationRecord]:
         """The queue assisted mode fills, oldest first.
@@ -693,20 +815,37 @@ class Journal:
     # -- maintenance -----------------------------------------------------
 
     def purge_older_than(self, days: int, *, now: datetime | None = None) -> int:
-        """Delete terminal operations older than `days`, returning how many.
+        """Delete finished operations and plans older than `days`, returning how many.
 
         Only terminal states are eligible: an operation still in `pending`
         describes a file whose fate is unresolved, and dropping it would strand
-        that file with nothing to reconcile against.
+        that file with nothing to reconcile against.  One waiting for approval
+        is a question nobody has answered yet.
         """
+        expired, parameters = self._expired(days, now)
+        with self.transaction() as cursor:
+            cursor.execute(f"DELETE FROM operations WHERE {expired}", parameters)  # noqa: S608
+            return cursor.rowcount
+
+    def count_older_than(self, days: int, *, now: datetime | None = None) -> int:
+        """How many operations `purge_older_than` would delete."""
+        expired, parameters = self._expired(days, now)
+        with self._lock:
+            row = self._connection.execute(
+                f"SELECT COUNT(*) AS total FROM operations WHERE {expired}",  # noqa: S608
+                parameters,
+            ).fetchone()
+        return int(row["total"])
+
+    @staticmethod
+    def _expired(days: int, now: datetime | None) -> tuple[str, tuple[str, ...]]:
+        """The one rule for what retention deletes, as a condition and its values."""
         cutoff = ((now or datetime.now(UTC)) - timedelta(days=days)).astimezone(UTC).isoformat()
         placeholders = ",".join("?" * len(TERMINAL_STATES))
-        with self.transaction() as cursor:
-            cursor.execute(
-                f"DELETE FROM operations WHERE created_at < ? AND state IN ({placeholders})",  # noqa: S608
-                (cutoff, *sorted(TERMINAL_STATES)),
-            )
-            return cursor.rowcount
+        return (
+            f"state IN ({placeholders}) AND {_FINISHED_AT} < ?",
+            (*sorted(TERMINAL_STATES), cutoff),
+        )
 
     def purge_everything(self) -> tuple[int, int]:
         """Erase every operation, every remembered classification and every vector.

@@ -11,10 +11,11 @@ journal before the move happened — not to somewhere a caller chose now.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from ordo.errors import OrdoError, SafetyError, TrashError
+from ordo.errors import OrdoError
 from ordo.journal.store import Journal, OperationRecord
 from ordo.safety.fsops import ensure_directory, hash_file, safe_move
 from ordo.trash import restore_from_trash
@@ -29,8 +30,9 @@ class UndoResult:
     operation_id: int
     reversed_: bool
     restored_to: Path | None = None
-    #: Where a file is still sitting because another program put it there
-    #: while the original was being restored.
+    #: Where a file is still sitting although the original is back: another
+    #: program changed it meanwhile or may still be writing to it, or it could
+    #: not be removed.
     left_at: Path | None = None
     refusal: str | None = None
 
@@ -48,14 +50,67 @@ def undo_operation(record: OperationRecord, *, journal: Journal) -> UndoResult:
             refusal=f"only applied operations can be undone; this one is {record.state}",
         )
 
-    if record.deduplicated:
-        return _undo_deduplication(record, journal=journal)
+    undo = _undo_deduplication if record.deduplicated else _undo_move
+    try:
+        result = undo(record)
+    except (OrdoError, OSError) as exc:
+        return UndoResult(record.id, reversed_=False, refusal=str(exc))
+    # Not a refusal if this fails: the file is back by now.
+    if result.reversed_:
+        journal.mark_undone(record.id)
+    return result
 
-    return _undo_move(record, journal=journal)
+
+def _unusable_folder(*, leaving: Path, returning_to: Path) -> str | None:
+    """Why the file cannot leave one folder for the other, if a permission is why.
+
+    Asked before anything is touched.  A file can be placed in one folder and
+    then turn out to be stuck in the other, which would leave it in both.
+    """
+    folder = _without_access(leaving, os.W_OK | os.X_OK)
+    if folder is None:
+        folder = _without_access(
+            returning_to, os.R_OK | os.W_OK | os.X_OK, to_create=os.W_OK | os.X_OK
+        )
+    if folder is None:
+        return None
+    return (
+        f"ordo cannot use the folder {folder}; check its permissions and undo again. "
+        "Nothing was changed"
+    )
 
 
-def _undo_move(record: OperationRecord, *, journal: Journal) -> UndoResult:
+def _without_access(folder: Path, needed: int, *, to_create: int | None = None) -> Path | None:
+    """The first folder on the way to `folder`, itself included, that keeps ordo out.
+
+    A folder that does not exist keeps nobody out, unless it has to be created:
+    `to_create` is then what the last one that does exist must allow.
+    """
+    last = Path(folder.anchor)
+    for step in (*reversed(folder.parents), folder):
+        # Told apart from "not allowed to look", because every folder above
+        # this one can be entered.
+        if not step.is_dir():
+            if to_create is None:
+                return None
+            needed = to_create
+            break
+        if not os.access(step, os.X_OK):
+            return step
+        last = step
+    return None if os.access(last, needed) else last
+
+
+def _undo_move(record: OperationRecord) -> UndoResult:
     current = record.final_path
+    destination_root = record.source_path.parent
+
+    unusable = _unusable_folder(leaving=current.parent, returning_to=destination_root)
+    if unusable is not None:
+        return UndoResult(record.id, reversed_=False, refusal=unusable)
+
+    if not os.path.lexists(current) and _is_back(record):
+        return UndoResult(record.id, reversed_=True, restored_to=record.source_path)
 
     if not current.is_file() or current.is_symlink():
         return UndoResult(
@@ -75,18 +130,24 @@ def _undo_move(record: OperationRecord, *, journal: Journal) -> UndoResult:
             ),
         )
 
-    destination_root = record.source_path.parent
-    try:
-        ensure_directory(destination_root, allowed_roots=[destination_root])
-        outcome = safe_move(
-            current,
-            record.source_path,
-            allowed_roots=[destination_root],
+    ensure_directory(destination_root, allowed_roots=[destination_root])
+    outcome = safe_move(
+        current,
+        record.source_path,
+        allowed_roots=[destination_root],
+        # Some disks cannot say whether a file is in use, and undo has to
+        # work there too.  The file goes back, and the other one stays.
+        copy_if_in_use=True,
+    )
+    if outcome.already_in_place and _have_two_names(current, outcome.destination):
+        return UndoResult(
+            record.id,
+            reversed_=False,
+            refusal=(
+                f"the file is back at {outcome.destination}, but {current} is still there. "
+                "Both names are the same file; keep one of them"
+            ),
         )
-    except (SafetyError, OrdoError) as exc:
-        return UndoResult(record.id, reversed_=False, refusal=str(exc))
-
-    journal.mark_undone(record.id)
     return UndoResult(
         record.id,
         reversed_=True,
@@ -95,7 +156,37 @@ def _undo_move(record: OperationRecord, *, journal: Journal) -> UndoResult:
     )
 
 
-def _undo_deduplication(record: OperationRecord, *, journal: Journal) -> UndoResult:
+def _is_back(record: OperationRecord) -> bool:
+    """Whether the file is where it came from, now that the filed one is gone.
+
+    So it is after an undo that found it under both names, once somebody has
+    deleted the filed one.
+    """
+    original = record.source_path
+    return (
+        original.is_file()
+        and not original.is_symlink()
+        and hash_file(original)[0] == record.content_hash
+    )
+
+
+def _have_two_names(filed: Path, original: Path) -> bool:
+    """Whether these paths, which lead to one file, are two names of it.
+
+    An undo that could not remove the filed name leaves two.  So did two scans
+    at once, in versions that gave one file two names.  It is only one name if
+    the paths differ by a linked folder, or by case on a disk that ignores it.
+    Deleting either would delete the file then.
+    """
+    if filed.stat().st_nlink == 1:
+        return False
+    if not filed.parent.samefile(original.parent):
+        return True
+    listed = {path.name for path in original.parent.iterdir()}
+    return len({filed.name, original.name} & listed) > 1
+
+
+def _undo_deduplication(record: OperationRecord) -> UndoResult:
     """Reverse a de-duplication by fetching the source back out of the trash.
 
     The destination file was never ordo's to begin with — it was already there
@@ -113,10 +204,16 @@ def _undo_deduplication(record: OperationRecord, *, journal: Journal) -> UndoRes
             ),
         )
 
-    try:
-        restored = restore_from_trash(record.trash_path, destination=record.source_path)
-    except TrashError as exc:
-        return UndoResult(record.id, reversed_=False, refusal=str(exc))
+    unusable = _unusable_folder(
+        leaving=record.trash_path.parent, returning_to=record.source_path.parent
+    )
+    if unusable is not None:
+        return UndoResult(record.id, reversed_=False, refusal=unusable)
 
-    journal.mark_undone(record.id)
-    return UndoResult(record.id, reversed_=True, restored_to=restored)
+    restored = restore_from_trash(record.trash_path, destination=record.source_path)
+    return UndoResult(
+        record.id,
+        reversed_=True,
+        restored_to=restored,
+        left_at=record.trash_path if os.path.lexists(record.trash_path) else None,
+    )

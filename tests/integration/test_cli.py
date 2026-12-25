@@ -9,11 +9,15 @@ tests on the individual layers cannot see.
 from __future__ import annotations
 
 import codecs
+import errno
+import io
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Iterator, Mapping
+from importlib import import_module
 from pathlib import Path
 
 import pytest
@@ -21,6 +25,7 @@ from typer.testing import CliRunner
 
 from ordo import __version__
 from ordo.cli.main import app, main
+from ordo.config.loader import load_config
 from ordo.config.models import WatchFolder
 from ordo.errors import FileSystemError
 from ordo.journal.store import Journal, PlannedOperation
@@ -40,8 +45,10 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setenv("XDG_DATA_HOME", str(root / ".local" / "share"))
     monkeypatch.setenv("ORDO_STATE_DIR", str(root / ".local" / "share" / "ordo"))
     # Rich wraps to 80 columns when stdout is not a terminal, which would split
-    # the messages these tests assert on across lines.
-    monkeypatch.setenv("COLUMNS", "200")
+    # the messages these tests assert on across lines.  They name files under
+    # `tmp_path`, whose length depends on where the tests run, and a path has at
+    # most 4096 bytes: this leaves room for two in one message.
+    monkeypatch.setenv("COLUMNS", "10000")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: root))
     yield root
 
@@ -58,6 +65,28 @@ def invoke_failing(*args: str) -> str:
     return result.output
 
 
+def answering(typed: str, *args: str) -> tuple[int, str]:
+    result = runner.invoke(app, ["init", *args], input=typed)
+    return result.exit_code, result.output
+
+
+def config_file(home: Path) -> Path:
+    return home / ".config" / "ordo" / "config.toml"
+
+
+def existing_config(home: Path, body: str | None) -> None:
+    if body is not None:
+        config_file(home).parent.mkdir(parents=True)
+        config_file(home).write_text(body, encoding="utf-8")
+
+
+def assert_config_is(home: Path, body: str | None) -> None:
+    """And nothing half written next to it."""
+    folder = config_file(home).parent
+    found = {entry.name: entry.read_text(encoding="utf-8") for entry in folder.glob("*")}
+    assert found == ({} if body is None else {"config.toml": body})
+
+
 def initialized(home: Path) -> None:
     invoke("init", "--yes")
 
@@ -70,27 +99,49 @@ def set_mode(home: Path, mode: str) -> None:
     )
 
 
+def cli_encoding(monkeypatch: pytest.MonkeyPatch, encoding: str | None) -> None:
+    if encoding is None:
+        monkeypatch.delenv("PYTHONIOENCODING", raising=False)
+    else:
+        monkeypatch.setenv("PYTHONIOENCODING", encoding)
+    if encoding in {None, ":"}:
+        # With UTF-8 mode and locale coercion off, CPython's C locale defaults
+        # to ASCII with surrogateescape even though nobody chose an error handler.
+        monkeypatch.setenv("LC_ALL", "C")
+        monkeypatch.setenv("PYTHONUTF8", "0")
+        monkeypatch.setenv("PYTHONCOERCECLOCALE", "0")
+
+
 @pytest.mark.parametrize(
     ("encoding", "display_name"),
     [
+        (None, "report.txt"),
         ("ascii", "caf?-?.txt"),
         ("latin-1", "café-?.txt"),
         ("utf-8", "café-猫.txt"),
         ("utf-8-sig", "café-猫.txt"),
     ],
 )
-def test_cli_output_encoding(home: Path, encoding: str, display_name: str) -> None:
+def test_cli_output_encoding(
+    home: Path, monkeypatch: pytest.MonkeyPatch, encoding: str | None, display_name: str
+) -> None:
     """An unprintable character must not turn a successful move into a failed command."""
     initialized(home)
     set_mode(home, "auto")
-    source = home / "Downloads" / "café-猫.txt"
+    # Real subprocesses see the newly written file, not the clock in conftest.
+    config = config_file(home)
+    text = config.read_text(encoding="utf-8")
+    assert "stable_seconds = 5" in text
+    config.write_text(text.replace("stable_seconds = 5", "stable_seconds = 0"), encoding="utf-8")
+    cli_encoding(monkeypatch, encoding)
+    # The C locale also changes how Python decodes paths. Test only stdout here.
+    source = home / "Downloads" / ("report.txt" if encoding is None else "café-猫.txt")
     content = "café and 猫"
     source.write_text(content, encoding="utf-8")
 
     def run(*args: str, expected: int = 0) -> str:
         result = subprocess.run(
             [sys.executable, "-m", "ordo.cli.main", *args],
-            env={**os.environ, "PYTHONIOENCODING": encoding},
             check=False,
             capture_output=True,
             timeout=30,
@@ -101,7 +152,7 @@ def test_cli_output_encoding(home: Path, encoding: str, display_name: str) -> No
             literal = source.name if args[0] == "export" else content
             assert literal.encode("utf-8") in result.stdout
             assert result.stdout.startswith(codecs.BOM_UTF8) == (encoding == "utf-8-sig")
-        return result.stdout.decode(encoding)
+        return result.stdout.decode(encoding or "ascii")
 
     assert display_name in run("scan", str(source.parent), "--apply")
     assert not source.exists()
@@ -117,6 +168,101 @@ def test_cli_output_encoding(home: Path, encoding: str, display_name: str) -> No
     run("undo", "--last")
     assert source.read_text(encoding="utf-8") == content
     assert not moved.exists()
+
+
+@pytest.mark.parametrize(
+    ("encoding", "content", "expected", "warns"),
+    [
+        (None, "café ? 猫", "caf? ? ?", True),
+        (":", "café ? 猫", "caf? ? ?", True),
+        ("ascii", "café ? 猫", "caf? ? ?", True),
+        ("ascii:replace", "café ? 猫", "caf? ? ?", True),
+        ("ascii", "really?", "really?", False),
+        ("latin-1", "café?", "café?", False),
+        ("ascii:backslashreplace", "café ? 猫", r"caf\xe9 ? \u732b", False),
+        ("utf-8", "café ? 猫", "café ? 猫", False),
+        ("utf-8-sig", "café ? 猫", "café ? 猫", False),
+    ],
+)
+def test_raw_extract_warns_only_for_replacement(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    encoding: str | None,
+    content: str,
+    expected: str,
+    warns: bool,
+) -> None:
+    initialized(home)
+    source = home / "Downloads" / "example.txt"
+    source.write_text(content, encoding="utf-8")
+    cli_encoding(monkeypatch, encoding)
+    result = subprocess.run(
+        [sys.executable, "-m", "ordo.cli.main", "extract", str(source), "--raw"],
+        check=False,
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == (expected + "\n").encode((encoding or "").partition(":")[0] or "ascii")
+    if warns:
+        assert len(result.stderr.splitlines()) == 1
+        assert b"replaced" in result.stderr
+    else:
+        assert result.stderr == b""
+
+
+def test_raw_warning_never_spills_into_stdout(home: Path) -> None:
+    initialized(home)
+    source = home / "Downloads" / "example.txt"
+    source.write_text("café?", encoding="utf-8")
+    result = subprocess.run(
+        [
+            "sh",
+            "-c",
+            'exec "$@" 2>&-',
+            "sh",
+            sys.executable,
+            "-m",
+            "ordo.cli.main",
+            "extract",
+            str(source),
+            "--raw",
+        ],
+        env={**os.environ, "PYTHONIOENCODING": "ascii"},
+        check=False,
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == 0
+    assert result.stdout == b"caf??\n"
+
+
+@pytest.mark.parametrize("setting", [":surrogateescape", "ascii:surrogateescape"])
+def test_explicit_surrogateescape_keeps_its_handler(
+    monkeypatch: pytest.MonkeyPatch, setting: str
+) -> None:
+    monkeypatch.setenv("PYTHONIOENCODING", setting)
+    monkeypatch.setattr(sys, "argv", ["ordo", "version"])
+    with io.TextIOWrapper(io.BytesIO(), encoding="ascii", errors="surrogateescape") as stream:
+        monkeypatch.setattr(sys, "stdout", stream)
+        monkeypatch.setattr(sys, "__stdout__", stream)
+        with pytest.raises(SystemExit) as exit_info:
+            main()
+        assert exit_info.value.code == 0
+        assert stream.errors == "surrogateescape"
+
+
+def test_export_with_stdout_closed(home: Path) -> None:
+    initialized(home)
+    result = subprocess.run(
+        ["sh", "-c", 'exec "$@" >&-', "sh", sys.executable, "-m", "ordo.cli.main", "export"],
+        check=False,
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == b""
 
 
 class TestInit:
@@ -168,6 +314,98 @@ class TestInit:
         assert "enabled = true" in with_ollama
         assert "off" in with_ollama.lower()
 
+    @pytest.mark.parametrize(
+        "answer", ["Downloads", "./Downloads", "../x", "$HOME/Downloads", "~nobody-here/x", "  "]
+    )
+    def test_a_folder_that_is_not_a_whole_path_is_asked_again(
+        self, home: Path, answer: str
+    ) -> None:
+        code, output = answering(f"{answer}\n~/Inbox\n{answer}\n~/Papers\n" + "\n" * 20)
+
+        assert code == 0, output
+        again = "Please type the whole path, starting with / or ~/, such as "
+        assert output.count(f"{again}~/Downloads\n") == 1
+        assert output.count(f"{again}~/Documents\n") == 1
+        config = load_config(config_file(home))
+        assert [folder.path for folder in config.watch] == [home / "Inbox"]
+        assert config.triage.destination == home / "Papers" / "_triagem"
+
+    def test_enter_accepts_what_is_suggested(self, home: Path) -> None:
+        code, output = answering("\n" * 20)
+
+        assert code == 0, output
+        assert "Please type" not in output
+        with_enter = config_file(home).read_bytes()
+        invoke("init", "--yes", "--force")
+        assert config_file(home).read_bytes() == with_enter
+
+    def test_a_whole_path_is_taken_as_it_is(self, home: Path) -> None:
+        code, output = answering(f"{home}/Inbox\n{home}/Papers\n" + "\n" * 20)
+
+        assert code == 0, output
+        assert "Please type" not in output
+        assert load_config(config_file(home)).watch[0].path == home / "Inbox"
+
+    @pytest.mark.parametrize("typed", ["", "Downloads\n", "\n", "\nDocuments\n", "\n\n\n"])
+    @pytest.mark.parametrize("before", [None, "mine = true\n"])
+    def test_it_stops_when_the_input_ends(self, home: Path, typed: str, before: str | None) -> None:
+        existing_config(home, before)
+
+        code, output = answering(typed, "--force")
+
+        assert code == 1
+        assert "Aborted" in output
+        assert_config_is(home, before)
+
+    @pytest.mark.parametrize(
+        "folder",
+        ['/tmp/a"b', "/etc/ordo", "/tmp/\udcff"],
+        ids=["breaks the file", "is refused", "is not text"],
+    )
+    @pytest.mark.parametrize("before", [None, "mine = true\n"])
+    def test_a_configuration_that_does_not_load_is_not_written(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch, folder: str, before: str | None
+    ) -> None:
+        existing_config(home, before)
+        monkeypatch.setattr("ordo.cli.commands.setup.xdg_user_dir", lambda *_, **__: Path(folder))
+
+        output = invoke_failing("init", "--yes", "--force")
+
+        assert "No configuration was written" in output
+        assert "configuration written to" not in output
+        assert_config_is(home, before)
+
+    @pytest.mark.parametrize("before", [None, "mine = true\n"])
+    def test_a_disk_that_is_full_leaves_what_was_there(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch, before: str | None
+    ) -> None:
+        existing_config(home, before)
+
+        def full(_descriptor: int) -> None:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+        monkeypatch.setattr("ordo.cli.commands.setup.os.fsync", full)
+
+        invoke_failing("init", "--yes", "--force")
+
+        assert_config_is(home, before)
+
+    def test_force_keeps_the_permissions_and_a_link(self, home: Path) -> None:
+        config = config_file(home)
+        real = home / "dotfiles" / "ordo.toml"
+        real.parent.mkdir()
+        real.write_text("mine = true\n", encoding="utf-8")
+        real.chmod(0o600)
+        config.parent.mkdir(parents=True)
+        config.symlink_to(real)
+
+        invoke("init", "--yes", "--force")
+
+        assert config.is_symlink()
+        assert load_config(real).mode == "shadow"
+        assert real.stat().st_mode & 0o777 == 0o600
+        assert [entry.name for entry in real.parent.iterdir()] == ["ordo.toml"]
+
 
 class TestDoctor:
     def test_reports_a_healthy_setup(self, home: Path) -> None:
@@ -177,6 +415,26 @@ class TestDoctor:
         assert "All good" in output
         assert "unprivileged user" in output
         assert "nothing will be moved" in output
+
+    def test_names_a_leftover_file_it_does_not_recognize_without_failing(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        (home / "Downloads" / "nota.pdf").write_bytes(b"conteudo da nota")
+        invoke("scan", str(home / "Downloads"), "--apply")
+        with Journal(home / ".local" / "share" / "ordo" / "journal.sqlite3") as journal:
+            (folder,) = journal.destinations()
+        leftover = folder / ".ordo-tmp-deadbeef"
+        leftover.write_bytes(b"outro conteudo")
+        monkeypatch.setattr(import_module("ordo.journal.reconcile"), "_TEMP_GRACE_SECONDS", 0)
+
+        for _ in range(2):
+            output = invoke("doctor")
+            assert "leftover files" in output
+            assert leftover.name in output
+            assert "All good" in output
+        assert leftover.read_bytes() == b"outro conteudo"
 
     def test_without_a_configuration_it_points_at_init(self, home: Path) -> None:
         output = invoke_failing("doctor")
@@ -305,6 +563,25 @@ class TestRunAndScan:
         assert list(downloads.iterdir()) == []
         assert len(list((home / "Documents" / "_triagem").iterdir())) == 1
 
+    def test_scan_with_apply_fails_if_any_file_did_and_still_does_the_rest(
+        self, home: Path
+    ) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        downloads = home / "Downloads"
+        for name in ("a.rpm", "b.png", "c.rpm"):
+            (downloads / name).write_text(name, encoding="utf-8")
+        images = home / "Documents" / "imagens"
+        images.rmdir()
+        images.write_text("a file where the folder should be", encoding="utf-8")
+
+        assert "Nothing was moved" in invoke("scan", str(downloads))
+        output = invoke_failing("scan", str(downloads), "--apply")
+
+        assert "2 moved" in output
+        assert "1 failed" in output
+        assert [path.name for path in downloads.iterdir()] == ["b.png"]
+
     def test_scan_skips_in_flight_downloads_and_symlinks(self, home: Path) -> None:
         initialized(home)
         set_mode(home, "auto")
@@ -387,7 +664,7 @@ class TestNameThatIsNotUtf8:
         text = config.read_text(encoding="utf-8")
         config.write_text(text.replace('mode = "auto"', f'mode = "{mode}"'), encoding="utf-8")
 
-        output = invoke("scan", str(odd.parent), "--apply")
+        output = invoke_failing("scan", str(odd.parent), "--apply")
 
         assert r"caf\xe9.png" in output
         assert "not valid UTF-8" in output
@@ -412,14 +689,14 @@ class TestNameThatIsNotUtf8:
         folder = home / os.fsdecode(b"m\xfasica")
         odd.parent.rename(folder)
 
-        output = invoke("scan", str(folder), "--apply")
+        output = invoke_failing("scan", str(folder), "--apply")
 
         assert r"m\xfasica" in output
         assert "3 failed" in output
         assert len(list(folder.iterdir())) == 3
 
     def test_the_commands_that_only_read_still_work(self, home: Path, odd: Path) -> None:
-        invoke("scan", str(odd.parent), "--apply")
+        invoke_failing("scan", str(odd.parent), "--apply")
 
         for command in (["history"], ["export"], ["doctor"], ["review", "--list"], ["stats"]):
             assert os.fsdecode(b"caf\xe9") not in invoke(*command)
@@ -666,6 +943,72 @@ class TestHistoryExplainUndo:
         assert "3 of 3 operation(s) undone" in output
         assert sorted(p.name for p in downloads.iterdir()) == ["a.png", "b.png", "c.rpm"]
 
+    def test_undo_since_reaches_every_operation_in_the_window(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        downloads = home / "Downloads"
+        names = [f"{number:04}.png" for number in range(1005)]
+        for name in names:
+            (downloads / name).write_text(name, encoding="utf-8")
+        invoke("scan", str(downloads), "--apply")
+        assert list(downloads.iterdir()) == []
+
+        output = invoke("undo", "--since", "1h")
+
+        assert "1005 of 1005 operation(s) undone" in output
+        assert {path.name: path.read_text(encoding="utf-8") for path in downloads.iterdir()} == {
+            name: name for name in names
+        }
+        restored = [int(number) for number in re.findall(r"#(\d+) restored", output)]
+        assert restored == list(range(1005, 0, -1)), "newest first"
+        assert "nothing to undo" in invoke("undo", "--since", "1h")
+
+    def test_undo_since_goes_on_after_a_refusal_and_reports_it(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        downloads = home / "Downloads"
+        for name in ("a.png", "b.png", "c.png", "d.png"):
+            (downloads / name).write_text(name, encoding="utf-8")
+        invoke("scan", str(downloads), "--apply")
+        filed = {p.read_text(encoding="utf-8"): p for p in (home / "Documents").rglob("*.png")}
+        filed["b.png"].unlink()
+        filed["c.png"].write_text("editado depois", encoding="utf-8")
+
+        output = invoke_failing("undo", "--since", "1h")
+
+        assert sorted(p.name for p in downloads.iterdir()) == ["a.png", "d.png"]
+        _, summary = output.split("2 of 4 operation(s) undone, 2 left as they are:")
+        assert re.search(r"#\d+ not undone: .*is no longer there", summary)
+        assert re.search(r"#\d+ not undone: .*has changed since", summary)
+
+    def test_undo_by_id_fails_when_there_is_nothing_left_to_reverse(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        target = home / "Downloads" / "foto.png"
+        target.write_text("imagem", encoding="utf-8")
+        invoke("run", str(target))
+        invoke("undo", "1")
+
+        assert "this one is undone" in invoke_failing("undo", "1")
+        assert "nothing to undo" in invoke("undo", "--last")
+
+    def test_undo_prints_names_that_look_like_markup(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        folder = home / "Downloads" / "pasta["
+        folder.mkdir()
+        target = folder / "a].png"
+        # The second one is a duplicate, and comes back only under a free name.
+        for _ in range(2):
+            target.write_text("imagem", encoding="utf-8")
+            invoke("scan", str(folder), "--apply")
+        target.write_text("outra", encoding="utf-8")
+
+        output = invoke_failing("undo", "--since", "1h")
+
+        assert "restored to ~/Downloads/pasta[/a]-2.png" in output
+        assert f"cannot restore to {target}:" in output
+
     def test_undo_refuses_a_file_changed_since_the_move(self, home: Path) -> None:
         initialized(home)
         set_mode(home, "auto")
@@ -676,8 +1019,9 @@ class TestHistoryExplainUndo:
         moved = next((home / "Documents" / "imagens").iterdir())
         moved.write_text("editado depois", encoding="utf-8")
 
-        output = invoke("undo", "--last")
+        output = invoke_failing("undo", "--last")
 
+        assert "0 of 1 operation(s) undone, 1 left as it is" in output
         assert "not undone" in output
         assert "has changed" in output
         assert moved.read_text(encoding="utf-8") == "editado depois"
@@ -691,8 +1035,7 @@ class TestHistoryExplainUndo:
             invoke("run", str(target))
         target.write_text("outra", encoding="utf-8")
 
-        # On one line again: the two paths together are wider than the terminal.
-        output = " ".join(invoke("undo", "--last").split())
+        output = invoke_failing("undo", "--last")
 
         trashed = home / ".local" / "share" / "Trash" / "files" / "foto.png"
         assert "not undone" in output
