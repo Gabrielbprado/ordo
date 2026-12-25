@@ -285,7 +285,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   all three. The path you asked about is still shown as it is.
 - **`ordo export --redact` also finds personal data split by an invisible
   character**, in paths, reasons and errors. A run of spaces in those fields may
-  come out as one. Without `--redact` the export is unchanged.
+  come out as one. The short title a model gave a document is covered as well.
+  Without `--redact` the export is unchanged.
+- **A `host` with a user name or password in it is refused.** The message says
+  where the key goes instead (`api_key_env`) and does not repeat the value. If a
+  consent record from before has one, `ordo export --redact` leaves it out.
 - **An invisible character no longer hides personal data in a file name or in
   document metadata.** When redaction is on, both are cleaned the way the
   excerpt already was, before anything is looked for. The file on disk keeps its

@@ -404,6 +404,29 @@ class TestTheRemoteProvider:
         with pytest.raises(ConfigError, match="still the local default"):
             parse_config(minimal(tmp_path, extra=extra))
 
+    @pytest.mark.parametrize("provider", ["local", "remote"])
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "https://usuario:segredo@api.example.com/v1",
+            "http://localhost:segredo@example.com",
+            "https://segredo@api.example.com/v1",
+            "https://usuario:segredo/1#2@api.example.com",
+            "HTTPS://usuario:segredo@api.example.com/v1",
+            "usuario:segredo@api.example.com",
+        ],
+    )
+    def test_a_host_with_credentials_is_refused_without_repeating_them(
+        self, tmp_path: Path, provider: str, host: str
+    ) -> None:
+        """The host is printed and recorded, so a password in it would be too."""
+        extra = f'\n[classify]\nprovider = "{provider}"\nhost = "{host}"\n'
+        with pytest.raises(ConfigError, match="api_key_env") as refused:
+            parse_config(minimal(tmp_path, extra=extra))
+
+        assert "classify.host" in str(refused.value)
+        assert "segredo" not in str(refused.value)
+
     def test_the_key_variable_is_a_name_not_a_key(self, tmp_path: Path) -> None:
         extra = '\n[classify]\napi_key_env = "sk-not-a-variable-name"\n'
         with pytest.raises(ConfigError, match="api_key_env"):

@@ -373,7 +373,22 @@ class ClassifyConfig(_Strict):
 
     @field_validator("host")
     @classmethod
-    def _host_must_be_http(cls, value: str) -> str:
+    def _host_must_be_an_address_and_nothing_else(cls, value: str) -> str:
+        """Refuse a user name or a password in the address, then a bad scheme.
+
+        The host is printed, and it is written into the consent record, so a
+        password in it would be too.  Any `@` counts, not only one before the
+        first slash: a password may hold a slash of its own, and `localhost:x@`
+        in front of another machine's name reads as this one.  This check comes
+        first and does not repeat the value, because the next one does.
+        """
+        if "@" in value:
+            msg = (
+                "host must be the address alone, with no user name or password in it; "
+                "put the key in an environment variable and name it in api_key_env "
+                "(an '@' that belongs to the path is written %40)"
+            )
+            raise ValueError(msg)
         if not value.startswith(("http://", "https://")):
             msg = f"host {value!r} must start with http:// or https://"
             raise ValueError(msg)

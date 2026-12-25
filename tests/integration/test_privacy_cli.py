@@ -23,7 +23,7 @@ from ordo.errors import OrdoError
 from ordo.journal.cache import ClassificationCache
 from ordo.journal.store import Journal, PlannedOperation
 from ordo.pipeline.decision import Decision
-from ordo.privacy.consent import consent_path
+from ordo.privacy.consent import ConsentTerms, consent_path, store_consent
 
 runner = CliRunner()
 
@@ -331,6 +331,7 @@ class TestExport:
         assert operation["reasoning"] == "from [EMAIL]"
         assert operation["error"] == "could not read [CPF]"
         assert remembered["reasoning"] == "from [EMAIL]"
+        assert remembered["title_slug"] == "recibo-[CPF]"
 
     def test_without_redact_an_invisible_character_is_exported_as_it_is(self, home: Path) -> None:
         self._record_hidden(home)
@@ -342,6 +343,28 @@ class TestExport:
         assert operation["reasoning"] == f"from {HIDDEN_EMAIL}"
         assert operation["error"] == f"could not read {HIDDEN_CPF}"
         assert document["classifications"][0]["reasoning"] == f"from {HIDDEN_EMAIL}"
+        assert document["classifications"][0]["title_slug"] == "recibo-52998224725"
+
+    @pytest.mark.parametrize(
+        ("host", "shown_as"),
+        [
+            ("https://api.example.com/v1", "https://api.example.com/v1"),
+            ("https://ana:segredo@api.example.com/v1", "https://[TOKEN]@api.example.com/v1"),
+            ("https://ana:seg/re@do@intranet", "https://[TOKEN]@intranet"),
+        ],
+    )
+    def test_redact_leaves_out_credentials_in_an_old_consent_record(
+        self, home: Path, host: str, shown_as: str
+    ) -> None:
+        """The configuration refuses them now; a record from before is still there."""
+        terms = ConsentTerms(provider="remote", host=host, model="m", max_excerpt_chars=4000)
+        store_consent(home / "state", terms)
+
+        redacted = json.loads(invoke(home, "export", "--redact").stdout)["consent"]
+        complete = json.loads(invoke(home, "export").stdout)["consent"]
+
+        assert redacted == complete | {"host": shown_as}
+        assert complete["host"] == host
 
     def _record_hidden(self, home: Path) -> None:
         """One operation and one remembered answer, in every free-text field.
@@ -371,6 +394,7 @@ class TestExport:
                     category="nf",
                     decided_by="llm_local",
                     detail="",
+                    title_slug="recibo-52998224725",
                     reasoning=f"from {HIDDEN_EMAIL}",
                 ),
                 model="m",
