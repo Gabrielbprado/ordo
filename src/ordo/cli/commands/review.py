@@ -86,6 +86,9 @@ def history_command(
         except ValueError as exc:
             error(str(exc))
             raise typer.Exit(code=1) from exc
+        except OverflowError as exc:
+            error("the period is too long")
+            raise typer.Exit(code=1) from exc
 
     records = context.journal.recent(limit=limit, states=states, since=moment)
     if not records:
@@ -247,6 +250,9 @@ def _targets(
             moment = datetime.now(UTC) - parse_duration(since)
         except ValueError as exc:
             error(str(exc))
+            raise typer.Exit(code=1) from exc
+        except OverflowError as exc:
+            error("the period is too long")
             raise typer.Exit(code=1) from exc
         return journal.applied_since(moment)
 

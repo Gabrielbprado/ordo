@@ -8,7 +8,9 @@ of the command it belongs to.
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 import stat
 import textwrap
 from collections.abc import Iterator
@@ -331,6 +333,13 @@ class TestPurge:
         with Journal(home / "state" / "journal.sqlite3") as journal:
             assert [record.source_path.name for record in journal.recent()] == ["b.pdf"]
 
+    @pytest.mark.parametrize("days", ["99999999", "99999999999999"])
+    def test_a_period_too_long_is_refused(self, home: Path, days: str) -> None:
+        result = invoke(home, "purge", "--older-than", days, "--yes")
+
+        assert result.exit_code == 1
+        assert "the period is too long" in result.stdout
+
 
 class TestAPlanExpires:
     """What `ordo scan` shows without moving is recorded, and does not stay forever."""
@@ -433,6 +442,37 @@ class TestExport:
 
         assert result.exit_code == 0
         assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+    @pytest.mark.parametrize(
+        ("destination", "reason"),
+        [("missing-folder/a.json", errno.ENOENT), ("Downloads", errno.EISDIR)],
+    )
+    @pytest.mark.parametrize("force", [False, True])
+    def test_unwritable_output_reports_the_path_and_reason(
+        self, home: Path, destination: str, reason: int, force: bool
+    ) -> None:
+        target = home / destination
+        args = ["--force"] if force else []
+        result = invoke(home, "export", "--output", str(target), *args)
+
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        assert len(result.stdout.splitlines()) == 1
+        assert str(target) in result.stdout
+        assert os.strerror(reason) in result.stdout
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="no folder is closed to root")
+    def test_no_permission_to_write_the_export(self, home: Path) -> None:
+        folder = home / "read-only"
+        folder.mkdir(mode=0o500)
+        target = folder / "export.json"
+
+        result = invoke(home, "export", "--output", str(target))
+
+        assert result.exit_code == 1
+        assert str(target) in result.stdout
+        assert os.strerror(errno.EACCES) in result.stdout
+        assert not target.exists()
 
     def test_it_will_not_silently_replace_a_file(self, home: Path) -> None:
         target = home / "export.json"

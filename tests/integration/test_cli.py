@@ -8,10 +8,14 @@ tests on the individual layers cannot see.
 
 from __future__ import annotations
 
+import codecs
 import errno
+import io
 import json
 import os
 import re
+import subprocess
+import sys
 from collections.abc import Iterator, Mapping
 from importlib import import_module
 from pathlib import Path
@@ -93,6 +97,172 @@ def set_mode(home: Path, mode: str) -> None:
         config.read_text(encoding="utf-8").replace('mode = "shadow"', f'mode = "{mode}"'),
         encoding="utf-8",
     )
+
+
+def cli_encoding(monkeypatch: pytest.MonkeyPatch, encoding: str | None) -> None:
+    if encoding is None:
+        monkeypatch.delenv("PYTHONIOENCODING", raising=False)
+    else:
+        monkeypatch.setenv("PYTHONIOENCODING", encoding)
+    if encoding in {None, ":"}:
+        # With UTF-8 mode and locale coercion off, CPython's C locale defaults
+        # to ASCII with surrogateescape even though nobody chose an error handler.
+        monkeypatch.setenv("LC_ALL", "C")
+        monkeypatch.setenv("PYTHONUTF8", "0")
+        monkeypatch.setenv("PYTHONCOERCECLOCALE", "0")
+
+
+@pytest.mark.parametrize(
+    ("encoding", "display_name"),
+    [
+        (None, "report.txt"),
+        ("ascii", "caf?-?.txt"),
+        ("latin-1", "café-?.txt"),
+        ("utf-8", "café-猫.txt"),
+        ("utf-8-sig", "café-猫.txt"),
+    ],
+)
+def test_cli_output_encoding(
+    home: Path, monkeypatch: pytest.MonkeyPatch, encoding: str | None, display_name: str
+) -> None:
+    """An unprintable character must not turn a successful move into a failed command."""
+    initialized(home)
+    set_mode(home, "auto")
+    # Real subprocesses see the newly written file, not the clock in conftest.
+    config = config_file(home)
+    text = config.read_text(encoding="utf-8")
+    assert "stable_seconds = 5" in text
+    config.write_text(text.replace("stable_seconds = 5", "stable_seconds = 0"), encoding="utf-8")
+    cli_encoding(monkeypatch, encoding)
+    # The C locale also changes how Python decodes paths. Test only stdout here.
+    source = home / "Downloads" / ("report.txt" if encoding is None else "café-猫.txt")
+    content = "café and 猫"
+    source.write_text(content, encoding="utf-8")
+
+    def run(*args: str, expected: int = 0) -> str:
+        result = subprocess.run(
+            [sys.executable, "-m", "ordo.cli.main", *args],
+            check=False,
+            capture_output=True,
+            timeout=30,
+        )
+        assert result.returncode == expected, (result.stdout, result.stderr)
+        if args[0] in {"export", "extract"} and encoding in {"utf-8", "utf-8-sig"}:
+            # Keep Unicode literal in JSON, not just equivalent after parsing.
+            literal = source.name if args[0] == "export" else content
+            assert literal.encode("utf-8") in result.stdout
+            assert result.stdout.startswith(codecs.BOM_UTF8) == (encoding == "utf-8-sig")
+        return result.stdout.decode(encoding or "ascii")
+
+    assert display_name in run("scan", str(source.parent), "--apply")
+    assert not source.exists()
+    assert display_name in run("history")
+    assert "All good" in run("doctor")
+    # Replacement is for display only. Structured output keeps the original data.
+    row = json.loads(run("export"))["operations"][0]
+    assert row["source_path"] == str(source)
+    moved = Path(row["applied_path"])
+    assert moved.read_text(encoding="utf-8") == content
+    assert json.loads(run("extract", str(moved), "--json"))["text"] == content
+    assert display_name in run("run", str(source), expected=1)
+    run("undo", "--last")
+    assert source.read_text(encoding="utf-8") == content
+    assert not moved.exists()
+
+
+@pytest.mark.parametrize(
+    ("encoding", "content", "expected", "warns"),
+    [
+        (None, "café ? 猫", "caf? ? ?", True),
+        (":", "café ? 猫", "caf? ? ?", True),
+        ("ascii", "café ? 猫", "caf? ? ?", True),
+        ("ascii:replace", "café ? 猫", "caf? ? ?", True),
+        ("ascii", "really?", "really?", False),
+        ("latin-1", "café?", "café?", False),
+        ("ascii:backslashreplace", "café ? 猫", r"caf\xe9 ? \u732b", False),
+        ("utf-8", "café ? 猫", "café ? 猫", False),
+        ("utf-8-sig", "café ? 猫", "café ? 猫", False),
+    ],
+)
+def test_raw_extract_warns_only_for_replacement(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    encoding: str | None,
+    content: str,
+    expected: str,
+    warns: bool,
+) -> None:
+    initialized(home)
+    source = home / "Downloads" / "example.txt"
+    source.write_text(content, encoding="utf-8")
+    cli_encoding(monkeypatch, encoding)
+    result = subprocess.run(
+        [sys.executable, "-m", "ordo.cli.main", "extract", str(source), "--raw"],
+        check=False,
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == (expected + "\n").encode((encoding or "").partition(":")[0] or "ascii")
+    if warns:
+        assert len(result.stderr.splitlines()) == 1
+        assert b"replaced" in result.stderr
+    else:
+        assert result.stderr == b""
+
+
+def test_raw_warning_never_spills_into_stdout(home: Path) -> None:
+    initialized(home)
+    source = home / "Downloads" / "example.txt"
+    source.write_text("café?", encoding="utf-8")
+    result = subprocess.run(
+        [
+            "sh",
+            "-c",
+            'exec "$@" 2>&-',
+            "sh",
+            sys.executable,
+            "-m",
+            "ordo.cli.main",
+            "extract",
+            str(source),
+            "--raw",
+        ],
+        env={**os.environ, "PYTHONIOENCODING": "ascii"},
+        check=False,
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == 0
+    assert result.stdout == b"caf??\n"
+
+
+@pytest.mark.parametrize("setting", [":surrogateescape", "ascii:surrogateescape"])
+def test_explicit_surrogateescape_keeps_its_handler(
+    monkeypatch: pytest.MonkeyPatch, setting: str
+) -> None:
+    monkeypatch.setenv("PYTHONIOENCODING", setting)
+    monkeypatch.setattr(sys, "argv", ["ordo", "version"])
+    with io.TextIOWrapper(io.BytesIO(), encoding="ascii", errors="surrogateescape") as stream:
+        monkeypatch.setattr(sys, "stdout", stream)
+        monkeypatch.setattr(sys, "__stdout__", stream)
+        with pytest.raises(SystemExit) as exit_info:
+            main()
+        assert exit_info.value.code == 0
+        assert stream.errors == "surrogateescape"
+
+
+def test_export_with_stdout_closed(home: Path) -> None:
+    initialized(home)
+    result = subprocess.run(
+        ["sh", "-c", 'exec "$@" >&-', "sh", sys.executable, "-m", "ordo.cli.main", "export"],
+        check=False,
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == b""
 
 
 class TestInit:
@@ -880,6 +1050,12 @@ class TestHistoryExplainUndo:
     def test_undo_rejects_an_unparseable_period(self, home: Path) -> None:
         initialized(home)
         assert "cannot parse the period" in invoke_failing("undo", "--since", "ontem")
+
+    @pytest.mark.parametrize("command", ["undo", "history"])
+    @pytest.mark.parametrize("period", ["99999999d", "99999999999999h"])
+    def test_a_period_too_long_is_refused(self, home: Path, command: str, period: str) -> None:
+        initialized(home)
+        assert "the period is too long" in invoke_failing(command, "--since", period)
 
 
 class TestMarkupInWhatCameOutOfAFile:

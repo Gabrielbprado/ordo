@@ -37,7 +37,7 @@ from rich.text import Text
 from ordo import __version__
 from ordo.classify.layer import consent_terms
 from ordo.cli.context import AppContext
-from ordo.cli.render import console, error, styled, warn
+from ordo.cli.render import console, error, stdout_is_utf8, styled, warn
 from ordo.config.models import is_loopback, printable_host
 from ordo.journal.cache import ClassificationCache
 from ordo.journal.store import Journal, OperationRecord
@@ -155,6 +155,9 @@ def purge_command(
     except PurgeRefusedError as exc:
         error(str(exc))
         raise typer.Exit(code=1) from exc
+    except OverflowError as exc:
+        error("the period is too long. Nothing was erased.")
+        raise typer.Exit(code=1) from exc
 
     console.print(
         f"Removed {report.operations} operation(s) and "
@@ -172,7 +175,8 @@ def export_command(
 ) -> None:
     """Write out everything ordo has recorded, as one JSON document."""
     document = _export_document(context, redact=redact)
-    rendered = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+    escape = output is None and not stdout_is_utf8()
+    rendered = json.dumps(document, indent=2, ensure_ascii=escape) + "\n"
 
     if output is None:
         # Plain `print`, as `ordo extract --json` does: this output is for
@@ -182,16 +186,20 @@ def export_command(
         return
 
     output = output.expanduser()
-    if output.exists() and not force:
-        error(f"{output} already exists. Pass --force to replace it.")
-        raise typer.Exit(code=1)
+    try:
+        if not force and output.exists() and not output.is_dir():
+            error(f"{output} already exists. Pass --force to replace it.")
+            raise typer.Exit(code=1)
 
-    # 0600 before any content, because this file holds every filename ordo has
-    # ever organized — the most revealing thing it can produce.
-    descriptor = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        handle.write(rendered)
-    output.chmod(0o600)
+        # 0600 before any content, because this file holds every filename ordo has
+        # ever organized — the most revealing thing it can produce.
+        descriptor = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(rendered)
+        output.chmod(0o600)
+    except OSError as exc:
+        error(f"Could not write {output}: {exc.strerror or exc}")
+        raise typer.Exit(code=1) from exc
 
     console.print(f"Wrote {one_line(str(output))} ({len(rendered)} bytes, readable only by you).")
     if not redact:

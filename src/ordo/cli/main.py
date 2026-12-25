@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
+from io import TextIOWrapper
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -25,7 +27,7 @@ from ordo.cli.commands.review import (
 )
 from ordo.cli.commands.setup import doctor_command, init_command
 from ordo.cli.context import AppContext, resolve_state_dir
-from ordo.cli.render import console, error
+from ordo.cli.render import console, error, stdout_is_utf8
 from ordo.errors import ConfigError, NoWindowError, OrdoError, PrivilegeError
 from ordo.visible import one_line
 
@@ -319,6 +321,20 @@ def version() -> None:
 
 def main() -> None:
     """Entry point that turns ordo's errors into readable messages."""
+    if isinstance(sys.stdout, TextIOWrapper) and not stdout_is_utf8():
+        # In the C locale, Python can default to ASCII with surrogateescape:
+        # that still raises for ordinary Unicode. Keep a caller's chosen
+        # handler (including surrogateescape) rather than replacing it.
+        implicit_surrogateescape = (
+            sys.stdout is sys.__stdout__
+            and sys.stdout.errors == "surrogateescape"
+            and (
+                sys.flags.ignore_environment
+                or not os.environ.get("PYTHONIOENCODING", "").partition(":")[2]
+            )
+        )
+        if sys.stdout.errors == "strict" or implicit_surrogateescape:
+            sys.stdout.reconfigure(errors="replace")
     try:
         app()
     except OrdoError as exc:
