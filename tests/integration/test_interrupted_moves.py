@@ -36,7 +36,7 @@ OTHER = b"outro documento"
 Disposal = Literal["trash", "unlink"]
 
 #: Everything in `os` that a move calls to change the filesystem or to flush it.
-#: `renameat2`, which is not in there, comes on top.
+#: `renameat2` and `syncfs`, which are not in there, come on top.
 CALLS = ("link", "unlink", "rename", "open", "write", "fsync", "utime", "fchmod")
 
 #: Far more than any move makes; only stops a runaway loop.
@@ -109,6 +109,7 @@ def killed_during(scene: Scene, should_die: Callable[[str, int, str], bool]) -> 
             for name in CALLS:
                 setattr(os, name, wrap(name, getattr(os, name)))
             naming._renameat2 = wrap("renameat2", naming._renameat2)
+            naming._syncfs = wrap("syncfs", naming._syncfs)
             execute(plan, journal=journal, config=config)
             os._exit(0)
         except BaseException:

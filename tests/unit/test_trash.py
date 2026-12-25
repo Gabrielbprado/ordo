@@ -229,9 +229,9 @@ class TestRestoreKeepsWhatIsThere:
         sync = trash._sync_directory
 
         # As browsers and editors save: written aside, then renamed over.
-        def save_over(directory: Path) -> None:
+        def save_over(directory: Path, *, renamed: bool) -> None:
             make_file(downloads, "nota.pdf.part", "novo").replace(destination)
-            sync(directory)
+            sync(directory, renamed=renamed)
 
         monkeypatch.setattr(trash, "_sync_directory", save_over)
         with pytest.raises(TrashError, match="already there") as refusal:
@@ -304,9 +304,9 @@ class TestRestoreKeepsWhatIsThere:
     ) -> None:
         sync = trash._sync_directory
 
-        def trash_another(directory: Path) -> None:
+        def trash_another(directory: Path, *, renamed: bool) -> None:
             make_file(trashed.parent, "outro", "outro").replace(trashed)
-            sync(directory)
+            sync(directory, renamed=renamed)
 
         monkeypatch.setattr(trash, "_sync_directory", trash_another)
         destination = restore_from_trash(trashed, destination=downloads / "nota.pdf")
@@ -314,6 +314,30 @@ class TestRestoreKeepsWhatIsThere:
         assert destination.read_text(encoding="utf-8") == "antigo"
         assert trashed.read_text(encoding="utf-8") == "outro"
         assert info_path_for(trashed).exists()
+
+    @pytest.mark.parametrize("fails", [False, True], ids=["flushed", "cannot be flushed"])
+    def test_without_hard_links_the_disk_is_flushed_before_the_trash_is_emptied(
+        self,
+        trashed: Path,
+        downloads: Path,
+        no_hard_links: None,
+        monkeypatch: pytest.MonkeyPatch,
+        fails: bool,
+    ) -> None:
+        destination = downloads / "nota.pdf"
+        seen: list[tuple[str, str]] = []
+
+        def syncfs(_fd: int) -> None:
+            seen.append((destination.read_text(encoding="utf-8"), trashed.read_text("utf-8")))
+            if fails:
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+        monkeypatch.setattr(naming, "_syncfs", syncfs)
+        restore_from_trash(trashed, destination=destination)
+
+        assert seen == [("antigo", "antigo")]
+        assert destination.read_text(encoding="utf-8") == "antigo"
+        assert (trashed.exists(), info_path_for(trashed).exists()) == (fails, fails)
 
     @pytest.mark.usefixtures("_links")
     def test_the_file_comes_back_whole(self, trashed: Path, downloads: Path) -> None:

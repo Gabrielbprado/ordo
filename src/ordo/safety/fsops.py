@@ -16,8 +16,9 @@ The guarantees implemented here:
   through `/proc/self/fd`, so the file that gets moved is provably the file
   that got inspected and hashed.
 * **Never lose data on a crash.**  A cross-device move copies to a temporary
-  file, `fsync`s it, gives it its name, and only then removes the source.
-  A crash at any point leaves the content readable in at least one location.
+  file, `fsync`s it, gives it its name, waits until that name is on the disk
+  too, and only then removes the source.  A crash at any point, or a disk that
+  is pulled out, leaves the content readable in at least one location.
 * **Never delete without proof.**  The source of a cross-device move is
   removed only after the destination's hash has been verified to match.
 * **Never remove somebody else's file.**  Just before the source is removed its
@@ -55,7 +56,12 @@ from ordo.errors import (
     SymlinkError,
 )
 from ordo.safety.forbidden import forbidden_reason
-from ordo.safety.naming import CANNOT_LINK, link_or_rename, rename_without_replacing
+from ordo.safety.naming import (
+    CANNOT_LINK,
+    flush_name,
+    link_or_rename,
+    rename_without_replacing,
+)
 from ordo.safety.paths import numbered_variants
 from ordo.safety.writers import no_writers
 from ordo.trash import trash_file
@@ -703,6 +709,8 @@ class _Placement:
     info: os.stat_result
     #: The source itself has the new name now, and its old one is gone.
     renamed: bool = False
+    #: The name came from a rename, of the source or of a copy.  See `flush_name`.
+    by_rename: bool = False
 
 
 def _place(
@@ -761,7 +769,7 @@ def _place(
     try:
         announce(copied)
         try:
-            link_or_rename(temp_name, candidate, dir_fd=dir_fd)
+            by_rename = link_or_rename(temp_name, candidate, dir_fd=dir_fd)
         except FileExistsError:
             return None
         except OSError as exc:
@@ -769,7 +777,7 @@ def _place(
             raise FileSystemError(msg) from exc
     finally:
         _discard_entry(temp_name, dir_fd)
-    return _Placement(copied)
+    return _Placement(copied, by_rename=by_rename)
 
 
 def _flush_name(final: Path, dir_fd: int, placement: _Placement, source: Path) -> None:
@@ -781,9 +789,9 @@ def _flush_name(final: Path, dir_fd: int, placement: _Placement, source: Path) -
     is moved back and never removed.
     """
     try:
-        os.fsync(dir_fd)
+        flush_name(dir_fd, renamed=placement.by_rename)
     except OSError as exc:
-        msg = f"cannot flush the destination directory: {exc.strerror}"
+        msg = f"cannot flush the destination disk: {exc.strerror}"
         if not placement.renamed:
             _discard_entry(final.name, dir_fd, placement.info)
         elif not _rename_back(final.name, dir_fd, source):
@@ -830,7 +838,7 @@ def _rename_into_place(
         if moved is not None and not _rename_back(candidate, dir_fd, source):
             msg += f"; the new file is now called {candidate}, in the destination folder"
         raise SourceChangedError(msg)
-    return _Placement(moved, renamed=True)
+    return _Placement(moved, renamed=True, by_rename=True)
 
 
 def _rename_back(name: str, dir_fd: int, source: Path) -> bool:

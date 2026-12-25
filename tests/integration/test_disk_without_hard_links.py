@@ -245,6 +245,35 @@ def test_a_folder_that_cannot_be_flushed_does_not_cost_the_file(
         assert not destination.exists()
 
 
+# -- a disk that is pulled out ----------------------------------------------
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["flushed", "cannot be flushed"])
+def test_the_new_name_is_on_the_disk_before_the_original_goes(
+    other_fs: Path, documents: Path, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    source = saved(other_fs / "Downloads" / "scan.pdf")
+    destination = documents / "scan.pdf"
+    seen: list[tuple[bytes, bytes]] = []
+
+    def syncfs(_fd: int) -> None:
+        seen.append((source.read_bytes(), destination.read_bytes()))
+        if fails:
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    monkeypatch.setattr(naming, "_syncfs", syncfs)
+
+    if fails:
+        with pytest.raises(FileSystemError, match="cannot flush"):
+            safe_move(source, destination, allowed_roots=[documents])
+    else:
+        safe_move(source, destination, allowed_roots=[documents])
+
+    assert seen == [(OURS, OURS)]
+    assert source.exists() is fails
+    assert destination.exists() is not fails
+
+
 def test_a_disk_that_does_not_let_the_user_set_permissions_still_works(
     other_fs: Path, documents: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

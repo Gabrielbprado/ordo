@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import errno
 import os
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,7 @@ import pytest
 
 from ordo.errors import FileSystemError
 from ordo.safety import naming
-from ordo.safety.naming import link_or_rename, rename_without_replacing
+from ordo.safety.naming import flush_name, link_or_rename, rename_without_replacing
 
 
 @pytest.fixture(params=["disk", "tmpfs"])
@@ -130,7 +131,7 @@ class TestLinkOrRename:
         temporary, name = folder / "tmp", folder / "nota.pdf"
         temporary.write_text("ours", encoding="utf-8")
 
-        link_or_rename(temporary, name)
+        assert link_or_rename(temporary, name) is not links
 
         assert name.read_text(encoding="utf-8") == "ours"
         assert temporary.exists() is links
@@ -160,3 +161,41 @@ class TestLinkOrRename:
             link_or_rename(tmp_path / "tmp", tmp_path / "nota.pdf")
 
         assert list(tmp_path.iterdir()) == [tmp_path / "tmp"]
+
+
+class TestFlushName:
+    @pytest.fixture
+    def directory(self, folder: Path) -> Iterator[int]:
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        yield fd
+        os.close(fd)
+
+    @pytest.mark.parametrize("renamed", [True, False])
+    def test_only_a_rename_needs_the_whole_disk_flushed(
+        self, directory: int, monkeypatch: pytest.MonkeyPatch, renamed: bool
+    ) -> None:
+        flushed: list[tuple[str, int]] = []
+        for module, name in ((os, "fsync"), (naming, "_syncfs")):
+            monkeypatch.setattr(module, name, lambda fd, name=name: flushed.append((name, fd)))
+
+        flush_name(directory, renamed=renamed)
+
+        assert flushed == [("fsync", directory), ("_syncfs", directory)][: 1 + renamed]
+
+    def test_the_kernel_takes_the_call(self, directory: int) -> None:
+        flush_name(directory, renamed=True)
+
+    def test_a_failure_is_not_silent(self, tmp_path: Path) -> None:
+        closed = os.open(tmp_path, os.O_RDONLY)
+        os.close(closed)
+
+        with pytest.raises(OSError, match="Bad file descriptor"):
+            naming._syncfs(closed)
+
+    def test_a_c_library_without_the_call_is_a_failure(
+        self, directory: int, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("ctypes.CDLL", lambda *_args, **_kwargs: object())
+
+        with pytest.raises(OSError, match="not implemented"):
+            flush_name(directory, renamed=True)

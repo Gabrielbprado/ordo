@@ -91,6 +91,7 @@ class Calls:
         # Not one of the calls that leave a gap: a file that it moved by mistake
         # is put back.
         patch.setattr(naming, "_renameat2", self.wrap("renameat2", naming._renameat2))
+        patch.setattr(naming, "_syncfs", self.wrap("syncfs", naming._syncfs))
 
     def wrap(self, name: str, real: Callable[..., Any]) -> Callable[..., Any]:
         def call(*args: Any, **kwargs: Any) -> Any:

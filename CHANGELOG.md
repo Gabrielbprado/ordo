@@ -286,10 +286,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cannot promise that is refused, and `ordo undo` no longer restores a file from
   the trash to one either. `CONFIG.md` says which disks work.
   ([#33](https://github.com/Gabrielbprado/ordo/issues/33))
-- **A file edited while it is copied to a trash on another disk stays.** An edit
-  that kept the size and the date of the file could go unnoticed, and be removed
-  with the original.
-  ([#33](https://github.com/Gabrielbprado/ordo/issues/33))
 - **`ordo extract --redact` shows everything that would leave, not only the
   excerpt.** The metadata is masked too, the name is shown as it would be sent
   (`name sent` in the table, `redacted.name` in `--json`), and the count covers
