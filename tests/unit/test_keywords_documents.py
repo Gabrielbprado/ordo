@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import pytest
 
-from ordo.classify.keywords import _WORDS, read_words
+from ordo.classify.keywords import read_words
+from ordo.classify.vocabulary import CATEGORIES
 
 FILED = {
     "nfce": (
@@ -129,8 +130,8 @@ FILED = {
     ),
     "fatura, one word": (
         "bills",
-        "FATURA\nCliente: Fulano de Tal\nVencimento 10/05/2024\nTotal a pagar R$ 90,00\n"
-        "Após o vencimento, multa de 2% e juros de 1% ao mês.\n",
+        "FATURA\nCliente: Fulano de Tal\nData de vencimento 10/05/2024\n"
+        "Total a pagar R$ 90,00\nApós o vencimento, multa de 2% e juros de 1% ao mês.\n",
     ),
     "contrato, one word": (
         "contracts",
@@ -140,12 +141,13 @@ FILED = {
     "invoice, one word": (
         "bills",
         "INVOICE\nBill to: Example Ltd\nInvoice number 118\nPayment terms: 30 days\n"
-        "Amount due 240.00\n",
+        "Due date 14 April\nAmount due 240.00\n",
     ),
     "lease, one word": (
         "contracts",
         "LEASE\nThis lease is made between the Landlord and the Tenant.\n"
-        "The Tenant shall pay the rent on the first day of each month.\n",
+        "The Tenant shall pay the rent on the first day of each month.\n"
+        "It is governed by the laws of Ohio.\n",
     ),
     "thesis": (
         "reading",
@@ -361,10 +363,10 @@ def test_a_longer_heading_needs_more_than_one_ordinary_word(text: str) -> None:
     assert verdict is None, f"filed as {verdict.category}: {verdict.detail}"
 
 
-@pytest.mark.parametrize("category", _WORDS)
+@pytest.mark.parametrize("category", CATEGORIES)
 def test_no_title_of_one_word_files_with_any_one_phrase(category: str) -> None:
     """Every such title ordo knows, in both languages, with every phrase of its category."""
-    words = _WORDS[category]
+    words = CATEGORIES[category]
     titles = [title for title in words.titles if title.isalpha()]
     assert titles or category == "manuals"
     needed = words.needs[:1]

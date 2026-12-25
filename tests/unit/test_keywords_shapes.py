@@ -1,0 +1,219 @@
+"""How a page is read before its words are weighed: headings, columns, stamps and shapes.
+
+Which words belong to which category is tested in test_keywords_documents.py.  Every text
+here is invented, and the numbers in it belong to nobody.
+"""
+
+from __future__ import annotations
+
+import time
+
+import pytest
+
+from ordo.classify.keywords import _Page, _repair, read_words
+from ordo.classify.vocabulary import CATEGORIES, NEITHER
+
+_BOLETO = "00190.00009 01234.567890 12345.678901 1 23450000012345"
+_UTILITY = "82670000001-2 34560000000-7 12345678901-2 23456789012-3"
+_PIX = "E12345678202401151030abcDEF12345"
+
+
+def _category(text: str) -> str | None:
+    verdict = read_words(text)
+    return verdict.category if verdict else None
+
+
+def _phrases(text: str) -> tuple[str, ...]:
+    verdict = read_words(text)
+    assert verdict is not None, "left in triage"
+    return verdict.phrases
+
+
+BILL = "Vencimento 10/05/2024\nBeneficiário: Escola Modelo\nTotal a pagar R$ 90,00\n"
+
+
+def test_a_heading_may_share_its_line_with_something_else() -> None:
+    text = "ACME PLUMBING LTD        Tax invoice\nAmount due 90.00\nDue date 14 April\n"
+    assert "Tax invoice" in _phrases(text)
+
+
+def test_the_head_of_a_table_is_not_a_heading() -> None:
+    table = "Date     Contract     Invoice     Receipt     Total\n"
+    body = "Vencimento 10/05/2024\nTotal a pagar R$ 90,00\nLinha digitável\nNosso número 1\n"
+    assert _category(table + body) == "bills"
+    assert not {"Contract", "Invoice", "Receipt"} & set(_phrases(table + body))
+
+
+def test_a_line_of_a_table_is_not_a_heading() -> None:
+    """Its date says that it is about another document."""
+    lease = "Rental agreement\nThe Landlord and the Tenant agree\nMonthly rent\nSecurity deposit\n"
+    assert _category(f"{lease}Governed by the laws of Ohio\n") == "contracts"
+    assert _category(f"05/03/2024 {lease}Governed by the laws of Ohio\n") is None
+
+
+def test_the_beginning_of_a_sentence_is_not_a_heading() -> None:
+    heading = "Payment receipt\nAmount paid 49.00\nThank you\n"
+    sentence = heading.replace("receipt\n", "receipt means the slip a shop gives\n")
+    assert _category(heading) == "receipts"
+    assert _category(sentence) is None
+
+
+def test_ordinary_words_of_a_second_category_count_for_half() -> None:
+    lease = (
+        "Contrato de locação\nLocador: Fulano. Locatário: Beltrano.\nFiador: Sicrano.\n"
+        "O aluguel tem vencimento no dia 5, com multa e juros, em boleto do banco.\n"
+    )
+    assert _category(lease) == "contracts"
+
+
+@pytest.mark.parametrize("line", [_BOLETO, _UTILITY], ids=["bank", "utility"])
+def test_the_digits_of_a_boleto_are_evidence(line: str) -> None:
+    assert _category(BILL) is None
+    assert "payment line" in _phrases(f"{line}\n{BILL}")
+
+
+def test_a_payment_made_by_pix_prints_its_number() -> None:
+    text = "Comprovante de Pix\nvalor R$ 20,00\nfavorecido Fulano\nCPF\n"
+    assert _category(text) is None
+    assert "Pix number" in _phrases(f"{text}ID {_PIX}\n")
+
+
+def test_a_till_line_is_evidence_of_a_receipt() -> None:
+    text = (
+        "CORNER SHOP\nTILL 4  TRANS 0123\nITEMS SOLD 1\nCASH 10.00\nCHANGE 2.50\nTOTAL 7.50\nVAT\n"
+    )
+    text += "Thank you for shopping with us\n"
+    assert "till line" in _phrases(text)
+
+
+def test_the_numbered_fields_of_a_licence_are_evidence() -> None:
+    text = "1. PERSON\n2. ANY\n3. 01.02.1990\n4a. 01.02.2020  4b. 31.01.2030\n5. PERSO902010\n"
+    assert _category(text) is None
+    assert "licence fields" in _phrases(f"DRIVING LICENCE\n{text}")
+
+
+def test_lines_that_give_orders_are_evidence_of_a_manual() -> None:
+    steps = "1. Remove the lid.\n2. Turn the handle.\n3. Press the red button.\n"
+    text = f"Quick start guide\n{steps}"
+    assert "numbered steps" in _phrases(text)
+    assert _category(steps) is None
+
+
+def test_dated_amounts_are_evidence_of_a_statement() -> None:
+    rows = "".join(f"0{day}/03/2024  SHOP {day}  {day}.50\n" for day in range(1, 6))
+    text = f"Saldo anterior 10.00\nDepósito\n{rows}Saldo final 90.00\n"
+    assert "dated amounts" in _phrases(text)
+    assert _category(rows) is None
+
+
+LEASE = "Lease agreement\nThe lessor and the lessee agree.\nRent and deposit\n"
+INVOICE = (
+    "Invoice 2041\nBill to: A. Person\nInvoice date 1 March\nDue date 14 April\n"
+    "Subtotal 80.00\nVAT 16.00\nAmount due 96.00\n"
+)
+
+
+@pytest.mark.parametrize(
+    "stamp", ["PAID", "P A I D", "Paid in full", "|  PAID  |", "PAID 22 MAY 2024", "Balance 0.00"]
+)
+def test_an_invoice_marked_as_paid_is_not_a_bill(stamp: str) -> None:
+    assert _category(INVOICE) == "bills"
+    assert _category(f"{INVOICE}{stamp}\n") != "bills"
+
+
+@pytest.mark.parametrize(
+    "line", ["This invoice is not paid in full.", "If paid in full by May, less 5%.", "Paid 0.00"]
+)
+def test_a_mention_of_payment_is_not_a_stamp(line: str) -> None:
+    assert _category(f"{INVOICE}{line}\n") == "bills"
+
+
+def test_the_card_that_paid_is_evidence_of_a_receipt() -> None:
+    text = "CORNER SHOP\nVISA ************3307\nITEMS SOLD 1\nTOTAL 7.50\nVAT\n"
+    assert "hidden card number" in _phrases(f"{text}Thank you for shopping with us\n")
+
+
+def test_two_phrases_that_overlap_are_one_sign() -> None:
+    once = {"thank you for shopping", "shopping with us"}
+    assert once <= set(CATEGORIES["receipts"].strong)
+    evidence = _Page.of("Thank you for shopping with us").evidence(CATEGORIES["receipts"])
+    assert len(once & set(evidence)) == 1
+
+
+def test_a_pension_may_be_told_in_whole_pounds() -> None:
+    text = "Annual pension statement\nOpening balance {0}\nContributions\nClosing balance {0}\n"
+    assert _category(text.format("£21,300")) == "statements"
+    assert _category(text.format("")) is None
+
+
+def test_ordinary_words_alone_never_decide() -> None:
+    """However many there are, and with two phrases of its own as well."""
+    lease = "Rent, deposit, penalty, signature, insurance, notices, liability, terms.\n"
+    assert _category(lease) is None
+    assert _category(f"{lease}Between the lessor and the lessee.\n") is None
+    assert _category(f"{lease}Between the lessor and the lessee.\nHereinafter\n") == "contracts"
+    assert _category(f"Lease agreement\n{lease}The lessor.\n") == "contracts"
+
+
+def test_two_signs_are_enough_with_a_heading_or_with_plenty_of_ordinary_words() -> None:
+    signs = "Tax point 9 February 2026\nTotal due 294.72\n"
+    ordinary = "Invoice number 144\nInvoice date 9 February 2026\nTerms 30 days\nInterest\n"
+    assert _category(f"{signs}Invoice number 144\nTerms 30 days\n") is None
+    assert _category(f"Invoice\n{signs}Invoice number 144\nTerms 30 days\n") == "bills"
+    assert _category(f"{signs}{ordinary}Account number 7\nCharges and VAT\n") == "bills"
+
+
+def test_what_a_message_is_quoted_as_saying_is_not_a_heading() -> None:
+    said = "Your electricity bill\nAmount due 90.00\nPay by 14 April\nMeter reading 118\n"
+    assert _Page.of(said).titles
+    assert not _Page.of(f'"{said}').titles
+
+
+def test_a_page_of_blanks_is_a_form() -> None:
+    blanks = "".join(
+        f"{field}: ____________\n" for field in ("Name", "Date", "City", "Phone", "ID")
+    )
+    assert _category(LEASE) == "contracts"
+    assert _category(f"{LEASE}Signed: ____________\nSigned: ____________\n") == "contracts"
+    assert _category(f"{LEASE}{blanks}") is None
+
+
+def test_a_law_about_contracts_is_not_a_contract() -> None:
+    assert _category(f"{LEASE}This section applies.\nBe it enacted.\n") is None
+
+
+@pytest.mark.parametrize(
+    ("misread", "word"),
+    [
+        ("vencimenlo", "vencimento"),  # a letter changed
+        ("beneficario", "beneficiario"),  # one lost
+        ("locatariio", "locatario"),  # one added
+        ("locadorx", "locadorx"),  # the last letter alone, which could be another word
+        ("tota1", "tota1"),  # too short to be sure of
+        ("umbrellas", "umbrellas"),  # not a misreading of anything ordo knows
+    ],
+)
+def test_a_misread_letter_in_a_long_word_is_repaired(misread: str, word: str) -> None:
+    assert _repair(misread) == word
+
+
+def test_a_quote_outweighs_the_words_it_shares_with_a_bill() -> None:
+    assert _category(f"{INVOICE}This quote is valid for 30 days.\n") is None
+    assert _category(f"Quotation\n{INVOICE}") is None
+
+
+def test_every_phrase_has_one_weight_in_its_category() -> None:
+    for words in (*CATEGORIES.values(), NEITHER):
+        assert not set(words.strong) & set(words.usual)
+        every = (*words.titles, *words.strong, *words.usual, *words.needs, *words.never)
+        assert all(any(map(str.isalnum, phrase)) for phrase in every)
+
+
+@pytest.mark.parametrize("filler", ["\n", "-\n", " ", "_", "1. \n", "balance ", "01/02 "])
+def test_a_page_of_almost_nothing_is_read_quickly(filler: str) -> None:
+    """A pattern that looks for the start of a line again at every blank line takes seconds."""
+    page = f"Manual do usuário\nfirmware\nInvoice\nAmount due 9.00\n{filler * 4000}"[:4000]
+    read_words(page)  # the vocabulary is prepared once, on the first page
+    started = time.perf_counter()
+    read_words(page)
+    assert time.perf_counter() - started < 1

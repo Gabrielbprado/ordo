@@ -42,11 +42,13 @@ What keeps the figures honest:
   keyword or a threshold by looking at their score. Tune on the others. The command scores
   them only when asked, with `--held-out`: ask once the classifier is finished. A held-out
   template that somebody read to fix an error moves to the tuning modules, and a new one
-  replaces it.
+  replaces it. The first set, `held_out_pt` and `held_out_en`, has been read: ordo's
+  keywords were tuned on it, so its score is not one to quote any more.
 - **There are two held-out sets, and a set wears out.** Whoever sees a score and then
   changes the classifier has learned something from that set. The second one,
-  `held_out_2_*`, was written after the first had been used. `--held-out held_out_2` scores
-  it alone; what the classifier learns from stays the same. Say which sets a figure is from.
+  `held_out_2_*`, was written after the first had been scored several times.
+  `--held-out held_out_2` scores it alone; what the classifier learns from stays the same.
+  Say which sets a figure is from.
 - **No classifier is scored on a template it learned from.** The held-out templates are
   scored by a classifier built from all the tuning ones; the tuning ones are scored in two
   halves, each by a classifier built from the other half.
@@ -73,9 +75,10 @@ Its rules look at the file's type, and no document type has a rule, so every doc
 waited in triage.
 
 The default classifier, `ordo_today`, is the code `ordo run` goes through, with the
-configuration `ordo init` writes and no model: the rules, then the keywords of
-`src/ordo/classify/keywords.py`. Those were chosen by reading the tuning templates and
-no held-out one, so a score on the tuning part is optimistic and is not one to quote.
+configuration `ordo init` writes and no model: the rules, then the keywords.
+`src/ordo/classify/vocabulary.py` has the words and `src/ordo/classify/keywords.py` weighs
+them. They were chosen by reading official forms and laws, the tuning templates and the
+first held-out set, so a score on those templates is optimistic and is not one to quote.
 `reading` always scores zero there, because `ordo init` suggests no category for it.
 
 ## What is in the corpus
@@ -104,8 +107,8 @@ bench/
     noise.py              OCR damage, and the cut ordo makes before it classifies
     templates/            one module per writer, found automatically
       pt.py, en.py        the tuning templates
-      held_out_pt.py, held_out_en.py   the held-out ones: for scoring alone
-      held_out_2_pt.py, held_out_2_en.py   the second held-out set, newer
+      held_out_pt.py, held_out_en.py   the first held-out set, since read for tuning
+      held_out_2_pt.py, held_out_2_en.py   the second held-out set: for scoring alone
       _example.py         two worked templates; not part of the corpus
     __main__.py           check, build, show
 ```
