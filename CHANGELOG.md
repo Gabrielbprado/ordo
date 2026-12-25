@@ -235,6 +235,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   own. Two thirds of them are held out, so a classifier is not tuned on what it is scored
   on. Synthetic scores are not real-world accuracy. Development tooling: it is not part
   of the installed package. ([#3](https://github.com/Gabrielbprado/ordo/issues/3))
+- **`ordo gui` shows the plan in a window.** Pick a folder and see what `ordo
+  scan` would do with each file: its new name, where it would go and why. The
+  window moves nothing and records no operation. It needs Qt, which comes only
+  with the optional `gui` extra; without it, the command says how to install it.
+  A missing screen or system library is named in the terminal, where Qt alone
+  would end the process with an abort.
 
 ### Changed
 
