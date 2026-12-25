@@ -26,6 +26,7 @@ from ordo.journal.reconcile import reconcile
 from ordo.journal.store import Journal, OperationRecord, PlannedOperation
 from ordo.pipeline.executor import execute
 from ordo.pipeline.undo import undo_operation
+from ordo.safety import naming
 from ordo.safety.forbidden import FORBIDDEN_PREFIXES
 from ordo.safety.fsops import HASH_ALGORITHM, hash_file
 
@@ -34,7 +35,8 @@ OTHER = b"outro documento"
 
 Disposal = Literal["trash", "unlink"]
 
-#: Everything a move calls to change the filesystem or to flush it.
+#: Everything in `os` that a move calls to change the filesystem or to flush it.
+#: `renameat2` and `syncfs`, which are not in there, come on top.
 CALLS = ("link", "unlink", "rename", "open", "write", "fsync", "utime", "fchmod")
 
 #: Far more than any move makes; only stops a runaway loop.
@@ -93,10 +95,11 @@ def killed_during(scene: Scene, should_die: Callable[[str, int, str], bool]) -> 
                     position = count
                     if should_die(name, position, "before"):
                         os.kill(os.getpid(), signal.SIGKILL)
-                    result = real(*args, **kwargs)
-                    if should_die(name, position, "after"):
-                        os.kill(os.getpid(), signal.SIGKILL)
-                    return result
+                    try:
+                        return real(*args, **kwargs)
+                    finally:  # also after a call that was refused
+                        if should_die(name, position, "after"):
+                            os.kill(os.getpid(), signal.SIGKILL)
 
                 return call
 
@@ -105,6 +108,8 @@ def killed_during(scene: Scene, should_die: Callable[[str, int, str], bool]) -> 
             journal.hold(1)  # opens the lock file, which is not part of the move
             for name in CALLS:
                 setattr(os, name, wrap(name, getattr(os, name)))
+            naming._renameat2 = wrap("renameat2", naming._renameat2)
+            naming._syncfs = wrap("syncfs", naming._syncfs)
             execute(plan, journal=journal, config=config)
             os._exit(0)
         except BaseException:
@@ -117,11 +122,20 @@ def killed_during(scene: Scene, should_die: Callable[[str, int, str], bool]) -> 
     return code != 0
 
 
-@pytest.fixture(params=["one filesystem", "two filesystems"])
+@pytest.fixture(
+    params=[
+        "one filesystem",
+        "two filesystems",
+        "one filesystem, no hard links",
+        "two filesystems, no hard links",
+    ]
+)
 def downloads_root(
     request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Path:
-    if request.param == "one filesystem":
+    if request.param.endswith("no hard links"):
+        request.getfixturevalue("no_hard_links")
+    if request.param.startswith("one filesystem"):
         return tmp_path
     # The second filesystem is under /dev, where undo would otherwise refuse to
     # put anything back.

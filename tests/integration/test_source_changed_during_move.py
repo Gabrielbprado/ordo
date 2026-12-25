@@ -26,6 +26,7 @@ from ordo.cli.main import app
 from ordo.errors import FileSystemError, OrdoError
 from ordo.journal.reconcile import reconcile
 from ordo.journal.store import Journal, PlannedOperation
+from ordo.safety import naming
 from ordo.safety.fsops import HASH_ALGORITHM, MoveOutcome, hash_file, safe_move
 
 OLD = b"first version"
@@ -87,6 +88,10 @@ class Calls:
     def install(self, patch: pytest.MonkeyPatch) -> None:
         for name in CALLS:
             patch.setattr(os, name, self.wrap(name, getattr(os, name)))
+        # Not one of the calls that leave a gap: a file that it moved by mistake
+        # is put back.
+        patch.setattr(naming, "_renameat2", self.wrap("renameat2", naming._renameat2))
+        patch.setattr(naming, "_syncfs", self.wrap("syncfs", naming._syncfs))
 
     def wrap(self, name: str, real: Callable[..., Any]) -> Callable[..., Any]:
         def call(*args: Any, **kwargs: Any) -> Any:
@@ -98,10 +103,11 @@ class Calls:
                 removes = name in ("unlink", "rename") and Path(args[0]) == self.source
                 self.in_the_gap = removes
                 self.apply()
-            result = real(*args, **kwargs)
-            if (position, "after") == self.target:
-                self.apply()
-            return result
+            try:
+                return real(*args, **kwargs)
+            finally:  # also after a call that was refused
+                if (position, "after") == self.target:
+                    self.apply()
 
         return call
 
@@ -110,9 +116,18 @@ class Calls:
         self.change(self.source)
 
 
-@pytest.fixture(params=["one filesystem", "two filesystems"])
+@pytest.fixture(
+    params=[
+        "one filesystem",
+        "two filesystems",
+        "one filesystem, no hard links",
+        "two filesystems, no hard links",
+    ]
+)
 def downloads_root(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
-    if request.param == "one filesystem":
+    if request.param.endswith("no hard links"):
+        request.getfixturevalue("no_hard_links")
+    if request.param.startswith("one filesystem"):
         return tmp_path
     root: Path = request.getfixturevalue("other_fs")
     return root

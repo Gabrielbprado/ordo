@@ -3,7 +3,8 @@
 The other program is a real one: it writes a part, waits until the test says
 so, and writes the rest.  On one disk ordo gives the same file a second name,
 so the rest arrives there.  Everywhere else only a copy would be left, and a
-source removed at that point takes the rest of the content with it.
+source removed at that point takes the rest of the content with it.  A disk
+without hard links is treated the same, although a rename is all it takes there.
 
 What ordo cannot see is listed in `ordo.safety.writers`.
 """
@@ -120,15 +121,25 @@ def documents(tmp_path: Path) -> Path:
     return folder
 
 
+ONLY_A_COPY = ["two filesystems", "one that cannot link"]
+NO_LINK = pytest.mark.parametrize("source", [*ONLY_A_COPY, "one without hard links"], indirect=True)
+
+
 # The second one needs no second disk, so the check is tested everywhere.
-@pytest.fixture(params=["two filesystems", "one that cannot link"])
+@pytest.fixture(params=ONLY_A_COPY)
 def source(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A file that can only be moved to `documents` by copying it."""
+    """A file that cannot get a second name in `documents`.
+
+    Unless a test asks for `NO_LINK`, it can only be moved there by copying it.
+    """
     if request.param == "two filesystems":
         root: Path = request.getfixturevalue("other_fs")
     else:
         root = tmp_path
-        cannot_link(monkeypatch)
+        if request.param == "one without hard links":
+            request.getfixturevalue("no_hard_links")
+        else:
+            cannot_link(monkeypatch)
     path = root / "Downloads" / "scan.pdf"
     path.parent.mkdir()
     path.write_bytes(FIRST)
@@ -156,6 +167,7 @@ def record(journal: Journal, source: Path, destination: Path) -> OperationRecord
 # -- moving -----------------------------------------------------------------
 
 
+@NO_LINK
 @pytest.mark.parametrize("disposal", ["trash", "unlink"])
 @pytest.mark.parametrize("how", ["open", "mapped"])
 def test_nothing_is_moved_until_the_other_program_is_done(
@@ -229,6 +241,7 @@ def test_on_one_disk_the_rest_arrives_under_the_new_name(
     assert not source.exists()
 
 
+@NO_LINK
 def test_a_disk_that_cannot_tell_keeps_the_source(
     source: Path, documents: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -324,6 +337,7 @@ def test_restoring_to_another_disk_keeps_a_trashed_file_in_use(
 # -- undo and recovery -------------------------------------------------------
 
 
+@NO_LINK
 @pytest.mark.parametrize("unsure", ["in use", "cannot tell"])
 def test_undo_brings_the_file_back_and_says_where_the_other_one_is(
     source: Path,

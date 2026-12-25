@@ -289,6 +289,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that is sent stays within `max_chars` after redaction too.
   The same goes for a document property, a name inside an archive, a text field
   of an image, and a file of which only the first part is read.
+- **Files can be organized into, and inside, a USB stick or memory card.** Those
+  formatted as FAT or exFAT have no hard links, and moving a file there failed. Now
+  ordo renames instead, in a way that makes the kernel refuse a name that is
+  taken, so a file that is already there is still never overwritten. A disk that
+  cannot promise that is refused, and `ordo undo` no longer restores a file from
+  the trash to one either. `CONFIG.md` says which disks work.
+  ([#33](https://github.com/Gabrielbprado/ordo/issues/33))
 - **`ordo extract --redact` shows everything that would leave, not only the
   excerpt.** The metadata is masked too, the name is shown as it would be sent
   (`name sent` in the table, `redacted.name` in `--json`), and the count covers

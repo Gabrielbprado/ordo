@@ -33,7 +33,8 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-from ordo.errors import OrdoError, SourceChangedError, TrashError
+from ordo.errors import FileSystemError, OrdoError, SourceChangedError, TrashError
+from ordo.safety.naming import CANNOT_LINK, flush_name, link_or_rename
 from ordo.safety.paths import numbered_variants
 from ordo.safety.writers import no_writers
 
@@ -48,11 +49,6 @@ __all__ = [
 
 _INFO_SUFFIX = ".trashinfo"
 _STICKY = 0o1000
-
-#: What `link()` answers when the two names cannot share one file: another
-#: filesystem, a filesystem without hard links, or a file the kernel will not
-#: let this user link.
-_CANNOT_LINK = frozenset({errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK})
 
 
 @dataclass(frozen=True, slots=True)
@@ -294,7 +290,11 @@ def _move_into_trash(
             if confirm is not None:
                 confirm()
             _check_unused(source, before)
-            if not _is_still(source, before, unedited=True):
+            if (
+                not _is_still(source, before, unedited=True)
+                # Catches a write that put the old mtime back.
+                or source.lstat().st_ctime_ns != before.st_ctime_ns
+            ):
                 msg = f"{source} was changed by another program and was left in place"
                 raise SourceChangedError(msg)
         except (OSError, OrdoError):
@@ -358,10 +358,10 @@ def restore_from_trash(trashed_path: Path, *, destination: Path) -> Path:
         msg = f"cannot restore {trashed_path} to {destination}: {exc}"
         raise TrashError(msg) from exc
     try:
-        placed = _put_back(trashed_path, destination)
+        placed, renamed = _put_back(trashed_path, destination)
     except FileExistsError as exc:
         raise TrashError(taken) from exc
-    except OSError as exc:
+    except (OSError, FileSystemError) as exc:
         msg = f"cannot restore {trashed_path} to {destination}: {exc}"
         raise TrashError(msg) from exc
 
@@ -369,7 +369,7 @@ def restore_from_trash(trashed_path: Path, *, destination: Path) -> Path:
     # cannot be written to, the entry there stays whole: a spare copy is
     # harmless, and a missing one is not.
     with suppress(OSError):
-        _sync_directory(destination.parent)
+        _sync_directory(destination.parent, renamed=renamed)
         # Checked right before the removal, as `confirm_removable` does for a
         # move, and with the same limit: a program that saves its own file here
         # after this look is not seen.
@@ -396,18 +396,19 @@ def _is_still(path: Path, expected: os.stat_result, *, unedited: bool) -> bool:
     )
 
 
-def _put_back(source: Path, destination: Path) -> os.stat_result:
+def _put_back(source: Path, destination: Path) -> tuple[os.stat_result, bool]:
     """Give `source`'s content the name `destination`, leaving `source` there.
 
-    Returns what was put there, so that it can be recognised later.
+    Returns what was put there, so that it can be recognised later, and whether
+    that took a rename, for `flush_name`.
 
     Raises `FileExistsError` if the name is taken.  Every way of creating it
     here fails on an existing name, so the answer comes from the kernel and not
-    from an earlier look.
+    from an earlier look.  See `ordo.safety.naming`.
     """
     before = source.lstat()
     if _link(source, destination):
-        return before
+        return before, False
 
     temporary = destination.parent / f".ordo-tmp-{uuid.uuid4().hex}"
     if source.is_symlink():
@@ -416,36 +417,10 @@ def _put_back(source: Path, destination: Path) -> os.stat_result:
         _copy_to_new_file(source, temporary)
     try:
         copied = temporary.lstat()
-        if not _link(temporary, destination):
-            _swap_into_free_name(temporary, destination)
-        return copied
+        return copied, link_or_rename(temporary, destination)
     finally:
         with suppress(OSError):
             temporary.unlink()
-
-
-def _swap_into_free_name(temporary: Path, destination: Path) -> None:
-    """Rename `temporary` to `destination` on a filesystem without hard links.
-
-    A plain rename would replace whatever is there, so an empty file claims the
-    name first, and the finished copy takes its place only while it is still
-    that empty file.
-    """
-    fd = os.open(destination, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC, 0o600)
-    try:
-        if not _is_still(destination, os.fstat(fd), unedited=False) or os.fstat(fd).st_size:
-            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(destination))
-        try:
-            temporary.replace(destination)
-        except OSError:
-            with suppress(OSError):
-                if _is_still(destination, os.fstat(fd), unedited=False) and (
-                    os.fstat(fd).st_size == 0
-                ):
-                    destination.unlink()
-            raise
-    finally:
-        os.close(fd)
 
 
 def _link(source: Path, destination: Path) -> bool:
@@ -453,7 +428,7 @@ def _link(source: Path, destination: Path) -> bool:
     try:
         os.link(source, destination, follow_symlinks=False)
     except OSError as exc:
-        if exc.errno in _CANNOT_LINK:
+        if exc.errno in CANNOT_LINK:
             return False
         raise
     return True
@@ -478,10 +453,10 @@ def _copy_to_new_file(source: Path, target: Path) -> None:
                 raise
 
 
-def _sync_directory(directory: Path) -> None:
+def _sync_directory(directory: Path, *, renamed: bool) -> None:
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
-        os.fsync(fd)
+        flush_name(fd, renamed=renamed)
     finally:
         os.close(fd)
 
