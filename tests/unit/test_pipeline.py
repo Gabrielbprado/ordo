@@ -155,6 +155,34 @@ class TestGuards:
             assert skip is not None, f"{name} should have been skipped"
             assert skip.code == "ignored"
 
+    @pytest.mark.parametrize("name", ["desktop.ini", "Desktop.INI", "Thumbs.db", "ehthumbs.db"])
+    def test_files_windows_keeps_about_a_folder_stay_in_it(self, home: Path, name: str) -> None:
+        path = home / "Downloads" / name
+        path.write_text("x", encoding="utf-8")
+
+        skip = should_consider(path, build_config(home).watch[0])
+        assert skip is not None
+        assert skip.code == "ignored"
+
+    @pytest.mark.parametrize("name", ["my-desktop.ini", "desktop.ini.txt", "thumbs.db.zip"])
+    def test_a_name_that_only_looks_similar_is_a_candidate(self, home: Path, name: str) -> None:
+        path = home / "Downloads" / name
+        path.write_text("x", encoding="utf-8")
+
+        assert should_consider(path, build_config(home).watch[0]) is None
+
+    def test_a_list_from_the_user_replaces_the_default_one(self, home: Path) -> None:
+        config = parse_config(
+            CONFIG.format(home=home, mode="auto").replace(
+                f'path = "{home}/Downloads"',
+                f'path = "{home}/Downloads"\nignore_globs = ["*.part"]',
+            )
+        )
+        path = home / "Downloads" / "desktop.ini"
+        path.write_text("x", encoding="utf-8")
+
+        assert should_consider(path, config.watch[0]) is None
+
     def test_symlinks_are_left_alone(self, home: Path) -> None:
         config = build_config(home)
         target = home / "alvo.pdf"

@@ -62,43 +62,65 @@ A directory ordo watches. Declare as many as you like; each has its own limits.
 | `path` | path | — | Directory to watch. |
 | `enabled` | bool | `true` | Turn one entry off without deleting it. **Not yet in effect** — see below. |
 | `recursive` | bool | `false` | Descend into subdirectories. **Not yet in effect** — see below. |
-| `stable_seconds` | float | `5.0` | How long size and mtime must stay unchanged before a download counts as finished. **Not yet in effect** — see below. |
+| `stable_seconds` | float | `5.0` | `ordo scan` leaves out a file that changed less than this many seconds ago, up to 600. `0` turns the check off. See below. |
 | `max_file_size_mb` | int | `2048` | Files larger than this are left alone. |
 | `ignore_globs` | list of strings | see below | Names that are never touched. |
 
-> **Three of these keys do nothing yet.** `enabled`, `recursive` and
-> `stable_seconds` describe a daemon that watches folders continuously, and the
-> daemon arrives in phase 5. They are accepted and validated today so that a
-> configuration written now stays valid, but nothing reads them: `ordo scan`
-> walks one directory, non-recursively, whenever you run it.
->
-> What this costs you in the meantime is `stable_seconds`. Until the daemon
-> exists, a download in progress is recognised only by its **name** — the
-> `ignore_globs` below cover `*.part`, `*.crdownload` and the rest, which is
-> every browser and most download managers. A tool that writes straight to the
-> final name (`curl -o relatorio.pdf`, `scp`) is not recognised, so its file can
-> be organized before it is complete. On the same disk nothing is lost: the tool
-> keeps writing into the same file under its new name. When the destination is
-> on another disk, or on a USB stick or memory card in FAT or exFAT, ordo leaves
-> the file where it is for as long as a program has it open for writing, or if
-> ordo cannot tell, as on some network folders or for a file that belongs to
-> another user. It cannot recognise a download that was paused and closed its
-> file, nor, on a folder mounted with `sshfs`, a program running on another
-> computer. A program that opens the file in the instant ordo removes it is not
-> noticed either. Do not run `ordo scan --apply` over a folder while any of
-> these applies.
+> **Two of these keys do nothing yet.** `enabled` and `recursive` describe a
+> daemon that watches folders continuously, and the daemon arrives in phase 5.
+> They are accepted and validated today so that a configuration written now stays
+> valid, but nothing reads them: `ordo scan` walks one directory, non-recursively,
+> whenever you run it.
+
+### Files that are not finished yet
+
+`ordo scan` leaves a file where it is when:
+
+- its name matches `ignore_globs`, as `*.part` and `*.crdownload` do. That covers
+  every browser and most download managers;
+- it changed less than `stable_seconds` ago. This is for a tool that writes
+  straight to the final name, such as `curl -o relatorio.pdf` or `scp`. A date in
+  the future does not count;
+- it is empty and Firefox is still downloading to a `.part` file next to it.
+  Firefox reserves the final name this way. The age of the file does not matter,
+  and neither does `stable_seconds = 0`.
+
+For the last two, the output says how many files were left and names up to five.
+ordo does not wait for them: run the command again later. `ordo run` checks only
+the first of the three, because you named the file yourself.
+
+**What `stable_seconds` does not notice** is a download that is paused, or
+stalled, for longer than that. ordo treats the file as finished:
+
+- **On the same disk** the file is moved. A program that still has it open keeps
+  writing into the same file under its new name, and nothing is lost. A program
+  that closed it and opens the old name again may write the rest to a new file,
+  which leaves the download split in two.
+- **When the destination is on another disk**, or on a USB stick or memory card
+  in FAT or exFAT, ordo leaves the file where it is for as long as a program has
+  it open for writing, or if ordo cannot tell, as on some network folders or for a
+  file that belongs to another user. Without `--apply`, `ordo scan` already shows
+  such a file as `in_use`, except when the stick or card holds both folders: then
+  it shows `planned`, and `--apply` says why the file stayed. ordo cannot recognise
+  a download that was paused and closed its file, nor, on a folder mounted with
+  `sshfs`, a program running on another computer. A program that opens the file in
+  the instant ordo removes it is not noticed either.
+
+Do not run `ordo scan --apply` over a folder while any of these applies.
 
 Default `ignore_globs`:
 
 ```
 *.part  *.crdownload  *.download  *.opdownload  *.tmp  *.temp
 *.partial  *.aria2  *.!ut  *.!qb  .*  ~$*
+desktop.ini  thumbs.db  ehthumbs.db
 ```
 
-These are the suffixes browsers and torrent clients use for files still being
-written. Uppercase and lowercase are the same here, so `*.!qb` also covers
-`.!qB`. Overriding this list replaces it entirely — include the ones you still
-want ignored.
+Most are the suffixes browsers and torrent clients use for files still being
+written. The last three are files Windows keeps about the folder they are in.
+Uppercase and lowercase are the same here, so `*.!qb` also covers `.!qB`, and
+`thumbs.db` covers `Thumbs.db`. Overriding this list replaces it entirely —
+include the ones you still want ignored.
 
 ## `[[categories]]`
 

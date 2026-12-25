@@ -397,9 +397,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   user. Such a file could be moved to another disk before, and now stays where
   it is. `ordo undo` still brings a file back in that case, and says where the
   other copy is. `ordo scan` now prints why a file was not moved.
+- **`ordo scan` leaves a file that is still changing where it is.** The setting
+  `stable_seconds` had no effect, so a file from `curl -o` or `scp` could be
+  organized before it was complete. A file that changed less than `stable_seconds`
+  ago (5 by default) now stays, and so does the empty file with which Firefox
+  reserves the name of a running download. The output says how many were left, and
+  to run the command again. `0` turns the time check off.
+  ([#44](https://github.com/Gabrielbprado/ordo/issues/44))
+- **The preview shows a file that cannot be moved yet.** `ordo scan` said `planned`
+  for a file that another program had open for writing and that belongs on another
+  disk, and `--apply` then left it in place. It now says `in_use`, and why.
+  ([#44](https://github.com/Gabrielbprado/ordo/issues/44))
 - **`ignore_globs` match whatever the case.** Unfinished qBittorrent downloads
   end in `.!qB`, and the default list has `*.!qb`, so they were organized like
   finished files.
+- **Files Windows keeps about a folder stay in it.** `desktop.ini`, `Thumbs.db`
+  and `ehthumbs.db` are now in the default `ignore_globs`. A list of your own
+  still replaces the default one, so add them there if you want the same.
 - **A file that changes while it is being moved is kept.** ordo looks at the
   original again right before removing it. If another program has changed or
   replaced it in the meantime, what is there now stays there and the output

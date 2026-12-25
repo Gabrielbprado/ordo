@@ -25,13 +25,24 @@ from __future__ import annotations
 import fnmatch
 from dataclasses import dataclass
 from pathlib import Path
+from time import time_ns
 from typing import Protocol
 
 from ordo.config.models import TRIAGE_SLUG, Config, WatchFolder
 from ordo.pipeline.decision import Decision, FileCandidate
 from ordo.pipeline.rules import match_rules
 
-__all__ = ["ContentLayer", "RouteOutcome", "SkipReason", "route", "should_consider"]
+__all__ = [
+    "ContentLayer",
+    "RouteOutcome",
+    "SkipReason",
+    "may_still_change",
+    "route",
+    "should_consider",
+]
+
+#: How many random characters Firefox puts in the name of an unfinished download.
+_FIREFOX_SALT = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +103,47 @@ def should_consider(path: Path, folder: WatchFolder) -> SkipReason | None:
             f"{size} bytes is over the {folder.max_file_size_mb} MB limit for this folder",
         )
     return None
+
+
+def may_still_change(path: Path, folder: WatchFolder) -> bool:
+    """Whether another program seems not to be done with `path` yet.
+
+    Either the file changed in the last `stable_seconds`, or it is empty and
+    holds the name of a download that is still running.  A program that pauses
+    for longer than that is not noticed.
+    """
+    try:
+        info = path.stat()
+    except OSError:
+        return False  # whatever reads the file next says what is wrong with it
+
+    # The ctime as well, because some programs give a file the date it had where
+    # it came from.  A date in the future says nothing about when it was written.
+    now = time_ns()
+    ages = [now - date for date in (info.st_mtime_ns, info.st_ctime_ns) if date <= now]
+    if ages and min(ages) < folder.stable_seconds * 1e9:
+        return True
+    return info.st_size == 0 and _is_placeholder(path)
+
+
+def _is_placeholder(path: Path) -> bool:
+    """Whether the empty file at `path` reserves the name of a Firefox download.
+
+    The content goes to `report.pdf.part` after "Save Link As", and to a name
+    with eight random characters, `report.Xk3_9aBz.pdf.part`, after a click.
+    """
+    stem, dot, extensions = path.name.partition(".")
+    start, end = f"{stem}.", f"{dot}{extensions}.part"
+    length = len(start) + _FIREFOX_SALT + len(end)
+    try:
+        names = [entry.name for entry in path.parent.iterdir()]
+    except OSError:
+        return False
+    return any(
+        name == f"{path.name}.part"
+        or (len(name) == length and name.startswith(start) and name.endswith(end))
+        for name in names
+    )
 
 
 def route(

@@ -46,6 +46,11 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # Wide enough for any path, as in `test_cli.py`.
     monkeypatch.setenv("COLUMNS", "10000")
     ordo("init", "--yes")
+    # These run in a process of their own, where the files really are this new.
+    config = root / ".config" / "ordo" / "config.toml"
+    text = config.read_text(encoding="utf-8")
+    assert "stable_seconds = 5" in text
+    config.write_text(text.replace("stable_seconds = 5", "stable_seconds = 0"), encoding="utf-8")
     return root
 
 

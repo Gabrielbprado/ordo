@@ -36,9 +36,13 @@ __all__ = [
     "state_style",
     "warn",
     "warn_source_left",
+    "warn_unfinished",
 ]
 
 console = Console()
+
+#: How many file names a notice spells out before it only counts them.
+_NAMES_SHOWN = 5
 
 _STATE_STYLES = {
     "applied": "green",
@@ -52,6 +56,7 @@ _STATE_STYLES = {
     "undone": "magenta",
     "rejected": "dim",
     "in_place": "dim",
+    "in_use": "yellow",
 }
 
 _SOURCE_LABELS = {
@@ -96,6 +101,20 @@ def warn_source_left(path: Path, *, maybe_stuck: bool = False) -> None:
             ("warning: ", "bold yellow"),
             f"{shorten(path)} was changed by another program, or one may still be "
             f"writing to it{stuck}, so what is there now was left alone.",
+        )
+    )
+
+
+def warn_unfinished(names: Sequence[str]) -> None:
+    """Say which files were left alone because they may still be changing."""
+    shown = ", ".join(printable(name) for name in names[:_NAMES_SHOWN])
+    if len(names) > _NAMES_SHOWN:
+        shown += f" and {len(names) - _NAMES_SHOWN} more"
+    console.print(
+        Text.assemble(
+            ("warning: ", "bold yellow"),
+            f"{len(names)} file(s) may still be changing and were left where they are: {shown}. "
+            "Run this command again later to include them.",
         )
     )
 
