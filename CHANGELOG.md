@@ -675,3 +675,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   top of a new configuration, and the private reporting form in `SECURITY.md`
   — the one place a dead link costs a report. All now name
   `github.com/Gabrielbprado/ordo`.
+- **A failed `ordo export --force` keeps the export you had.** The new one is
+  written next to it and takes its place only when complete. Before, a write that
+  stopped halfway, as on a full disk, left a cut file. `--force` now also replaces
+  a file marked read-only, and needs permission to create files in that folder.
+  ([#84](https://github.com/Gabrielbprado/ordo/issues/84))
+- **`ordo export --output` says in one line why it could not write**, for example
+  because the folder does not exist, instead of ending in a traceback. The same
+  goes for a home folder that does not exist, as in `~nobody-here/a.json`.
+  ([#69](https://github.com/Gabrielbprado/ordo/issues/69),
+  [#84](https://github.com/Gabrielbprado/ordo/issues/84))
+- **A period that is too long is reported in a sentence.** `undo --since`,
+  `history --since` and `purge --older-than` ended in a traceback for a very large
+  number. Nothing is undone or erased in that case.
+  ([#61](https://github.com/Gabrielbprado/ordo/issues/61))
