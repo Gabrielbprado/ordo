@@ -20,7 +20,7 @@ from ordo.classify.providers import (
     ProviderError,
 )
 from ordo.cli.context import AppContext
-from ordo.cli.render import console, error, shorten
+from ordo.cli.render import console, error, shorten, styled
 from ordo.cli.template import render_config
 from ordo.config.defaults import SUGGESTED_CATEGORIES, SUGGESTED_RULES
 from ordo.config.loader import load_config
@@ -81,10 +81,14 @@ def init_command(
         error(f"{context.config_path} already exists. Use --force to overwrite it.")
         raise typer.Exit(code=1)
 
-    console.print("[bold]ordo setup[/bold]\n")
+    console.print(styled(("ordo setup", "bold"), "\n"))
     console.print(
-        "ordo starts in [bold]shadow mode[/bold]: it records what it would do and "
-        "moves nothing. You decide when to give it autonomy.\n"
+        styled(
+            "ordo starts in ",
+            ("shadow mode", "bold"),
+            ": it records what it would do and "
+            "moves nothing. You decide when to give it autonomy.\n",
+        )
     )
 
     downloads = xdg_user_dir("DOWNLOAD", "Downloads", home=home)
@@ -110,7 +114,7 @@ def init_command(
 
     context.config_path.parent.mkdir(parents=True, exist_ok=True)
     context.config_path.write_text(body, encoding="utf-8")
-    console.print(f"\n[green]✓[/green] configuration written to {context.config_path}")
+    console.print(styled("\n", ("✓", "green"), f" configuration written to {context.config_path}"))
 
     try:
         config = load_config(context.config_path)
@@ -119,16 +123,20 @@ def init_command(
         raise typer.Exit(code=1) from exc
 
     created = _create_destinations(config.allowed_roots)
-    console.print(f"[green]✓[/green] {created} destination folder(s) ready")
+    console.print(styled(("✓", "green"), f" {created} destination folder(s) ready"))
 
     _report_classifier_availability()
 
     console.print(
-        "\nNext steps:\n"
-        "  [bold]ordo doctor[/bold]           check the environment\n"
-        f"  [bold]ordo scan {shorten(downloads, home=home)}[/bold]  see what it would do with "
-        "what is already there\n"
-        "  [bold]ordo history[/bold]          list the decisions it recorded"
+        styled(
+            "\nNext steps:\n  ",
+            ("ordo doctor", "bold"),
+            "           check the environment\n  ",
+            (f"ordo scan {shorten(downloads, home=home)}", "bold"),
+            "  see what it would do with what is already there\n  ",
+            ("ordo history", "bold"),
+            "          list the decisions it recorded",
+        )
     )
 
 
@@ -137,12 +145,14 @@ def _choose_categories(
 ) -> list[tuple[str, str, Path, str]]:
     chosen: list[tuple[str, str, Path, str]] = []
     if not accept_defaults:
-        console.print("\n[bold]Suggested categories[/bold] (the closed set of destinations):")
+        console.print(
+            styled("\n", ("Suggested categories", "bold"), " (the closed set of destinations):")
+        )
 
     for slug, label, relative, description in SUGGESTED_CATEGORIES:
         destination = documents / relative
         if accept_defaults or Confirm.ask(
-            f"  {label} → {destination}", default=True, console=console
+            Text(f"  {label} → {destination}"), default=True, console=console
         ):
             chosen.append((slug, label, destination, description))
     return chosen
@@ -158,16 +168,26 @@ def _report_classifier_availability() -> None:
     """Say plainly whether a local model is available, without installing anything."""
     if shutil.which("ollama"):
         console.print(
-            "[green]✓[/green] Ollama found — content classification is off by default; "
-            "set [bold]enabled = true[/bold] under [bold]\\[classify][/bold] to run a "
-            "local model with nothing leaving this machine."
+            styled(
+                ("✓", "green"),
+                " Ollama found — content classification is off by default; set ",
+                ("enabled = true", "bold"),
+                " under ",
+                ("[classify]", "bold"),
+                " to run a local model with nothing leaving this machine.",
+            )
         )
     else:
         console.print(
-            "[yellow]•[/yellow] Ollama not found. The deterministic rules already work, "
-            "and anything they cannot place goes to triage. Install Ollama and set "
-            "[bold]enabled = true[/bold] under [bold]\\[classify][/bold] to have a local "
-            "model read those files instead."
+            styled(
+                ("•", "yellow"),
+                " Ollama not found. The deterministic rules already work, "
+                "and anything they cannot place goes to triage. Install Ollama and set ",
+                ("enabled = true", "bold"),
+                " under ",
+                ("[classify]", "bold"),
+                " to have a local model read those files instead.",
+            )
         )
 
 
@@ -197,19 +217,15 @@ def doctor_command(context: AppContext) -> None:
             mark, style = "✗", "red"
         else:
             mark, style = "•", "yellow"
-        # The detail is wrapped rather than passed as a string because rich
-        # reads `[word]` as a style tag and silently drops it: a check saying
-        # "disabled in [extract]" would print "disabled in", and a path or a
-        # validation message can contain brackets just as easily.
-        table.add_row(f"[{style}]{mark}[/{style}]", check.name, Text(check.detail))
+        table.add_row(Text(mark, style=style), check.name, check.detail)
 
     console.print(table)
 
     problems = [c for c in checks if not c.ok and c.fatal]
     if problems:
-        console.print(f"\n[bold red]{len(problems)} problem(s) to fix.[/bold red]")
+        console.print(styled("\n", (f"{len(problems)} problem(s) to fix.", "bold red")))
         raise typer.Exit(code=1)
-    console.print("\n[bold green]All good.[/bold green]")
+    console.print(styled("\n", ("All good.", "bold green")))
 
 
 def _run_checks(context: AppContext) -> list[Check]:

@@ -20,7 +20,7 @@ import typer
 from rich.text import Text
 
 from ordo.cli.context import AppContext
-from ordo.cli.render import console, error, extraction_panel, printable
+from ordo.cli.render import console, error, extraction_panel, printable, styled
 from ordo.errors import OrdoError
 from ordo.extract.base import ExtractLimits
 from ordo.extract.registry import build_registry
@@ -98,13 +98,12 @@ def extract_command(
         raise typer.Exit(code=1)
 
     console.print()
-    # As `Text`, never as a string: the excerpt is attacker-controlled and rich
-    # would read `[bold red]` in a document as markup.
+    # As `Text`, so that nothing in the document is coloured either.
     console.print(Text(outcome.text.text if outbound is None else outbound.excerpt))
     if outbound is not None:
         console.print()
         summary = outbound.summary or "nothing was recognised as personal data"
-        console.print(f"[dim]redacted: {summary}[/dim]")
+        console.print(styled((f"redacted: {summary}", "dim")))
 
 
 def _with_ceiling(limits: ExtractLimits, requested: int) -> ExtractLimits:

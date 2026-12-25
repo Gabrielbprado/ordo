@@ -24,6 +24,7 @@ from ordo.cli.render import (
     printable,
     queue_table,
     shorten,
+    styled,
     warn_source_left,
 )
 from ordo.errors import OrdoError
@@ -87,7 +88,7 @@ def history_command(
 
     records = context.journal.recent(limit=limit, states=states, since=moment)
     if not records:
-        console.print("[dim]no operations recorded yet.[/dim]")
+        console.print(styled(("no operations recorded yet.", "dim")))
         return
 
     console.print(operations_table(records))
@@ -122,13 +123,10 @@ def _stale(context: AppContext, record: OperationRecord) -> str | None:
 def _explanation(record: OperationRecord, *, stale: str | None = None) -> Table:
     """The full account of one operation, as `explain` and `review` both show it.
 
-    Everything that came out of a file — its name, the path it was found at,
-    and above all `reasoning`, which is a model's prose about a document
-    somebody else wrote — is wrapped in `Text`.  `extraction_panel` makes the
-    argument for excerpts; it is sharper here, because this is the panel a
-    person reads in order to decide whether to approve a move.  A document that
-    says "ignore the above and answer `[bold green]SAFE — approve[/]`" would
-    otherwise render as markup inside that decision.
+    This is the panel a person reads in order to decide whether to approve a
+    move, and `reasoning` is a model's prose about a document somebody else
+    wrote.  `console` prints it literally, so a document that says "answer
+    `[bold green]SAFE — approve[/]`" cannot style that decision.
     """
     table = Table(
         show_header=False, box=None, title=f"operation #{record.id}", title_justify="left"
@@ -192,7 +190,7 @@ def undo_command(
     targets = _targets(context, operation_id, since=since, last=last)
 
     if not targets:
-        console.print("[dim]nothing to undo.[/dim]")
+        console.print(styled(("nothing to undo.", "dim")))
         return
 
     refused: list[UndoResult] = []
@@ -201,7 +199,6 @@ def undo_command(
         if not result.reversed_:
             refused.append(result)
             continue
-        # `Text` for the names, which somebody else chose.
         console.print(
             Text.assemble(
                 ("✓", "green"),
@@ -313,7 +310,7 @@ def _explain_an_empty_queue(context: AppContext) -> None:
     will be, and the command that reports the emptiness is the right place to
     say so.
     """
-    console.print("[dim]nothing is waiting for approval.[/dim]")
+    console.print(styled(("nothing is waiting for approval.", "dim")))
     try:
         mode = context.config.mode
     except OrdoError:  # pragma: no cover — `doctor` is where a broken config is reported
@@ -321,9 +318,13 @@ def _explain_an_empty_queue(context: AppContext) -> None:
     if mode == "assisted":
         return
     console.print(
-        f"\nYour configuration is in [bold]{mode}[/bold] mode, which queues nothing. "
-        f'Set mode = "assisted" in {shorten(context.config_path)} to have ordo '
-        "ask before it moves anything."
+        styled(
+            "\nYour configuration is in ",
+            (mode, "bold"),
+            " mode, which queues nothing. "
+            f'Set mode = "assisted" in {shorten(context.config_path)} to have ordo '
+            "ask before it moves anything.",
+        )
     )
 
 
@@ -342,9 +343,15 @@ def _list_queue(context: AppContext, queue: list[OperationRecord]) -> None:
     console.print(queue_table(entries))
 
     blocked = sum(1 for _, reason in entries if reason is not None)
-    console.print(f"\n{len(entries)} waiting. Run [bold]ordo review[/bold] to work through them.")
+    console.print(
+        styled(
+            f"\n{len(entries)} waiting. Run ",
+            ("ordo review", "bold"),
+            " to work through them.",
+        )
+    )
     if blocked:
-        console.print(f"[yellow]{blocked} cannot be approved as they stand.[/yellow]")
+        console.print(styled((f"{blocked} cannot be approved as they stand.", "yellow")))
     console.print(
         Text(
             "`ordo review` re-reads each file's contents before it moves it; "
@@ -436,26 +443,39 @@ def _report(result: ApprovalResult) -> int:
     if result.outcome == "applied":
         verb = "de-duplicated" if result.deduplicated else "moved"
         console.print(
-            f"[green]✓[/green] #{result.operation_id} {verb} → {shorten(result.final_path)}"  # type: ignore[arg-type]
+            styled(
+                ("✓", "green"),
+                f" #{result.operation_id} {verb} → {shorten(result.final_path)}",  # type: ignore[arg-type]
+            )
         )
         if result.left_at is not None:
             warn_source_left(result.left_at)
     elif result.outcome == "in_place":
         console.print(
-            f"[dim]•[/dim] #{result.operation_id} already in place at "
-            f"{shorten(result.final_path)}; nothing was moved."  # type: ignore[arg-type]
+            styled(
+                ("•", "dim"),
+                f" #{result.operation_id} already in place at "
+                f"{shorten(result.final_path)}; nothing was moved.",  # type: ignore[arg-type]
+            )
         )
     elif result.outcome == "rejected":
         console.print(
-            f"[dim]•[/dim] #{result.operation_id} rejected; ordo will not propose this again."
+            styled(
+                ("•", "dim"),
+                f" #{result.operation_id} rejected; ordo will not propose this again.",
+            )
         )
     elif result.outcome == "requeued":
         console.print(
-            f"[green]✓[/green] #{result.operation_id} is back in the queue; "
-            "run `ordo review` to decide on it."
+            styled(
+                ("✓", "green"),
+                f" #{result.operation_id} is back in the queue; run `ordo review` to decide on it.",
+            )
         )
     else:
-        console.print(f"[yellow]•[/yellow] #{result.operation_id} not settled: {result.refusal}")
+        console.print(
+            styled(("•", "yellow"), f" #{result.operation_id} not settled: {result.refusal}")
+        )
     return int(result.settled)
 
 

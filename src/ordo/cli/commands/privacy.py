@@ -35,7 +35,7 @@ from rich.text import Text
 from ordo import __version__
 from ordo.classify.layer import consent_terms
 from ordo.cli.context import AppContext
-from ordo.cli.render import console, error, warn
+from ordo.cli.render import console, error, styled, warn
 from ordo.config.models import is_loopback, printable_host
 from ordo.journal.cache import ClassificationCache
 from ordo.journal.store import Journal, OperationRecord
@@ -110,7 +110,7 @@ def consent_command(
 
     record = store_consent(state_dir, terms)
     console.print(f"Recorded at {record.granted_at}, in {consent_path(state_dir)}.")
-    console.print("[dim]Withdraw it at any time with `ordo consent --revoke`.[/dim]")
+    console.print(styled(("Withdraw it at any time with `ordo consent --revoke`.", "dim")))
 
 
 def purge_command(
@@ -201,12 +201,14 @@ def _show_consent(context: AppContext) -> None:
     console.print(f"  up to {record.terms.max_excerpt_chars} characters per file, redacted")
 
     if context.config.classify.provider != "remote":
-        console.print("[dim]Your configuration does not currently use a remote provider.[/dim]")
+        console.print(
+            styled(("Your configuration does not currently use a remote provider.", "dim"))
+        )
         return
 
     mismatch = describe_mismatch(record, consent_terms(context.config))
     if mismatch is None:
-        console.print("[green]It matches your configuration.[/green]")
+        console.print(styled(("It matches your configuration.", "green")))
     else:
         warn(f"it no longer covers your configuration: {mismatch}")
 
@@ -298,7 +300,7 @@ def _describe_what_exists(context: AppContext) -> None:
     )
     width = max(len(command) for command, _ in hints)
     for command, what in hints:
-        console.print(f"  [bold]{command:<{width}}[/bold]   {what}")
+        console.print(styled("  ", (f"{command:<{width}}", "bold"), f"   {what}"))
     console.print(_untouched_table())
 
 

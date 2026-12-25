@@ -26,6 +26,7 @@ pytestmark = pytest.mark.skipif(os.geteuid() == 0, reason="no folder is closed t
 
 NO_ACCESS = 0o000
 READ_ONLY = 0o500
+WRITE_ONLY = 0o300
 CLOSED = pytest.mark.parametrize("mode", [NO_ACCESS, READ_ONLY], ids=["no access", "read-only"])
 
 
@@ -108,6 +109,42 @@ class TestTheCommand:
         after = files_in(home)
         assert after.pop(source) == b"imagem"
         assert len(after) == (1 if duplicate else 0), "no copy is left behind"
+
+    def test_the_folder_it_returns_to_has_to_be_readable_too(self, home: Path) -> None:
+        """Or a duplicate came back and stayed in the trash as well."""
+        source = home / "Downloads" / "foto.png"
+        for _ in range(2):
+            source.write_bytes(b"imagem")
+            self.ordo("scan", str(source.parent), "--apply")
+        before = files_in(home)
+
+        with permissions(source.parent, WRITE_ONLY):
+            output = self.ordo("undo", "--last", exit_code=1)
+
+        assert f"not undone: ordo cannot use the folder {source.parent};" in output
+        assert files_in(home) == before
+
+        self.ordo("undo", "--last")
+
+        assert source.read_bytes() == b"imagem"
+
+    def test_the_closed_folder_is_named_and_not_the_one_inside_it(self, home: Path) -> None:
+        source = home / "Downloads" / "foto.png"
+        source.write_bytes(b"imagem")
+        self.ordo("scan", str(source.parent), "--apply")
+        [filed] = files_in(home)
+        closed = home / "Documents"
+        assert closed in filed.parent.parents
+
+        with permissions(closed, NO_ACCESS):
+            output = self.ordo("undo", "--last", exit_code=1)
+
+        assert f"not undone: ordo cannot use the folder {closed};" in output
+        assert files_in(home) == {filed: b"imagem"}
+
+        self.ordo("undo", "--last")
+
+        assert files_in(home) == {source: b"imagem"}
 
     def test_the_others_are_still_undone(self, home: Path) -> None:
         names = ("a.png", "b.png", "c.png", "d.png")
@@ -236,6 +273,25 @@ class TestBetweenDisks:
         assert str(moved.source_path) in (refused.refusal or "")
         assert str(moved.final_path) in (refused.refusal or "")
         assert moved.source_path.read_bytes() == b"foto"
+        assert moved.final_path.read_bytes() == b"foto"
+        stored = journal.get(moved.id)
+        assert stored is not None
+        assert stored.state == "applied"
+
+    def test_an_error_from_the_disk_is_a_refusal(
+        self, journal: Journal, moved: OperationRecord, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """So that `ordo undo --since` goes on to the other operations."""
+
+        def fail(*_: object, **__: object) -> None:
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(moved.final_path))
+
+        monkeypatch.setattr("ordo.pipeline.undo.safe_move", fail)
+
+        refused = undo_operation(moved, journal=journal)
+
+        assert not refused.reversed_
+        assert str(moved.final_path) in (refused.refusal or "")
         assert moved.final_path.read_bytes() == b"foto"
         stored = journal.get(moved.id)
         assert stored is not None
