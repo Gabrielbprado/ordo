@@ -274,6 +274,31 @@ def test_the_new_name_is_on_the_disk_before_the_original_goes(
     assert destination.exists() is not fails
 
 
+@pytest.mark.parametrize("fails", [False, True], ids=["flushed", "cannot be flushed"])
+def test_the_new_name_of_a_file_moved_inside_the_disk_is_flushed(
+    inside: Path, documents: Path, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    destination = documents / "scan.pdf"
+    seen: list[bytes] = []
+
+    def syncfs(_fd: int) -> None:
+        seen.append(destination.read_bytes())
+        if fails:
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    monkeypatch.setattr(naming, "_syncfs", syncfs)
+
+    if fails:
+        with pytest.raises(FileSystemError, match="cannot flush"):
+            safe_move(inside, destination, allowed_roots=[documents])
+    else:
+        safe_move(inside, destination, allowed_roots=[documents])
+
+    assert seen == [OURS]
+    assert inside.exists() is fails
+    assert destination.exists() is not fails
+
+
 def test_a_disk_that_does_not_let_the_user_set_permissions_still_works(
     other_fs: Path, documents: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
