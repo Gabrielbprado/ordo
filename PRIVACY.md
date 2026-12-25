@@ -91,7 +91,7 @@ excerpt, in the filename and in the metadata.
 | `[EMAIL]` | E-mail address, with or without accents | Shape, in Latin, Greek or Cyrillic letters |
 | `[CEP]` | Postcode | Shape, hyphenated form only |
 | `[PIX]` | Random PIX key | UUID with `pix` nearby |
-| `[TOKEN]` | API key, JWT, secret | Issued prefix, JWT shape, high entropy, or the part before the `@` in a web address |
+| `[TOKEN]` | API key, JWT, secret | Issued prefix, JWT shape, high entropy, or the part before the `@` in a web address, unless a `/`, `?` or `#` is written in it as such |
 
 The placeholder is typed on purpose. `[CNPJ]` tells the classifier the document
 cites a company registration — which is the signal that separates an invoice
@@ -100,8 +100,9 @@ two occurrences of the same value are not linkable.
 
 Characters nobody can see, such as a zero-width space, are deleted before
 anything is looked for, so one inside a number or right next to it does not hide
-it. The file on disk keeps its name. Where `max_chars` would cut the excerpt in
-the middle of one of these values, the excerpt ends before that value instead.
+it. The file on disk keeps its name. Where `max_chars`, or another limit on how
+much is read, would cut a text in the middle of one of these values, the text
+ends before that value instead.
 
 ### What it does not remove
 

@@ -30,6 +30,7 @@ from pathlib import Path
 
 from ordo.errors import ExtractionError
 from ordo.extract.base import ExtractedText, ExtractLimits, FileProbe
+from ordo.privacy.redaction import cut_value
 
 __all__ = ["ARCHIVE_MEDIA_TYPES", "ArchiveExtractor"]
 
@@ -131,7 +132,7 @@ def _clean(name: str) -> str:
     Invisible characters stay in it.  The runner deletes them from the whole
     listing, and it has to see them to know where they were.
     """
-    return " ".join(name.split())[:_MAX_NAME_CHARS]
+    return cut_value(" ".join(name.split()), max_chars=_MAX_NAME_CHARS)
 
 
 def _render(kind: str, names: list[str], *, total: int, count: int) -> str:

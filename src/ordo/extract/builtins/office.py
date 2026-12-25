@@ -56,6 +56,7 @@ from pathlib import Path
 from ordo.errors import ExtractionError
 from ordo.extract.base import ExtractedText, ExtractLimits, FileProbe
 from ordo.extract.text import strip_tags
+from ordo.privacy.redaction import LOOK_AHEAD, cut_value, end_between_identifiers
 
 __all__ = ["OFFICE_MEDIA_TYPES", "OfficeExtractor"]
 
@@ -139,6 +140,7 @@ _MAX_CONTAINER_PARTS = 4096
 
 _MAX_MIMETYPE_BYTES = 256
 _MAX_PROPERTY_CHARS = 200
+#: A value that this cuts has no closing tag left, and is not used at all.
 _MAX_PROPERTY_BYTES = 64 * 1024
 
 
@@ -166,7 +168,7 @@ class OfficeExtractor:
                     raise ExtractionError(msg)
 
                 media_type = _identify(archive, names)
-                body = _read_body(archive, media_type, limits)
+                body, wanted = _read_body(archive, media_type, limits)
                 metadata = _read_properties(archive, media_type)
         except zipfile.BadZipFile as exc:
             msg = f"the document is not a readable zip container: {exc}"
@@ -175,7 +177,13 @@ class OfficeExtractor:
             msg = f"the document could not be read: {exc}"
             raise ExtractionError(msg) from exc
 
-        text = strip_tags(body)
+        text = strip_tags(body[:wanted].decode("utf-8", errors="replace"))
+        if len(body) > wanted:
+            unfinished = len(body) == wanted + LOOK_AHEAD
+            beyond = strip_tags(body.decode("utf-8", errors="replace"), unfinished=unfinished)
+            text = end_between_identifiers(
+                text, beyond, max_chars=limits.max_chars, unfinished=unfinished
+            )
         if not text.strip():
             msg = "the document contains no text"
             raise ExtractionError(msg)
@@ -219,8 +227,13 @@ def _read_odf_mimetype(archive: zipfile.ZipFile) -> str:
         return ""
 
 
-def _read_body(archive: zipfile.ZipFile, media_type: str, limits: ExtractLimits) -> str:
+def _read_body(
+    archive: zipfile.ZipFile, media_type: str, limits: ExtractLimits
+) -> tuple[bytes, int]:
     """Read the prose-bearing member or members, bounded.
+
+    Returns what was read and how much of it may be shown.  The rest, never more
+    than `LOOK_AHEAD`, is there to see what the cut goes through.
 
     `ZipInfo.file_size` is never trusted: the number is written by whoever
     built the archive, so a bomb simply lies about it.  The defence that
@@ -238,20 +251,23 @@ def _read_body(archive: zipfile.ZipFile, media_type: str, limits: ExtractLimits)
     for member in body.members:
         try:
             with archive.open(member) as stream:
-                return stream.read(limits.max_member_bytes).decode("utf-8", errors="replace")
+                wanted = limits.max_member_bytes
+                return stream.read(wanted + LOOK_AHEAD), wanted
         except KeyError:
             continue
 
     if body.prefix is not None:
-        joined = _read_all_under(archive, body.prefix, limits)
+        joined, wanted = _read_all_under(archive, body.prefix, limits)
         if joined:
-            return joined
+            return joined, wanted
 
     msg = "the document is missing its body part"
     raise ExtractionError(msg)
 
 
-def _read_all_under(archive: zipfile.ZipFile, prefix: str, limits: ExtractLimits) -> str:
+def _read_all_under(
+    archive: zipfile.ZipFile, prefix: str, limits: ExtractLimits
+) -> tuple[bytes, int]:
     """Concatenate every member under `prefix`, in order, within one budget.
 
     Sorted with the trailing number read as a number, so `slide10` follows
@@ -264,20 +280,22 @@ def _read_all_under(archive: zipfile.ZipFile, prefix: str, limits: ExtractLimits
         key=_natural_key,
     )[: limits.max_archive_entries]
 
-    parts: list[str] = []
+    parts: list[bytes] = []
     remaining = limits.max_member_bytes
     for member in members:
         if remaining <= 0:
             break
         try:
             with archive.open(member) as stream:
-                raw = stream.read(remaining)
+                raw = stream.read(remaining + LOOK_AHEAD)
         except (KeyError, zipfile.BadZipFile, OSError, ValueError):
             continue
         remaining -= len(raw)
-        parts.append(raw.decode("utf-8", errors="replace"))
+        parts.append(raw)
 
-    return "\n".join(parts)
+    joined = b"\n".join(parts)
+    # Below zero is what was read of the last part past the budget.
+    return joined, len(joined) + min(remaining, 0)
 
 
 def _natural_key(name: str) -> tuple[int, str]:
@@ -306,7 +324,7 @@ def _read_properties(archive: zipfile.ZipFile, media_type: str) -> tuple[tuple[s
     for element, label in _PROPERTY_FIELDS:
         value = _between(raw, element)
         if value and label not in found:
-            found[label] = value[:_MAX_PROPERTY_CHARS]
+            found[label] = cut_value(value, max_chars=_MAX_PROPERTY_CHARS)
     return tuple(sorted(found.items()))
 
 

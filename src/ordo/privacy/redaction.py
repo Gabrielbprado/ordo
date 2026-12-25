@@ -38,11 +38,13 @@ thousand character ceiling above this anyway.
 
 from __future__ import annotations
 
+import os.path
 import re
 from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import Literal, get_args
 
 from ordo.extract.text import clean_text, truncate_text
@@ -58,12 +60,16 @@ from ordo.privacy.validators import (
 
 __all__ = [
     "DEFAULT_DETECTORS",
+    "LOOK_AHEAD",
+    "VALUE_LOOK_AHEAD",
     "Detector",
     "PlaceholderKind",
     "Redaction",
     "Redactor",
     "Span",
     "cut_between_identifiers",
+    "cut_value",
+    "end_between_identifiers",
     "find_spans",
     "placeholder_for",
     "resolve_spans",
@@ -109,6 +115,27 @@ _ANCHOR_WINDOW = 48
 
 #: The longest thing a detector can match, a JWT with every part at its limit.
 _LONGEST_MATCH = 3100
+
+#: How much to read past a cut, in bytes or characters, to see what the cut goes
+#: through.  The longest match still fits at four bytes per character.
+LOOK_AHEAD = 4 * _LONGEST_MATCH
+
+#: The same for one short value, of which a file may have hundreds.  A run that
+#: goes on for longer than this is taken for an identifier without a look.
+VALUE_LOOK_AHEAD = 400
+
+#: What a text that stops too early may end with and still be the start of an
+#: identifier: a run without spaces, or groups of digits and capitals with one
+#: space between them, as a card or an IBAN is written.  After those there may be
+#: half a character, which was read as U+FFFD.
+_OPEN_RUN = re.compile(rf"\S{{1,{_LONGEST_MATCH}}}\Z")
+_OPEN_GROUPS = re.compile(r"(?:[A-Z\d().+/-]|\s(?!\s)){1,72}\ufffd?\Z")
+
+#: Put back where `clean_text` deleted something, so that it finds the seam again.
+_SEAM_MARK = "\u200b"
+
+#: Makes no difference to `clean_text`, except to how long it takes.
+_LONG_BLANK = re.compile(r"(?<=  ) +|(?<=\n\n)\n+")
 
 #: Separators tolerated *inside* an identifier, as a character class fragment.
 #: U+00A0 is here for the same reason it is in the validators: `pdftotext`
@@ -589,6 +616,68 @@ def cut_between_identifiers(
         if span.start < len(cut) < span.end:
             return cut[: span.start].rstrip(), True
     return cut, True
+
+
+def cut_value(value: str, *, max_chars: int) -> str:
+    """`value[:max_chars]`, but never through an identifier.
+
+    For one value that nobody cleaned yet: a member name, a document property.
+    """
+    if len(value) <= max_chars:
+        return value
+    ahead = value[: max_chars + VALUE_LOOK_AHEAD]
+    return end_between_identifiers(
+        value[:max_chars], ahead, max_chars=max_chars, unfinished=len(ahead) < len(value)
+    )
+
+
+def end_between_identifiers(head: str, ahead: str, *, max_chars: int, unfinished: bool) -> str:
+    """`head`, or less of it if it stops inside an identifier.
+
+    For a cut that has to be made before the text is cleaned.  `ahead` is the
+    text from its beginning to some way past the cut.  It only helps to see what
+    the cut goes through, and nothing from past the cut is returned.
+
+    `unfinished` says that `ahead` was cut too.  What runs from the cut to the
+    very end of it cannot be judged then, and counts as an identifier.
+
+    Of a `head` that `max_chars` will cut again well before its end, the end does
+    not matter, and it is returned as it is.
+    """
+    enough = max_chars + _LONGEST_MATCH
+    if len(clean_text(head[: 2 * enough])[0]) > enough:
+        return head
+    shown = clean_text(_LONG_BLANK.sub("", head))[0]
+    if len(shown) > enough:
+        return head
+
+    text, seams = clean_text(_LONG_BLANK.sub("", ahead))
+    # Shorter than `shown` if the cut went through a tag or an entity.  One
+    # character of difference is a letter that lost its accent to the cut.
+    end = kept = len(os.path.commonprefix([shown, text]))
+    if unfinished:
+        kept = min([kept, *(run.start() for run in _open_ends(text))])
+    near = [seam for seam in seams if abs(seam - end) <= _LONGEST_MATCH]
+    if len(near) > max_chars // 2:
+        # Nobody writes like that, and to try every pair of them is slow.
+        kept = min([kept, *(run.start() for run in _open_ends(text[:end]))])
+        near = []
+    for span in resolve_spans(find_spans(text[: end + _LONGEST_MATCH], seams=near)):
+        if span.start < kept < span.end:
+            kept = span.start
+    if kept == end and len(shown) - end <= 1:
+        return head
+
+    borders = [0, *(seam for seam in seams if 0 < seam < kept), kept]
+    return _SEAM_MARK.join(text[start:stop] for start, stop in pairwise(borders)).rstrip()
+
+
+def _open_ends(text: str) -> Iterator[re.Match[str]]:
+    """The runs at the end of `text` that may go on where it stops."""
+    for pattern, reach in ((_OPEN_RUN, _LONGEST_MATCH), (_OPEN_GROUPS, 73)):
+        found = pattern.search(text, max(0, len(text) - reach))
+        if found is not None:
+            yield found
 
 
 def _stronger(left: Span, right: Span) -> PlaceholderKind:

@@ -82,7 +82,7 @@ trecho, no nome do arquivo e nos metadados.
 | `[EMAIL]` | Endereço de e-mail, com ou sem acento | Formato, em letras latinas, gregas ou cirílicas |
 | `[CEP]` | CEP | Formato, só na forma com hífen |
 | `[PIX]` | Chave PIX aleatória | UUID com `pix` por perto |
-| `[TOKEN]` | Chave de API, JWT, segredo | Prefixo emitido, formato JWT, entropia alta, ou a parte antes do `@` em um endereço da web |
+| `[TOKEN]` | Chave de API, JWT, segredo | Prefixo emitido, formato JWT, entropia alta, ou a parte antes do `@` em um endereço da web, desde que não haja `/`, `?` ou `#` escritos assim nela |
 
 O placeholder é tipado de propósito. `[CNPJ]` diz ao classificador que o
 documento cita uma inscrição de empresa — que é justamente o sinal que separa
@@ -91,8 +91,9 @@ então duas ocorrências do mesmo valor não são ligáveis entre si.
 
 Caracteres que ninguém vê, como o espaço de largura zero, são apagados antes da
 busca, então um deles no meio de um número ou colado nele não o esconde. O
-arquivo no disco mantém o nome. Quando o `max_chars` cortaria o trecho no meio de
-um desses valores, o trecho termina antes dele.
+arquivo no disco mantém o nome. Quando o `max_chars`, ou outro limite de
+leitura, cortaria um texto no meio de um desses valores, o texto termina antes
+dele.
 
 ### O que ela não remove
 

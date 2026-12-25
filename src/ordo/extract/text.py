@@ -158,6 +158,10 @@ _PARAGRAPH_END = re.compile(
     r"|<\s*(w:br|text:line-break|br|w:p|text:p|a:br)\s*/?\s*>",
     re.IGNORECASE,
 )
+#: What a read that stopped too early can leave without its end, after everything
+#: that has one is gone.  `strip_tags` looks for a lone tag and entity itself.
+_OPEN_ELEMENT = re.compile(r"<(?:!--|\?|\s*(?:script|style|f)\b).*", re.DOTALL | re.I)
+_OPEN_ENTITY = re.compile(r"&[#a-zA-Z0-9]{0,8}\Z")
 _TAB = re.compile(r"<\s*(w:tab|text:tab)\s*/?\s*>", re.IGNORECASE)
 
 #: The five XML predefined entities, plus the one HTML name common enough in
@@ -277,7 +281,7 @@ def _resolve_entity(match: re.Match[str]) -> str:
     return _NAMED_ENTITIES.get(body.lower(), match.group(0))
 
 
-def strip_tags(markup: str) -> str:
+def strip_tags(markup: str, *, unfinished: bool = False) -> str:
     """Turn angle-bracket markup into the prose inside it, without a parser.
 
     Not calling an XML parser is the point, not an optimization.  XXE, billion
@@ -286,10 +290,17 @@ def strip_tags(markup: str) -> str:
     declaration, where even a hardened parser leaves them merely mitigated.
     The price is that the document tree cannot be queried — and it never needs
     to be, because all we want is the words.
+
+    `unfinished` drops the tag, comment or entity that `markup` stops in the
+    middle of.  Without it, that one stays as if it were text.
     """
     markup = _COMMENT.sub("", markup)
     markup = _PROCESSING.sub("", markup)
     markup = _DROPPED_ELEMENT.sub(" ", markup)
+    if unfinished:
+        markup = _OPEN_ELEMENT.sub("", markup)
+        opened = markup.find("<", markup.rfind(">") + 1)
+        markup = _OPEN_ENTITY.sub("", markup if opened < 0 else markup[:opened])
     markup = _DECLARATION.sub("", markup)
     markup = _TAB.sub("\t", markup)
     markup = _PARAGRAPH_END.sub("\n", markup)

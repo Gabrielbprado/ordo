@@ -287,6 +287,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An excerpt no longer ends in the middle of a card number or another
   identifier.** The cut moves back to where the identifier starts, and the text
   that is sent stays within `max_chars` after redaction too.
+  The same goes for a document property, a name inside an archive, a text field
+  of an image, and a file of which only the first part is read.
 - **`ordo extract --redact` shows everything that would leave, not only the
   excerpt.** The metadata is masked too, the name is shown as it would be sent
   (`name sent` in the table, `redacted.name` in `--json`), and the count covers
