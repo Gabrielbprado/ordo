@@ -528,6 +528,36 @@ def test_the_preview_says_what_a_move_to_another_disk_would(
     assert source.read_bytes() == FIRST
 
 
+@pytest.mark.parametrize("unsure", ["in use", "cannot tell"])
+def test_a_file_in_use_that_waits_for_approval_shows_where_it_would_go(
+    home: Path,
+    other_fs: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    writing: Callable[..., Writer],
+    unsure: str,
+) -> None:
+    config = home / ".config" / "ordo" / "config.toml"
+    text = config.read_text(encoding="utf-8")
+    config.write_text(text.replace('mode = "auto"', 'mode = "assisted"'), encoding="utf-8")
+    source = other_fs / "foto.png"
+    source.write_bytes(FIRST)
+    if unsure == "in use":
+        writing(source)
+    else:
+        cannot_tell(monkeypatch)
+
+    output = ordo("scan", str(other_fs), "--apply")
+
+    assert "awaiting_approval" in output
+    assert (
+        "~/Documents/imagens/foto.png (the move waits for approval; "
+        "another program may still be writing to the file)"
+    ) in output
+    assert "left in place" not in output
+    assert "1 move(s) above are waiting for you" in output
+    assert source.read_bytes() == FIRST
+
+
 def test_the_preview_says_so_for_a_duplicate_on_the_same_disk(
     home: Path, writing: Callable[..., Writer]
 ) -> None:
