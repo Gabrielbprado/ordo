@@ -209,7 +209,7 @@ def undo_command(
             )
         )
         if result.left_at is not None:
-            warn_source_left(result.left_at)
+            warn_source_left(result.left_at, maybe_stuck=True)
 
     summary = f"\n{len(targets) - len(refused)} of {len(targets)} operation(s) undone"
     if not refused:

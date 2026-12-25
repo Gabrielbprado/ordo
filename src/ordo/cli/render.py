@@ -84,16 +84,18 @@ def warn(message: str) -> None:
     console.print(f"[bold yellow]warning:[/bold yellow] {printable(message)}")
 
 
-def warn_source_left(path: Path) -> None:
+def warn_source_left(path: Path, *, maybe_stuck: bool = False) -> None:
     """Say that a file is still at the path one was just moved away from.
 
+    `maybe_stuck` adds that it may be there because it could not be removed.
     `Text` for the path, which is a name somebody else chose.
     """
+    stuck = ", or it could not be removed" if maybe_stuck else ""
     console.print(
         Text.assemble(
             ("warning: ", "bold yellow"),
             f"{shorten(path)} was changed by another program, or one may still be "
-            "writing to it, so what is there now was left alone.",
+            f"writing to it{stuck}, so what is there now was left alone.",
         )
     )
 

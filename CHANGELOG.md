@@ -413,6 +413,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ordo undo --last` goes by when files were moved too. It used to take the
   highest number, which can be another file when you approve out of order.
   ([#8](https://github.com/Gabrielbprado/ordo/issues/8))
+- **`ordo undo` says which folder it has no permission to use.** It stopped with
+  a Python error when it could not open the folder a file came from, or the
+  trash. If it could not change the folder the file is in now, the file ended up
+  in both places. Now ordo checks these folders first and changes nothing if one
+  of them is closed. The other files are still restored, and the same command
+  works once the permission is fixed.
+  ([#28](https://github.com/Gabrielbprado/ordo/issues/28))
 - **`ordo doctor` tells its own file from an identical one.** If a move is
   interrupted and the same document is then saved under the destination's name
   by you or another program, `ordo doctor` leaves both files where they are,

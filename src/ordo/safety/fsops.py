@@ -877,6 +877,9 @@ def _dispose(
     try:
         source.unlink()
     except OSError as exc:
-        msg = f"content is safe at the destination but {source} could not be removed: {exc}"
+        msg = (
+            f"the file is at {claim.destination}, but it is still at {source} too, "
+            f"which could not be removed: {exc.strerror}"
+        )
         raise FileSystemError(msg) from exc
     return None
