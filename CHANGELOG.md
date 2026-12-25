@@ -423,6 +423,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   went to the trash is put back only under a free name. If the name is in use,
   the file there stays as it is and the output shows where in the trash the
   duplicate still is.
+- **`ordo undo` exits with 1 when something was not undone.** It used to exit
+  with 0, so check any script that relies on that. It still tries every
+  operation you asked for, and now ends with how many were left as they are and
+  why. With everything undone, or nothing to undo, it exits with 0.
+  ([#8](https://github.com/Gabrielbprado/ordo/issues/8))
+- **`ordo undo --since` undoes everything moved in that time.** It stopped after
+  1000 operations without saying so. It also counted from when a file was
+  scanned, so one that waited in the queue and was approved with `ordo review`
+  a moment ago could be left out. The last move is undone first.
+  `ordo undo --last` goes by when files were moved too. It used to take the
+  highest number, which can be another file when you approve out of order.
+  ([#8](https://github.com/Gabrielbprado/ordo/issues/8))
 - **`ordo doctor` tells its own file from an identical one.** If a move is
   interrupted and the same document is then saved under the destination's name
   by you or another program, `ordo doctor` leaves both files where they are,

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Iterator, Mapping
 from importlib import import_module
 from pathlib import Path
@@ -656,6 +657,72 @@ class TestHistoryExplainUndo:
         assert "3 of 3 operation(s) undone" in output
         assert sorted(p.name for p in downloads.iterdir()) == ["a.png", "b.png", "c.rpm"]
 
+    def test_undo_since_reaches_every_operation_in_the_window(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        downloads = home / "Downloads"
+        names = [f"{number:04}.png" for number in range(1005)]
+        for name in names:
+            (downloads / name).write_text(name, encoding="utf-8")
+        invoke("scan", str(downloads), "--apply")
+        assert list(downloads.iterdir()) == []
+
+        output = invoke("undo", "--since", "1h")
+
+        assert "1005 of 1005 operation(s) undone" in output
+        assert {path.name: path.read_text(encoding="utf-8") for path in downloads.iterdir()} == {
+            name: name for name in names
+        }
+        restored = [int(number) for number in re.findall(r"#(\d+) restored", output)]
+        assert restored == list(range(1005, 0, -1)), "newest first"
+        assert "nothing to undo" in invoke("undo", "--since", "1h")
+
+    def test_undo_since_goes_on_after_a_refusal_and_reports_it(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        downloads = home / "Downloads"
+        for name in ("a.png", "b.png", "c.png", "d.png"):
+            (downloads / name).write_text(name, encoding="utf-8")
+        invoke("scan", str(downloads), "--apply")
+        filed = {p.read_text(encoding="utf-8"): p for p in (home / "Documents").rglob("*.png")}
+        filed["b.png"].unlink()
+        filed["c.png"].write_text("editado depois", encoding="utf-8")
+
+        output = invoke_failing("undo", "--since", "1h")
+
+        assert sorted(p.name for p in downloads.iterdir()) == ["a.png", "d.png"]
+        _, summary = output.split("2 of 4 operation(s) undone, 2 left as they are:")
+        assert re.search(r"#\d+ not undone: .*is no longer there", summary)
+        assert re.search(r"#\d+ not undone: .*has changed since", summary)
+
+    def test_undo_by_id_fails_when_there_is_nothing_left_to_reverse(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        target = home / "Downloads" / "foto.png"
+        target.write_text("imagem", encoding="utf-8")
+        invoke("run", str(target))
+        invoke("undo", "1")
+
+        assert "this one is undone" in invoke_failing("undo", "1")
+        assert "nothing to undo" in invoke("undo", "--last")
+
+    def test_undo_prints_names_that_look_like_markup(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        folder = home / "Downloads" / "pasta["
+        folder.mkdir()
+        target = folder / "a].png"
+        # The second one is a duplicate, and comes back only under a free name.
+        for _ in range(2):
+            target.write_text("imagem", encoding="utf-8")
+            invoke("scan", str(folder), "--apply")
+        target.write_text("outra", encoding="utf-8")
+
+        output = invoke_failing("undo", "--since", "1h")
+
+        assert "restored to ~/Downloads/pasta[/a]-2.png" in output
+        assert f"cannot restore to {target}:" in output
+
     def test_undo_refuses_a_file_changed_since_the_move(self, home: Path) -> None:
         initialized(home)
         set_mode(home, "auto")
@@ -666,8 +733,9 @@ class TestHistoryExplainUndo:
         moved = next((home / "Documents" / "imagens").iterdir())
         moved.write_text("editado depois", encoding="utf-8")
 
-        output = invoke("undo", "--last")
+        output = invoke_failing("undo", "--last")
 
+        assert "0 of 1 operation(s) undone, 1 left as it is" in output
         assert "not undone" in output
         assert "has changed" in output
         assert moved.read_text(encoding="utf-8") == "editado depois"
@@ -681,7 +749,7 @@ class TestHistoryExplainUndo:
             invoke("run", str(target))
         target.write_text("outra", encoding="utf-8")
 
-        output = invoke("undo", "--last")
+        output = invoke_failing("undo", "--last")
 
         trashed = home / ".local" / "share" / "Trash" / "files" / "foto.png"
         assert "not undone" in output
