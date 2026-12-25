@@ -156,8 +156,8 @@ def test_normalization_is_idempotent(text: str) -> None:
 @example(text="\U0001d160\ufb2c" * 3)
 @settings(max_examples=400, deadline=None)
 def test_normalization_removes_every_forbidden_category(text: str) -> None:
-    # NFC can turn one character into three, and never into more.
-    assert_clean(normalize_text(text), 3 * len(text))
+    # NFC can lengthen a text by itself; nothing else here may.
+    assert_clean(normalize_text(text), len(unicodedata.normalize("NFC", text)))
 
 
 @given(text=st.text(max_size=3000), ceiling=st.integers(min_value=1, max_value=3000))
