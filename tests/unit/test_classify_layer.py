@@ -316,9 +316,9 @@ RECEIPT = (
     "RECIBO DE PAGAMENTO\nRecebemos de Fulano de Tal a importancia de R$ 200,00\n"
     "referente a aula de musica, pelo que damos plena quitacao.\n"
 )
-SALE = (
-    "CUPOM FISCAL ELETRONICO\nMercado Modelo\nCNPJ 12.345.678-0001-90\n"
-    "Arroz 1 UN 8,90\nValor total R$ 8,90\nForma de pagamento Dinheiro\nTroco R$ 1,10\n"
+LEASE = (
+    "RESIDENTIAL LEASE AGREEMENT\nThis agreement is made between the Landlord and\n"
+    "the Tenant. IN WITNESS WHEREOF the parties have signed.\n"
 )
 LETTER = "Oi, tudo bem? A gente se fala na semana que vem.\nAbraco\n"
 
@@ -454,18 +454,14 @@ class TestTheWordsInTheDocument:
             f'destination = "{tmp_path}/Documents/contracts"\n'
         )
         config = build_config(tmp_path, extra=extra)
-        lease = (
-            "RESIDENTIAL LEASE AGREEMENT\nThis agreement is made between the Landlord and\n"
-            "the Tenant. IN WITNESS WHEREOF the parties have signed.\n"
-        )
-        outcome = route(a_file(tmp_path, "a.txt", lease), config, content=words_layer(config))
+        outcome = route(a_file(tmp_path, "a.txt", LEASE), config, content=words_layer(config))
         assert outcome.decision.category == "contracts"
 
     def test_names_inside_an_archive_are_not_words_of_a_document(self, tmp_path: Path) -> None:
         config = build_config(tmp_path)
         path = tmp_path / "a.zip"
         with zipfile.ZipFile(path, "w") as archive:
-            for name in SALE.splitlines():
+            for name in LEASE.splitlines():
                 archive.writestr(name.replace("/", "-"), "")
         layer = words_layer(config)
         text = layer.read(path).text

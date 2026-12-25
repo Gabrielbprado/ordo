@@ -174,16 +174,11 @@ SHOPS: Final = {
         "Comprovante de venda\nVisa credito\n************3307\nValor R$ 90,00\n{}",
         "DANFE\nDocumento Auxiliar da Nota Fiscal Eletronica\nChave de acesso\n"
         "Natureza da operacao Venda\nValor total da nota R$ 90,00\n{}",
-    ),
-    "en": ("Purchase receipt\nTotal $90.00\nPaid with Visa\n************3307\n{}",),
-}
-#: The same with a list of goods, whose names can be any words.
-TILLS: Final = {
-    "pt": (
         "CUPOM FISCAL ELETRONICO\nMercado Modelo\nArroz 1 UN 8,90\nLeite 1 UN 4,10\n{}\n"
         "Valor total R$ 13,00\nForma de pagamento Cartao\nCAIXA 04 OPERADOR 12",
     ),
     "en": (
+        "Purchase receipt\nTotal $90.00\nPaid with Visa\n************3307\n{}",
         "CORNER MARKET\nTILL 4 TRANS 0123\nMilk 1.20\nSubtotal 1.20\nVAT 0.20\nTotal 1.20\n"
         "Cash 2.00\nChange 0.80\n{}\nPlease keep your receipt\nThank you for shopping with us",
     ),
@@ -200,6 +195,11 @@ NOT_BOUGHT: Final = {
         "Total a pagar R$ 40,00",
         "Vencimento 14/11/2026",
         "Compra estornada",
+        "Cliente levou sem pagar",
+        "Vai cair amanhã",
+        "Venda desfeita",
+        "Titular não confere",
+        "Banco fora do ar",
     ),
     "en": (
         "Card declined",
@@ -212,6 +212,11 @@ NOT_BOUGHT: Final = {
         "Refunded",
         "VOID",
         "Payment not found",
+        "Customer left without paying",
+        "Settle up next month",
+        "Sale undone",
+        "Not recognised by issuer",
+        "Put it on the slate",
     ),
 }
 
@@ -243,11 +248,6 @@ def _purchases_that_were_not_paid_for(language: str) -> Iterator[str]:
         yield shop.format(line)
 
 
-def _goods_that_were_not_paid_for(language: str) -> Iterator[str]:
-    for till, line in product(TILLS[language], NOT_BOUGHT[language]):
-        yield till.format(line)
-
-
 KINDS: Final = {
     "an empty slip": _bills_with_an_empty_slip,
     "a payment that did not happen": _payments_that_did_not_happen,
@@ -269,13 +269,6 @@ def test_what_was_not_paid_is_not_a_receipt(kind: str, language: str) -> None:
 
 
 @pytest.mark.parametrize("language", LANGUAGES)
-def test_nor_is_a_list_of_goods_that_were_not_paid_for(language: str) -> None:
-    """Clean pages only: among the names of goods, a word with two wrong letters can hide."""
-    pages = _goods_that_were_not_paid_for(language)
-    assert [text for text in pages if _is_a_receipt(text)] == []
-
-
-@pytest.mark.parametrize("language", LANGUAGES)
 @pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("percent", [1, 3, 5])
 def test_nor_is_a_bad_scan_of_it(kind: str, language: str, percent: int) -> None:
@@ -292,7 +285,7 @@ def test_nor_is_a_bad_scan_of_it(kind: str, language: str, percent: int) -> None
 )
 def test_the_same_pages_are_receipts_without_that_line(language: str, line: str) -> None:
     """Otherwise the tests above would pass on pages that nothing recognises."""
-    pages = (text.format(line) for text in PROOFS[language] + SHOPS[language] + TILLS[language])
+    pages = (text.format(line) for text in PROOFS[language] + SHOPS[language])
     assert [text for text in pages if not _is_a_receipt(text)] == []
 
 

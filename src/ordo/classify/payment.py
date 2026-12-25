@@ -14,7 +14,7 @@ from collections.abc import Iterable, Sequence
 from functools import cache
 from typing import Final
 
-from ordo.classify.vocabulary import PLAIN, UNPAID
+from ordo.classify.vocabulary import OF_A_SHOP, PLAIN, UNPAID
 
 __all__ = [
     "fold",
@@ -152,19 +152,21 @@ _CODE: Final = re.compile(r"\d\D*\d\D*\d")
 _LINE_WORD: Final = re.compile(r"(?<![^\W_])(?![A-Z]*\d[A-Z\d]*\b)[^\W\d_][^\W_]*")
 #: A sign, a digit or a capital letter that a scan left inside a word or a date.
 _DAMAGED: Final = re.compile(
-    r"[^\W\d_][|!][^\W\d_]|(?<![^\W_])\d[^\W\d_]{4}|(?<![^\W_])[^\W\d_]*[a-z][A-Z]"
+    r"[^\W\d_][|!][^\W\d_]|(?<![^\W_])\d[^\W\d_]{3}|(?<![^\W_])[^\W\d_]*[a-z][A-Z]"
     r"|(?<![^\W_])[A-Za-z]\d?/\d|/\d?[A-Za-z]\d?/|/\d+[A-Za-z]"
     r"|\d[.,](?:\d[A-Za-z]|[A-Za-z][\dA-Za-z])(?![^\W_])|[^\W\d_]['’^~;:][a-z]{3}"  # noqa: RUF001
 )
 #: A sign that a scan put inside a word; the "'t" of "couldn't" is not one.
 _SPLIT: Final = re.compile(r"(?<=[a-z])(?:\||'(?!t\b))(?=[a-z])")
+#: A page or a mailbox on the internet.
+_ADDRESS: Final = re.compile(r"\b(?:https?://|www\.)\S+|\S+@\S+\.\w+")
 #: What stands between the words of a name.
 _IN_A_NAME: Final = frozenset(["a", "e", "de", "da", "do", "das", "dos", "of", "the", "and"])
 #: The little words that turn a payment round, for when a scan has one of their letters wrong.
 _LITTLE: Final = ("nao", "not", "sem", "sera", "will")
 _LITTLE_LETTERS: Final = range(2, 6)
-#: What follows one of them, or a word that it becomes with a letter less.
-_AFTER_LITTLE: Final = re.compile(r"\b(?:nao|not?|sem|sera|will) ([a-z]\w*)")
+#: One of them, and not in "não fiscal" or "dia não útil", which speak of something else.
+_AFTER_LITTLE: Final = re.compile(r"\b(?:nao|not|sem|sera|will) (?!fiscal\b|util\b)[a-z]")
 
 
 def fold(text: str) -> str:
@@ -201,12 +203,15 @@ def is_denied(text: str) -> bool:
 def is_still_to_pay(text: str) -> bool:
     """Whether the receipt of a shop speaks of a payment other than the one it was given for.
 
-    Goods can have any name, so a receipt that lists some is not read word by word.  One that
-    has a single amount, as the slip of a card has, is read like the proof of a payment.
+    It is read word by word like the proof of a payment, except where it lists goods, which can
+    have any name: those are the lines with an amount on a page that has more than one of them.
     """
     page = _flat(text)
     lists_goods = len(set(_AMOUNT.findall(page))) > 1
-    if not lists_goods and not all(map(_is_plain, _unaccented(text).splitlines())):
+    first, *lines = _unaccented(text).strip().splitlines()
+    if not (first.isalpha() or _is_plain(first, OF_A_SHOP)) or not all(
+        (lists_goods and _AMOUNT.search(line)) or _is_plain(line, OF_A_SHOP) for line in lines
+    ):
         return True
     owed = {amount for amount in _SHOP_OWED.findall(page) if _is_money(amount)}
     # What was owed and then paid is there twice, the second time as the total or the payment.
@@ -239,8 +244,8 @@ def is_doubtful(text: str) -> bool:
 
 
 def _turns_round_another_word(page: str) -> bool:
-    """Whether "not", "will" or the like stands before a word that is not of a receipt."""
-    return not PLAIN.issuperset(_AFTER_LITTLE.findall(" ".join(_with_little_words(page))))
+    """Whether "not", "will" or the like is anywhere on a page that has no use for them."""
+    return _AFTER_LITTLE.search(" ".join(_with_little_words(page))) is not None
 
 
 def _with_little_words(page: str) -> list[str]:
@@ -249,19 +254,19 @@ def _with_little_words(page: str) -> list[str]:
     return list(map(_little, words))
 
 
-def _is_plain(line: str) -> bool:
-    """Whether every word of `line` is of a proof of payment or of a name.
+def _is_plain(line: str, others: frozenset[str] = frozenset()) -> bool:
+    """Whether every word of `line` is of a proof of payment, one of `others`, or of a name.
 
     A name has capital letters.  It follows a word such as "Cliente", or has the line for
     itself and is more than one word, with no amount.
     """
     if _DAMAGED.search(line):
         return False
-    words = _LINE_WORD.findall(line)
+    words = _LINE_WORD.findall(_ADDRESS.sub(" ", line))
     small = [word for word in words if word[0].islower()]
-    if any(word not in PLAIN for word in small):
+    if any(word not in PLAIN and word not in others for word in small):
         return False
-    if not words or words[0].casefold() in PLAIN:
+    if not words or words[0].casefold() in PLAIN | others:
         return True
     told = line.casefold()
     return (
@@ -275,7 +280,7 @@ def _is_plain(line: str) -> bool:
 
 def _flat(text: str) -> str:
     whole = _SPLIT.sub("", fold(text))
-    return re.sub(r"[ \t]+", " ", whole)
+    return re.sub(r"[ \t_]+", " ", whole)
 
 
 def _paid_amounts(page: str) -> set[str]:

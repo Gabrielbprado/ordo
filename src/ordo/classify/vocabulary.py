@@ -21,6 +21,7 @@ __all__ = [
     "CATEGORIES",
     "NEITHER",
     "NOT_YET",
+    "OF_A_SHOP",
     "ORDERS",
     "PLAIN",
     "PROOFS",
@@ -108,14 +109,17 @@ UNPAID: Final = _phrases("""
     agendad | agendament | programad | aguardando | pendente | pendencia | emprocessamento |
     emanalise | previstopara | dataprevista | previsaodepagamento | avencer | proximaparcela |
     scheduled | pending | awaiting | processing | inprogress | onhold | upcoming | nextpayment |
-    recusad | negada | negado | rejeitad | insuficiente | invalidad | falhano | falhana | falhou
-    | houveumerro | expirad | bloquead | suspens | declined | refused | rejected | denied |
-    failed | failure | unsuccessful | insufficient | notenough | expired | cancelad |
+    recusad | negada | negado | rejeitad | insuficiente | invalidad | falhano | falhana |
+    falhou | houveumerro | expirad | bloquead | suspens | declined | refused | rejected |
+    denied | failed | failure | unsuccessful | insufficient | notenough | expired | cancelad |
     cancelament | estornad | estorno | devolvid | revertid | contestad | cancelled | canceled |
     reversed | reversal | returned | refunded | voided | bounced | chargeback | disputed |
     aberto | devedor | ematraso | atrasad | inadimplen | restante | parcial | vencida |
     outstanding | unpaid | overdue | pastdue | stillopen | falta | emsucesso | naopag | naofoi |
-    naorealiz | naoefetu | notpaid | stillowe | stilldue | youowe | remaining | partial
+    naorealiz | naoefetu | notpaid | stillowe | stilldue | youowe | remaining | partial |
+    anulad | annulled | incorret | incorrect | wrong | indisponive | unavailable | interromp |
+    interrupted | excedid | exceeded | naolocaliz | notfound | semfundo | nofunds | rascunho |
+    simulacao | copyforpayment
 """)
 
 #: The words a proof of payment is written with, folded.  Any other word in small letters may be
@@ -180,6 +184,20 @@ PLAIN: Final = _words("""
     authorized issued provided were services dated behalf amounts figure figures words sincerely
     regards dear mr mrs ms dr january february march april may june july august september october
     november december
+""")
+
+#: What the receipt of a shop has besides those, around the goods.
+OF_A_SHOP: Final = _words("""
+    consumidor identificado extrato sat ecf coo ccf gnf serie emitente destinatario remetente
+    consulte portal fazenda aproximado aproximados aproximacao lei impostos incidentes fonte ibpt
+    volte sempre preferencia operador operadora vendedora filial tel fone folha cep uf entrada
+    saida mercadoria mercadorias digitada nsu aut lote vista garantia meses trocas prazo sac
+    calculo adicionais dados cfop ncm endereco cashier register served operator change rewards
+    points loyalty savings saved returns within days accepted required policy open hours daily fax
+    come again soon nice great appreciate survey chance win feedback tell how did delivering
+    estimated deliver arriving arrives arrive shipped ship shipment tracking placed wrap sku reg
+    chip pin verified approval aid entry mode till trans charged free forma formas verificacao
+    prestador tomador discriminacao iss aliquota base retencao retencoes liquido
 """)
 
 CATEGORIES: Final[dict[str, Words]] = {
