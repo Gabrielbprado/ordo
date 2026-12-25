@@ -555,9 +555,7 @@ class TestExport:
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert '"ordo_version"' in proc.stdout
 
-    def test_export_through_symlink_updates_target_without_replacing_link(
-        self, home: Path
-    ) -> None:
+    def test_export_through_symlink_updates_target_without_replacing_link(self, home: Path) -> None:
         real_target = home / "real-export.json"
         real_target.write_text("old", encoding="utf-8")
         link = home / "link-export.json"
