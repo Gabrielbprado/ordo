@@ -44,6 +44,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
+from ordo.classify.transport import RedirectedError, open_request
 from ordo.errors import ClassificationError
 from ordo.privacy.consent import ConsentRecord
 
@@ -533,8 +534,11 @@ def _request_json(
         raise ProviderError(msg)
 
     try:
-        with urllib.request.urlopen(request, timeout=timeout_seconds) as response:  # noqa: S310
+        with open_request(request, host=host, timeout=timeout_seconds) as response:
             body = response.read()
+    except RedirectedError as exc:
+        msg = f"{name} did not answer {route}: {exc}"
+        raise ProviderError(msg) from exc
     except urllib.error.HTTPError as exc:
         msg = f"{name} answered {exc.code} for {route}"
         # A 5xx is a service that is up but busy — often loading a model —

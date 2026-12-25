@@ -25,6 +25,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 
+from ordo.classify.transport import RedirectedError, open_request
 from ordo.errors import ClassificationError
 
 __all__ = ["DEFAULT_EMBEDDING_MODEL", "Embedder"]
@@ -67,8 +68,11 @@ class Embedder:
             raise ClassificationError(msg)
 
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout_seconds) as response:  # noqa: S310
+            with open_request(request, host=self.host, timeout=self.timeout_seconds) as response:
                 body = json.loads(response.read())
+        except RedirectedError as exc:
+            msg = f"the embedding model at {self.host} did not answer: {exc}"
+            raise ClassificationError(msg) from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             msg = f"the embedding model at {self.host} could not be reached: {exc}"
             raise ClassificationError(msg) from exc
