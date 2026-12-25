@@ -155,8 +155,8 @@ def purge_command(
     except PurgeRefusedError as exc:
         error(str(exc))
         raise typer.Exit(code=1) from exc
-    except OverflowError as exc:  # nayi line
-        error("the period is too long")  # nayi line
+    except OverflowError as exc:
+        error("the period is too long. Nothing was erased.")
         raise typer.Exit(code=1) from exc
 
     console.print(
