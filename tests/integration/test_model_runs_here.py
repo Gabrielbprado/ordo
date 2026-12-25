@@ -427,6 +427,18 @@ class TestDoctor:
 
         assert f"{EMBEDDING_MODEL} runs on Ollama's servers" in output
         assert f"{EMBEDDING_MODEL} on this machine" not in output
+        assert "every file goes to triage" in output
+
+    def test_an_unclear_embedding_model_does_not_promise_triage(
+        self, home: Path, ollama: FakeOllama
+    ) -> None:
+        """The classifier is still asked, so files can still be placed."""
+        configure(home, NEIGHBOURS)
+        ollama.show[EMBEDDING_MODEL] = (404, {})
+        output = invoke("doctor")
+
+        assert "answered 404" in output
+        assert "goes to triage" not in output
 
     def test_nothing_is_asked_while_classification_is_off(
         self, home: Path, ollama: FakeOllama

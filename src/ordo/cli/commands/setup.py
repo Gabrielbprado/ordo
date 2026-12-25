@@ -14,7 +14,12 @@ from rich.table import Table
 from rich.text import Text
 
 from ordo.classify.layer import consent_terms
-from ordo.classify.providers import LocalModelCheck, OllamaProvider, ProviderError
+from ordo.classify.providers import (
+    CloudModelError,
+    LocalModelCheck,
+    OllamaProvider,
+    ProviderError,
+)
 from ordo.cli.context import AppContext
 from ordo.cli.render import console, error, shorten
 from ordo.cli.template import render_config
@@ -387,12 +392,12 @@ def _check_classification(config: Config) -> list[Check]:
     ]
 
 
-def _why_nothing_is_sent(host: str, model: str) -> str | None:
+def _why_nothing_is_sent(host: str, model: str) -> ProviderError | None:
     """Why a scan would send no text to `model`, or `None` when it would."""
     try:
         LocalModelCheck().require(host=host, model=model, timeout_seconds=2.0)
     except ProviderError as exc:
-        return str(exc)
+        return exc
     return None
 
 
@@ -627,7 +632,11 @@ def _check_neighbours(context: AppContext, config: Config) -> list[Check]:
     if config.classify.enabled:
         refusal = _why_nothing_is_sent(config.classify.host, model)
         if refusal is not None:
-            return [Check("resemblance", ok=False, detail=refusal, fatal=False)]
+            detail = str(refusal)
+            # After any other failure the classifier is still asked.
+            if isinstance(refusal, CloudModelError):
+                detail += ". As it stands, every file goes to triage."
+            return [Check("resemblance", ok=False, detail=detail, fatal=False)]
 
     detail = f"{model} on this machine — {usable} filed document(s) to compare against"
     if usable == 0:

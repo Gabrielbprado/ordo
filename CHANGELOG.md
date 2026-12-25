@@ -312,7 +312,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Set `neighbours = false` to keep using that provider.
 - **A `host` that is not a usable address is a configuration error.** A doubled
   `http://`, a port that is not a number or a `%` in the server name is now
-  reported when the configuration is read.
+  reported when the configuration is read. An IPv6 address now needs its
+  brackets: write `http://[::1]:11434` instead of `http://::1:11434`.
   `http://[::1]` without a port and `http://LOCALHOST` are now recognized as
   this machine.
 - **`provider = "local"` now asks for a model that runs on this machine.** The

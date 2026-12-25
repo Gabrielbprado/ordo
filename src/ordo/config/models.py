@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import re
+from ipaddress import IPv6Address
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -147,6 +148,21 @@ def _server_name(host: str) -> str | None:
     except ValueError:
         return None
     return name
+
+
+def _is_ipv6_without_brackets(host: str) -> bool:
+    """Whether the server in `host` is a bare IPv6 address, with a port or not."""
+    try:
+        server = urlsplit(host).netloc
+    except ValueError:
+        return False
+    for candidate in (server, server.rpartition(":")[0]):
+        try:
+            IPv6Address(candidate)
+        except ValueError:
+            continue
+        return True
+    return False
 
 
 class _Strict(BaseModel):
@@ -443,6 +459,8 @@ class ClassifyConfig(_Strict):
                 "with no spaces and no '%' in that part (accents in the path are "
                 "written with '%')"
             )
+            if _is_ipv6_without_brackets(value):
+                msg += "; write IPv6 in brackets, as in http://[::1]:11434"
             raise ValueError(msg)
         return value
 

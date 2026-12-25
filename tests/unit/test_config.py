@@ -542,6 +542,20 @@ class TestTheRemoteProvider:
         assert "evil" not in str(refused.value)
         assert "11434" not in str(refused.value)
 
+    @pytest.mark.parametrize("provider", ["local", "remote"])
+    @pytest.mark.parametrize(
+        "server", ["::1", "::1:11434", "2001:db8::7", "2001:db8:0:0:0:0:0:7:8443"]
+    )
+    def test_ipv6_without_brackets_is_refused_with_the_right_form(
+        self, tmp_path: Path, provider: str, server: str
+    ) -> None:
+        extra = f'\n[classify]\nprovider = "{provider}"\nhost = "https://{server}/v1"\n'
+        with pytest.raises(ConfigError, match="not a usable address") as refused:
+            parse_config(minimal(tmp_path, extra=extra))
+
+        assert "write IPv6 in brackets, as in http://[::1]:11434" in str(refused.value)
+        assert "2001" not in str(refused.value)
+
     @pytest.mark.parametrize("path", ["", "/", "/v1", "/ana%40exemplo/v1"])
     @pytest.mark.parametrize(
         "server",
