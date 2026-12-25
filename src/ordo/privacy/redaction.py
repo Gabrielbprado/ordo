@@ -45,7 +45,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, get_args
 
-from ordo.extract.text import clean_text
+from ordo.extract.text import clean_text, truncate_text
 from ordo.privacy.validators import (
     digits_of,
     is_assigned_ddd,
@@ -63,6 +63,7 @@ __all__ = [
     "Redaction",
     "Redactor",
     "Span",
+    "cut_between_identifiers",
     "find_spans",
     "placeholder_for",
     "resolve_spans",
@@ -105,6 +106,9 @@ _PRIORITY: dict[PlaceholderKind, int] = {
 #: to cross a label and its punctuation ("Chave PIX aleatória: ..."), short
 #: enough that a mention two sentences ago does not count.
 _ANCHOR_WINDOW = 48
+
+#: The longest thing a detector can match, a JWT with every part at its limit.
+_LONGEST_MATCH = 3100
 
 #: Separators tolerated *inside* an identifier, as a character class fragment.
 #: U+00A0 is here for the same reason it is in the validators: `pdftotext`
@@ -557,6 +561,26 @@ def resolve_spans(spans: Iterable[Span]) -> tuple[Span, ...]:
             continue
         merged.append(span)
     return tuple(merged)
+
+
+def cut_between_identifiers(
+    text: str, *, max_chars: int, seams: Sequence[int] = ()
+) -> tuple[str, bool]:
+    """`truncate_text`, but never through an identifier.
+
+    Half a card number is still half a card number, and no detector knows it
+    any more.  So the text past the ceiling is asked whether something runs
+    across the cut, and if so the cut moves back to where that starts.
+    """
+    cut, truncated = truncate_text(text, max_chars=max_chars)
+    if not truncated:
+        return cut, False
+    near = [seam for seam in seams if abs(seam - max_chars) <= _LONGEST_MATCH]
+    window = text[: max_chars + _LONGEST_MATCH]
+    for span in resolve_spans(find_spans(window, seams=near)):
+        if span.start < len(cut) < span.end:
+            return cut[: span.start].rstrip(), True
+    return cut, True
 
 
 def _stronger(left: Span, right: Span) -> PlaceholderKind:

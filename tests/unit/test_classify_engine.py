@@ -560,3 +560,17 @@ class TestRedactionOnTheWayOut:
         outcome = build_engine(tmp_path, provider, redactor=Redactor()).classify(path)
 
         assert outcome.decision.doc_date == date(2024, 3, 11)
+
+    def test_placeholders_do_not_push_the_excerpt_over_the_ceiling(self, tmp_path: Path) -> None:
+        """`[EMAIL]` is longer than the shortest addresses it stands for."""
+        path = tmp_path / "lista.txt"
+        path.write_text("a@b.co " * 142, encoding="utf-8")
+        provider = FakeProvider(replies=[json.dumps(VALID)])
+        engine = build_engine(tmp_path, provider, redactor=Redactor())
+        engine.classify(path)
+
+        sent = self._sent(provider)
+        assert "@" not in sent
+        assert engine.limits.max_chars == 1000
+        assert " ".join(["[EMAIL]"] * 120) in sent
+        assert " ".join(["[EMAIL]"] * 126) not in sent

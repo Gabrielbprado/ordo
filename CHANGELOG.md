@@ -284,6 +284,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   selectors and the blank Hangul letters. File names on disk are not touched.
   Data that had such a character right before or after it is found too, whatever
   letter or digit is on the other side.
+- **An excerpt no longer ends in the middle of a card number or another
+  identifier.** The cut moves back to where the identifier starts, and the text
+  that is sent stays within `max_chars` after redaction too.
 - **`ordo extract --redact` shows everything that would leave, not only the
   excerpt.** The metadata is masked too, the name is shown as it would be sent
   (`name sent` in the table, `redacted.name` in `--json`), and the count covers

@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ordo.extract.base import ExtractedText
+from ordo.extract.text import truncate_text
 from ordo.privacy.redaction import PlaceholderKind, Redaction, Redactor
 
 __all__ = ["Outbound", "prepare_outbound"]
@@ -52,7 +53,9 @@ class Outbound:
         return f" ({self.total} redacted: {self.summary})" if self.total else ""
 
 
-def prepare_outbound(name: str, text: ExtractedText, redactor: Redactor | None) -> Outbound:
+def prepare_outbound(
+    name: str, text: ExtractedText, redactor: Redactor | None, *, max_chars: int
+) -> Outbound:
     """What the provider will be shown, redacted or not.
 
     All three channels go through it, not just the excerpt.  A filename
@@ -63,6 +66,9 @@ def prepare_outbound(name: str, text: ExtractedText, redactor: Redactor | None) 
 
     The runner cleaned the excerpt already, and says where it deleted
     something.  The other two are cleaned here, on their way to the detectors.
+
+    A placeholder can be longer than what it replaces, so the excerpt is held
+    to `max_chars` once more after it was redacted.
     """
     if redactor is None:
         return Outbound(name=name, excerpt=text.text, metadata=text.metadata, redacted=False)
@@ -75,7 +81,7 @@ def prepare_outbound(name: str, text: ExtractedText, redactor: Redactor | None) 
     )
     return Outbound(
         name=shown_name.text,
-        excerpt=excerpt.text,
+        excerpt=truncate_text(excerpt.text, max_chars=max_chars)[0],
         metadata=metadata,
         redacted=True,
         counts=combined,

@@ -73,7 +73,7 @@ def extract_command(
         error(str(exc))
         raise typer.Exit(code=1) from exc
 
-    outbound = _outbound_of(outcome, redact=redact)
+    outbound = _outbound_of(outcome, redact=redact, max_chars=limits.max_chars)
 
     if as_json:
         # Plain `print` rather than the rich console, for the same reason as
@@ -117,7 +117,7 @@ def _with_ceiling(limits: ExtractLimits, requested: int) -> ExtractLimits:
     return replace(limits, max_chars=min(max(requested, _MIN_CHARS), _MAX_CHARS))
 
 
-def _outbound_of(outcome: ExtractionOutcome, *, redact: bool) -> Outbound | None:
+def _outbound_of(outcome: ExtractionOutcome, *, redact: bool, max_chars: int) -> Outbound | None:
     """What would leave the machine, or `None` if not asked for.
 
     This is what makes `--redact` an honest answer to "what exactly do you send
@@ -126,7 +126,7 @@ def _outbound_of(outcome: ExtractionOutcome, *, redact: bool) -> Outbound | None
     """
     if not redact or outcome.text is None:
         return None
-    return prepare_outbound(outcome.probe.path.name, outcome.text, Redactor())
+    return prepare_outbound(outcome.probe.path.name, outcome.text, Redactor(), max_chars=max_chars)
 
 
 def _as_json(outcome: ExtractionOutcome, outbound: Outbound | None) -> dict[str, object]:
