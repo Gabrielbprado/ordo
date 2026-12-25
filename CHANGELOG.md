@@ -456,6 +456,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   no longer read as formatting anywhere: not in a file name, an error message
   or what a model wrote.
   ([#58](https://github.com/Gabrielbprado/ordo/issues/58))
+- **Plans expire like the rest of the history.** `ordo scan` without `--apply`
+  records each move it shows, with the file's name and path, and only `ordo
+  purge --all` removed those records. They now expire after `retention_days`,
+  counted from when they were recorded, and `ordo purge --older-than` removes
+  them too. The first `ordo run`, `ordo scan` or `ordo doctor` after the
+  upgrade removes the ones already past that. Operations waiting for your
+  approval are still kept.
+  ([#63](https://github.com/Gabrielbprado/ordo/issues/63))
+- **`ordo purge --older-than` refuses a number below 1.** 0 was taken as
+  `retention_days`, and a negative number erased every finished operation, even
+  one from a moment ago. Both now erase nothing and point to `ordo purge --all`.
+  ([#64](https://github.com/Gabrielbprado/ordo/issues/64))
 - **`ordo doctor` tells its own file from an identical one.** If a move is
   interrupted and the same document is then saved under the destination's name
   by you or another program, `ordo doctor` leaves both files where they are,

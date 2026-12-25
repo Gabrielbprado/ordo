@@ -13,6 +13,7 @@ import stat
 import textwrap
 from collections.abc import Iterator
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -44,11 +45,12 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     yield tmp_path
 
 
-def write_config(home: Path, *, extra: str = "") -> Path:
+def write_config(home: Path, *, extra: str = "", mode: str = "shadow") -> Path:
     path = home / "config.toml"
     path.write_text(
         textwrap.dedent(f"""
             version = 1
+            mode = "{mode}"
 
             [triage]
             destination = "{home}/Documentos/_triagem"
@@ -73,8 +75,10 @@ REMOTE = textwrap.dedent("""
 """)
 
 
-def invoke(home: Path, *args: str, extra: str = "", stdin: str | None = None) -> Result:
-    config = write_config(home, extra=extra)
+def invoke(
+    home: Path, *args: str, extra: str = "", mode: str = "shadow", stdin: str | None = None
+) -> Result:
+    config = write_config(home, extra=extra, mode=mode)
     return runner.invoke(
         app,
         ["-c", str(config), "--state-dir", str(home / "state"), *args],
@@ -93,6 +97,19 @@ def shown(result: Result) -> str:
     if isinstance(result.exception, OrdoError):
         return f"{result.stdout}{result.exception}"
     return result.stdout
+
+
+def age(journal: Journal, *, days: int) -> None:
+    """Move every date on record this many days into the past."""
+    past = (datetime.now(UTC) - timedelta(days=days)).isoformat()
+    with journal.transaction() as cursor:
+        cursor.execute("UPDATE operations SET created_at = ?", (past,))
+        cursor.execute("UPDATE operations SET applied_at = ? WHERE applied_at NOT NULL", (past,))
+
+
+def states(home: Path) -> dict[str, int]:
+    with Journal(home / "state" / "journal.sqlite3") as journal:
+        return journal.count_by_state()
 
 
 def planned(home: Path, name: str) -> PlannedOperation:
@@ -272,6 +289,118 @@ class TestPurge:
 
         assert result.exit_code == 1
         assert "ordo doctor" in result.stdout
+
+    @pytest.mark.parametrize("days", ["0", "-5"])
+    @pytest.mark.parametrize("scope", [(), ("--all",)])
+    def test_less_than_one_day_is_refused_before_asking(
+        self, home: Path, days: str, scope: tuple[str, ...]
+    ) -> None:
+        with Journal(home / "state" / "journal.sqlite3") as journal:
+            journal.record(planned(home, "a.pdf"), state="applied")
+            age(journal, days=20)
+            journal.record(planned(home, "b.pdf"), state="applied")
+
+        # The "y" would erase, if there were a question to answer.
+        result = invoke(home, "purge", *scope, "--older-than", days, stdin="y\n")
+
+        assert result.exit_code == 1
+        assert "ordo purge --all" in result.stdout
+        assert "This cannot be undone" not in result.stdout
+        with Journal(home / "state" / "journal.sqlite3") as journal:
+            assert len(journal.recent()) == 2
+
+    def test_a_file_moved_a_moment_ago_can_still_be_undone(self, home: Path) -> None:
+        original = home / "Downloads" / "nota.txt"
+        original.write_text("nota", encoding="utf-8")
+        assert invoke(home, "run", str(original), mode="auto").exit_code == 0
+        assert not original.exists()
+
+        invoke(home, "purge", "--older-than", "-5", "--yes", mode="auto")
+
+        assert invoke(home, "undo", "--last", mode="auto").exit_code == 0
+        assert original.read_text(encoding="utf-8") == "nota"
+
+    def test_one_day_is_accepted(self, home: Path) -> None:
+        with Journal(home / "state" / "journal.sqlite3") as journal:
+            journal.record(planned(home, "a.pdf"), state="applied")
+            age(journal, days=2)
+            journal.record(planned(home, "b.pdf"), state="applied")
+
+        assert invoke(home, "purge", "--older-than", "1", "--yes").exit_code == 0
+
+        with Journal(home / "state" / "journal.sqlite3") as journal:
+            assert [record.source_path.name for record in journal.recent()] == ["b.pdf"]
+
+
+class TestAPlanExpires:
+    """What `ordo scan` shows without moving is recorded, and does not stay forever."""
+
+    @pytest.fixture
+    def scanned(self, home: Path) -> Path:
+        for name in ("a.txt", "b.txt"):
+            (home / "Downloads" / name).write_text(name, encoding="utf-8")
+        assert invoke(home, "scan", str(home / "Downloads")).exit_code == 0
+        assert states(home) == {"planned": 2}
+        return home
+
+    @pytest.mark.parametrize("command", [("doctor",), ("purge", "--older-than", "30", "--yes")])
+    def test_after_the_retention_days(self, scanned: Path, command: tuple[str, ...]) -> None:
+        with Journal(scanned / "state" / "journal.sqlite3") as journal:
+            age(journal, days=181)
+
+        invoke(scanned, *command)
+
+        assert states(scanned) == {}
+
+    def test_doctor_counts_it(self, scanned: Path) -> None:
+        with Journal(scanned / "state" / "journal.sqlite3") as journal:
+            age(journal, days=181)
+
+        assert "2 expired operation(s) will be removed" in invoke(scanned, "doctor").stdout
+        assert "will be removed" not in invoke(scanned, "doctor").stdout
+
+    def test_not_before(self, scanned: Path) -> None:
+        with Journal(scanned / "state" / "journal.sqlite3") as journal:
+            age(journal, days=179)
+
+        assert "will be removed" not in invoke(scanned, "doctor").stdout
+        invoke(scanned, "purge", "--older-than", "180", "--yes")
+
+        assert states(scanned) == {"planned": 2}
+
+    def test_scanning_again_records_it_again(self, scanned: Path) -> None:
+        with Journal(scanned / "state" / "journal.sqlite3") as journal:
+            age(journal, days=181)
+
+        result = invoke(scanned, "scan", str(scanned / "Downloads"))
+
+        assert result.exit_code == 0
+        assert "removed 2 operation(s)" in result.stdout
+        assert states(scanned) == {"planned": 2}
+        recorded = [
+            row["created_at"] for row in json.loads(invoke(scanned, "export").stdout)["operations"]
+        ]
+        yesterday = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+        assert all(created_at > yesterday for created_at in recorded)
+
+    @pytest.mark.parametrize(
+        "command", [("doctor",), ("scan",), ("purge", "--older-than", "1", "--yes")]
+    )
+    def test_the_approval_queue_does_not(self, home: Path, command: tuple[str, ...]) -> None:
+        (home / "Downloads" / "a.txt").write_text("a", encoding="utf-8")
+        folder = str(home / "Downloads")
+        invoke(home, "scan", folder, "--apply", mode="assisted")
+        assert states(home) == {"awaiting_approval": 1}
+        with Journal(home / "state" / "journal.sqlite3") as journal:
+            waiting = journal.recent()[0].id
+            age(journal, days=900)
+
+        if command == ("scan",):
+            command = ("scan", folder, "--apply")
+        invoke(home, *command, mode="assisted")
+
+        with Journal(home / "state" / "journal.sqlite3") as journal:
+            assert [record.id for record in journal.awaiting_approval()] == [waiting]
 
 
 class TestExport:
