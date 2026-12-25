@@ -286,6 +286,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A redirect from the model's server is reported instead of followed.** The
   message says to set `host` to the final address. Following it never worked:
   the request arrived there without its content.
+- **`neighbours = true` needs a model on this machine, and the configuration now
+  says so.** Together with a `remote` provider on another machine it is a
+  configuration error, because the embedding model is asked at the same `host`.
+  Set `neighbours = false` to keep using that provider.
 - **A file name that is not valid UTF-8 no longer stops a scan.** Archives made
   on other systems can leave names like that behind. `ordo scan` now lists the
   file as an error, with the odd bytes written as `\xe9`, leaves it where it is

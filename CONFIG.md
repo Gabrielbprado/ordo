@@ -319,7 +319,9 @@ of those costs a few milliseconds and falls through to the classifier.
 **Always local.** An embedding is a lossy picture of your document, not a
 summary of it, so sending one would need the same consent a classification
 needs. Rather than build a second copy of that machinery, there is deliberately
-no remote embedder. The vectors are stored in the journal, expire with
+no remote embedder. The embedding model is reached at the same `host` as the
+classifier, so `neighbours = true` with a `host` on another machine is a
+configuration error. The vectors are stored in the journal, expire with
 `retention_days` like everything else, and `ordo purge` erases them.
 
 ### `local` and `remote`

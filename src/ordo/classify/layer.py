@@ -223,12 +223,12 @@ def build_content_layer(
 def _neighbour_layer(config: Config, journal: Journal) -> NeighbourLayer | None:
     """Assemble the resemblance layer, or `None` when it is off.
 
-    Always pointed at `classify.host`, which is Ollama on this machine, and
-    never at `classify.provider`: there is no remote embedder to point it at,
-    on purpose.  An embedding is a lossy picture of a document, so sending one
-    would need the consent machinery a classification needs, and building a
-    second copy of that to save a second of inference is not a trade worth
-    making.
+    Always pointed at `classify.host`, which the configuration only accepts as
+    this machine while this layer is on, and never at `classify.provider`:
+    there is no remote embedder to point it at, on purpose.  An embedding is
+    a lossy picture of a document, so sending one would need the consent
+    machinery a classification needs, and building a second copy of that to
+    save a second of inference is not a trade worth making.
     """
     if not config.classify.neighbours:
         return None

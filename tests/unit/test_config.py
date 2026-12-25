@@ -398,6 +398,39 @@ class TestTheRemoteProvider:
         extra = '\n[classify]\nprovider = "remote"\nhost = "http://127.0.0.1:8000/v1"\n'
         assert parse_config(minimal(tmp_path, extra=extra)).classify.provider == "remote"
 
+    def test_resemblance_with_a_host_elsewhere_is_refused(self, tmp_path: Path) -> None:
+        """The embedding model is asked at `host`, and it is always local."""
+        extra = (
+            '\n[classify]\nprovider = "remote"\nhost = "https://api.example.com/v1"\n'
+            "neighbours = true\n"
+        )
+        with pytest.raises(ConfigError, match="on this machine") as failure:
+            parse_config(minimal(tmp_path, extra=extra))
+        assert "neighbours = false" in str(failure.value)
+
+    def test_refusing_resemblance_does_not_repeat_the_host(self, tmp_path: Path) -> None:
+        extra = (
+            '\n[classify]\nprovider = "remote"\n'
+            'host = "https://ana:made-up-password@api.example.com/v1"\nneighbours = true\n'
+        )
+        with pytest.raises(ConfigError) as failure:
+            parse_config(minimal(tmp_path, extra=extra))
+        assert "made-up-password" not in str(failure.value)
+
+    def test_resemblance_with_a_remote_provider_here_is_accepted(self, tmp_path: Path) -> None:
+        extra = (
+            '\n[classify]\nprovider = "remote"\nhost = "http://127.0.0.1:8000/v1"\n'
+            "neighbours = true\n"
+        )
+        assert parse_config(minimal(tmp_path, extra=extra)).classify.neighbours is True
+
+    def test_a_host_elsewhere_without_resemblance_is_accepted(self, tmp_path: Path) -> None:
+        extra = (
+            '\n[classify]\nprovider = "remote"\nhost = "https://api.example.com/v1"\n'
+            "neighbours = false\n"
+        )
+        assert parse_config(minimal(tmp_path, extra=extra)).classify.neighbours is False
+
     def test_leaving_the_host_at_the_ollama_default_is_refused(self, tmp_path: Path) -> None:
         """It means one key was changed and the other was forgotten."""
         extra = '\n[classify]\nprovider = "remote"\n'

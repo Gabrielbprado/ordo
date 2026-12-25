@@ -421,6 +421,25 @@ class ClassifyConfig(_Strict):
                 raise ValueError(msg)
         return self
 
+    @model_validator(mode="after")
+    def _resemblance_needs_a_model_on_this_machine(self) -> ClassifyConfig:
+        """Refuse `neighbours` when `host` is another machine.
+
+        The embedding model is reached through the same `host` as the
+        classifier, so with a `remote` provider elsewhere the excerpt would be
+        sent there to be embedded, by a layer that is documented as local.  The
+        route is Ollama's own, so nothing that worked is lost.  The message
+        does not repeat the host: it adds nothing here.
+        """
+        if self.neighbours and not is_loopback(self.host):
+            msg = (
+                "neighbours is on but host is another machine; answering by "
+                "resemblance needs an embedding model on this machine, so set "
+                "neighbours = false to use this host"
+            )
+            raise ValueError(msg)
+        return self
+
 
 class SafetyConfig(_Strict):
     """Knobs that change how removals are handled.
