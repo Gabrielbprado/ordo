@@ -36,11 +36,12 @@ from ordo import __version__
 from ordo.classify.layer import consent_terms
 from ordo.cli.context import AppContext
 from ordo.cli.render import console, error, warn
-from ordo.config.models import printable_host
+from ordo.config.models import is_loopback, printable_host
 from ordo.journal.cache import ClassificationCache
 from ordo.journal.store import Journal, OperationRecord
 from ordo.privacy.consent import (
     POLICY_VERSION,
+    RELAY_NOTE,
     ConsentRecord,
     ConsentTerms,
     consent_path,
@@ -229,6 +230,7 @@ def _consent_panel(terms: ConsentTerms, api_key_env: str) -> Panel:
             f"  model   {terms.model}",
             f"  at most {terms.max_excerpt_chars} characters of text per file",
             "",
+            *([RELAY_NOTE, ""] if is_loopback(terms.host) else []),
             "Personal data is removed first, and that cannot be switched off: CPF,",
             "CNPJ, cards, phones, e-mail, PIX keys and API tokens become typed",
             "placeholders like [CPF]. Names are NOT removed — catching those needs a",

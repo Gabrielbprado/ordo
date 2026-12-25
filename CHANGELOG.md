@@ -299,6 +299,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `?` or a `#`.** The message says where the key goes instead (`api_key_env`) and
   does not repeat the value. If a consent record from before has one, no command
   prints it and `ordo export --redact` leaves it out.
+- **A `remote` provider on this computer comes with one more sentence.** `ordo
+  consent` and `ordo doctor` say that such a server can pass the text on to
+  another computer, as Ollama does with a cloud model.
 - **The user name and password in a web address are redacted** when the server
   name has no dot in it too, as in `https://key@intranet`.
 - **An invisible character no longer hides personal data in a file name or in

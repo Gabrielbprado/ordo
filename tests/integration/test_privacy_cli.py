@@ -23,7 +23,7 @@ from ordo.errors import OrdoError
 from ordo.journal.cache import ClassificationCache
 from ordo.journal.store import Journal, PlannedOperation
 from ordo.pipeline.decision import Decision
-from ordo.privacy.consent import ConsentTerms, consent_path, store_consent
+from ordo.privacy.consent import RELAY_NOTE, ConsentTerms, consent_path, store_consent
 
 runner = CliRunner()
 
@@ -121,6 +121,24 @@ class TestConsent:
         assert "api.example.com" in result.stdout
         assert "gpt-4o-mini" in result.stdout
         assert "4000 characters" in result.stdout
+
+    @pytest.mark.parametrize("command", ["consent", "doctor"])
+    @pytest.mark.parametrize(
+        ("host", "said"),
+        [
+            ("http://127.0.0.1:8000/v1", True),
+            ("http://localhost:11434/v1", True),
+            ("https://api.example.com/v1", False),
+        ],
+    )
+    def test_a_server_here_may_pass_the_text_on_and_that_is_said(
+        self, home: Path, command: str, host: str, said: bool
+    ) -> None:
+        extra = REMOTE.replace("https://api.example.com/v1", host)
+        result = invoke(home, command, extra=extra, stdin="no\n")
+
+        assert host in result.stdout
+        assert (RELAY_NOTE in result.stdout) is said
 
     def test_the_panel_admits_what_redaction_does_not_catch(self, home: Path) -> None:
         """Promising more than it delivers is the failure to avoid here."""

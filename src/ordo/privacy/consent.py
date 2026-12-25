@@ -51,6 +51,7 @@ __all__ = [
     "CONSENT_FIELDS",
     "POLICY_VERSION",
     "RECORD_VERSION",
+    "RELAY_NOTE",
     "ConsentRecord",
     "ConsentTerms",
     "consent_path",
@@ -64,6 +65,13 @@ __all__ = [
 #: or when what the panel promises changes — every existing record stops
 #: counting and every user is asked again.  That is the intended cost.
 POLICY_VERSION = "1"
+
+#: Said wherever a `remote` provider has an address of this machine.  Ordo sees
+#: the first server only, so it cannot promise that the text stops there.
+RELAY_NOTE = (
+    "This server is on your computer, but it can pass the text on to another "
+    "one, as Ollama does with a cloud model."
+)
 
 #: The shape of the file on disk.  A record written by a newer ordo is refused
 #: rather than read optimistically, matching how the journal treats a schema

@@ -359,7 +359,9 @@ it with `OLLAMA_NO_CLOUD=1`.
 host is permitted, because running vLLM or llama.cpp behind an
 OpenAI-compatible API is a real deployment and a privacy-positive one. Calling
 it remote costs it a consent record and forced redaction — stricter than the
-truth, never looser. What `remote` refuses is plaintext `http://` to anywhere
+truth, never looser. ordo sees that first server only: if it passes the text on
+to another computer, as Ollama does with a cloud model, ordo cannot tell, and
+`ordo consent` and `ordo doctor` say so. What `remote` refuses is plaintext `http://` to anywhere
 that is not this machine, since the API key travels with the excerpt.
 
 ### The API key
