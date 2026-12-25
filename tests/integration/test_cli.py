@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Iterator, Mapping
+from importlib import import_module
 from pathlib import Path
 
 import pytest
@@ -125,6 +126,26 @@ class TestDoctor:
         assert "All good" in output
         assert "unprivileged user" in output
         assert "nothing will be moved" in output
+
+    def test_names_a_leftover_file_it_does_not_recognize_without_failing(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        (home / "Downloads" / "nota.pdf").write_bytes(b"conteudo da nota")
+        invoke("scan", str(home / "Downloads"), "--apply")
+        with Journal(home / ".local" / "share" / "ordo" / "journal.sqlite3") as journal:
+            (folder,) = journal.destinations()
+        leftover = folder / ".ordo-tmp-deadbeef"
+        leftover.write_bytes(b"outro conteudo")
+        monkeypatch.setattr(import_module("ordo.journal.reconcile"), "_TEMP_GRACE_SECONDS", 0)
+
+        for _ in range(2):
+            output = invoke("doctor")
+            assert "leftover files" in output
+            assert leftover.name in output
+            assert "All good" in output
+        assert leftover.read_bytes() == b"outro conteudo"
 
     def test_without_a_configuration_it_points_at_init(self, home: Path) -> None:
         output = invoke_failing("doctor")

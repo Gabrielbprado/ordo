@@ -12,7 +12,6 @@ import os
 import shutil
 import time
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from pathlib import Path
 
@@ -21,7 +20,7 @@ import pytest
 from ordo.journal.reconcile import reconcile
 from ordo.journal.store import Journal, OperationRecord, PlannedOperation
 from ordo.pipeline.undo import undo_operation
-from ordo.safety.fsops import hash_file
+from ordo.safety.fsops import HASH_ALGORITHM, hash_file
 
 CONTENT = "conteudo da nota fiscal"
 
@@ -563,7 +562,7 @@ class TestTemporaryFileSweep:
         pending_operation(journal, source, documents / "nota.pdf")
 
         orphan = documents / ".ordo-tmp-deadbeef"
-        orphan.write_text("copia parcial", encoding="utf-8")
+        orphan.write_text(CONTENT[:5], encoding="utf-8")
 
         report = reconcile(journal, now=time.time() + 7200)
 
@@ -643,19 +642,85 @@ class TestTemporaryFileSweep:
         reconcile(journal)
         assert journal.purge_older_than(0) == 1
         other = downloads / "outra.pdf"
-        other.write_text("outra", encoding="utf-8")
+        other.write_text(CONTENT.upper() * 2, encoding="utf-8")
         operation_id = pending_operation(journal, other, documents / "outra.pdf")
         if not interrupted:
             journal.mark_failed(operation_id, "a reason")
-        with journal.transaction() as cursor:  # as if the copy had been there for a while
-            began = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
-            cursor.execute("UPDATE operations SET created_at = ?", (began,))
+        # As after a `cp -a` of the folder: its ctime is later than that move.
+        temporary.chmod(0o600)
 
         report = reconcile(journal, now=time.time() + 7200)
 
         assert len(report.rolled_back) == interrupted
+        assert report.unknown_files == [temporary]
         assert report.removed_temp_files == []
         assert temporary.read_text(encoding="utf-8") == CONTENT
+
+    @pytest.mark.parametrize("source_is", ["gone", "changed", "elsewhere"])
+    def test_the_beginning_of_a_file_is_kept_unless_the_rest_is_there(
+        self, journal: Journal, workspace: tuple[Path, Path], source_is: str
+    ) -> None:
+        downloads, documents = workspace
+        source = downloads / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        folder = documents / "outra" if source_is == "elsewhere" else documents
+        pending_operation(journal, source, folder / "nota.pdf")
+        # Something else was interrupted here in every case.
+        other = downloads / "outra.pdf"
+        other.write_text("outra coisa", encoding="utf-8")
+        pending_operation(journal, other, documents / "outra.pdf")
+        if source_is == "gone":
+            source.unlink()
+        elif source_is == "changed":
+            source.write_text(CONTENT + "!", encoding="utf-8")
+        temporary = documents / ".ordo-tmp-deadbeef"
+        temporary.write_text(CONTENT[:5], encoding="utf-8")
+
+        report = reconcile(journal, now=time.time() + 7200)
+
+        assert report.unknown_files == [temporary]
+        assert report.removed_temp_files == []
+        assert temporary.read_text(encoding="utf-8") == CONTENT[:5]
+
+    @pytest.mark.parametrize(
+        "content",
+        [CONTENT.upper(), CONTENT + "!", CONTENT[:5].upper()],
+        ids=["same size", "larger", "smaller"],
+    )
+    def test_a_file_that_is_not_the_beginning_of_the_source_is_kept(
+        self, journal: Journal, workspace: tuple[Path, Path], content: str
+    ) -> None:
+        downloads, documents = workspace
+        source = downloads / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        operation_id = pending_operation(journal, source, documents / "nota.pdf")
+        with journal.transaction() as cursor:
+            # As the executor records it, so that a digest is compared.
+            cursor.execute(
+                "UPDATE operations SET hash_algorithm = ? WHERE id = ?",
+                (HASH_ALGORITHM, operation_id),
+            )
+        temporary = documents / ".ordo-tmp-deadbeef"
+        temporary.write_text(content, encoding="utf-8")
+
+        report = reconcile(journal, now=time.time() + 7200)
+
+        assert report.unknown_files == [temporary]
+        assert report.removed_temp_files == []
+        assert temporary.read_text(encoding="utf-8") == content
+
+    def test_an_unknown_file_is_not_reported_while_it_could_be_in_use(
+        self, journal: Journal, workspace: tuple[Path, Path]
+    ) -> None:
+        downloads, documents = workspace
+        source = downloads / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        journal.mark_failed(pending_operation(journal, source, documents / "nota.pdf"), "a reason")
+        temporary = documents / ".ordo-tmp-deadbeef"
+        temporary.write_text(CONTENT[:5], encoding="utf-8")
+
+        assert reconcile(journal).is_clean
+        assert reconcile(journal, now=time.time() + 7200).unknown_files == [temporary]
 
     @pytest.mark.parametrize("content", [CONTENT, CONTENT[:5]], ids=["whole", "cut short"])
     def test_nothing_is_deleted_where_nothing_was_interrupted(
@@ -669,7 +734,10 @@ class TestTemporaryFileSweep:
         temporary = documents / ".ordo-tmp-deadbeef"
         temporary.write_text(content, encoding="utf-8")
 
-        assert reconcile(journal, now=time.time() + 7200).is_clean
+        report = reconcile(journal, now=time.time() + 7200)
+
+        assert report.unknown_files == ([] if content == CONTENT else [temporary])
+        assert report.removed_temp_files == []
         assert temporary.read_text(encoding="utf-8") == content
 
     @pytest.mark.parametrize("copy", ["source", "destination", "trash"])
