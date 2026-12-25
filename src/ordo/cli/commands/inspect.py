@@ -13,6 +13,7 @@ Read-only by construction: no journal row, no destination, no `--apply`.
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -20,7 +21,7 @@ import typer
 from rich.text import Text
 
 from ordo.cli.context import AppContext
-from ordo.cli.render import console, error, extraction_panel, styled
+from ordo.cli.render import console, error, extraction_panel, stdout_is_utf8, styled
 from ordo.errors import OrdoError
 from ordo.extract.base import ExtractLimits
 from ordo.extract.registry import build_registry
@@ -81,7 +82,8 @@ def extract_command(
         # `--raw` below: this output is for another program, so it must be the
         # bytes and nothing else — no styling, no reflowing to the terminal.
         # What a terminal would obey is escaped, which JSON reads back the same.
-        print(visible_json(json.dumps(_as_json(outcome, outbound), ensure_ascii=False)))
+        encoded = json.dumps(_as_json(outcome, outbound), ensure_ascii=not stdout_is_utf8())
+        print(visible_json(encoded))
         if not outcome.succeeded:
             raise typer.Exit(code=1)
         return
@@ -92,7 +94,7 @@ def extract_command(
             raise typer.Exit(code=1)
         # `--raw` exists so that piping the excerpt somewhere gives exactly the
         # excerpt: no wrapping, no styling, no truncation to the terminal.
-        print(outcome.text.text if outbound is None else outbound.excerpt)
+        _print_raw(outcome.text.text if outbound is None else outbound.excerpt)
         return
 
     console.print(extraction_panel(outcome, outbound))
@@ -106,6 +108,16 @@ def extract_command(
         console.print()
         summary = outbound.summary or "nothing was recognised as personal data"
         console.print(styled((f"redacted: {summary}", "dim")))
+
+
+def _print_raw(text: str) -> None:
+    """Report lossy replacement without adding anything to the piped excerpt."""
+    print(text)
+    if sys.stderr is not None and getattr(sys.stdout, "errors", None) == "replace":
+        try:
+            text.encode(sys.stdout.encoding)
+        except UnicodeEncodeError:
+            print("Warning: characters not supported by stdout were replaced.", file=sys.stderr)
 
 
 def _with_ceiling(limits: ExtractLimits, requested: int) -> ExtractLimits:

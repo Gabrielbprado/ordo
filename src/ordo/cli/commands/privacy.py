@@ -37,7 +37,7 @@ from rich.text import Text
 from ordo import __version__
 from ordo.classify.layer import consent_terms
 from ordo.cli.context import AppContext
-from ordo.cli.render import console, error, styled, warn
+from ordo.cli.render import console, error, stdout_is_utf8, styled, warn
 from ordo.config.models import is_loopback, printable_host
 from ordo.journal.cache import ClassificationCache
 from ordo.journal.store import Journal, OperationRecord
@@ -172,7 +172,8 @@ def export_command(
 ) -> None:
     """Write out everything ordo has recorded, as one JSON document."""
     document = _export_document(context, redact=redact)
-    rendered = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+    escape = output is None and not stdout_is_utf8()
+    rendered = json.dumps(document, indent=2, ensure_ascii=escape) + "\n"
 
     if output is None:
         # Plain `print`, as `ordo extract --json` does: this output is for

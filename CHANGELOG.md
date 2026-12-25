@@ -285,6 +285,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Commands no longer fail when a legacy output encoding cannot represent a
+  character. JSON preserves the original data; `extract --raw` warns on stderr
+  if characters were replaced. Non-strict output handlers chosen with
+  `PYTHONIOENCODING`, such as `backslashreplace`, are left unchanged.
 - **`ordo init` no longer leaves a configuration that ordo cannot load.** An
   answer such as `Downloads`, which is not a whole path, is asked again with an
   example. The new configuration is checked before it is written, so if anything
