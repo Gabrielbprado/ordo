@@ -136,10 +136,32 @@ _STAMPED: Final = re.compile(
     r"[^\w\n]*(?:[A-Z]{3}|[$£€])?\W{0,2}0[.]00[^\w\n]*$",
     re.IGNORECASE | re.MULTILINE,
 )
+#: A day, the way people write it next to "paid": "12/03/2024", "2024-03-12", "12 de março" or
+#: "March 12".  An amount is not one: "Paid 0.00".
+_MONTH: Final = r"(?:jan|fe[bv]|ma[riy]|a[bp]r|ju[nl]|aug|ago|se[pt]|oct|out|nov|de[cz])[a-zç]{0,6}"
+_PAID_DAY: Final = (
+    r"(?:\d{1,2}(?P<mark>[/.-])\d{1,2}(?P=mark)\d\d|\d{4}[/.-]\d\d[/.-]\d\d"
+    rf"|\d{{1,2}}(?:st|nd|rd|th|º)?[ /.-]?(?:of |de )?{_MONTH}\b"
+    rf"|{_MONTH}[. ]{{1,2}}\d{{1,2}}(?:st|nd|rd|th)?(?![\d%]|\.\d))"
+)
+#: Before "paid", these say that it is still to happen, or tell of the bill before.
+_NOT_PAID: Final = (
+    "not|not yet|not been|if|when|until|unless|once|be|you|already"
+    "|não|nao|não foi|nao foi|se|for|ser|será|sera|caso|quando"
+)
 #: Paid, said in the middle of a line, which may be about the bill before: "you paid on 2 Dec".
+#: "Paid $49.00 on March 12" and "Pago via Pix em 09/05/2024" say it as well.
 _PAID_ON: Final = re.compile(
-    r"(?<!not )(?<!if )(?<!when )(?<!until )(?<!you )(?<!already )\b"
-    r"(?:paid in full|paid (?:on )?\d{1,2}(?:([/.-])\d{1,2}\1|[ -][a-z]{3})|pago em \d)",
+    r"\b(?=[pqld])"
+    + "".join(rf"(?<!\b{words} )" for words in _NOT_PAID.split("|"))
+    + r"(?:paid in full|paid (?:on )?\d{1,2}[ -][a-z]{3}"
+    r"|(?:pag[oa]|quitad[oa]|liquidad[oa]|d[ée]bito(?: autom[áa]tico)? efetuado) em \d"
+    r"|(?:paid|pag[oa]|quitad[oa]|liquidad[oa])\b"
+    r"(?:[^\w\n]{0,3}(?:(?:us|r)(?=\$)|(?:usd|gbp|eur|brl) )?"
+    r"[^\w\n]{0,2}(?!0+[.,]0)\d[\d.,]{0,12})?"
+    r"(?: (?:by|via|with|using|in|com|por|pel[oa]|n[oa])"
+    r"(?: (?!(?:will|shall|is|are|due|será|vence)\b)[^\s]{1,20}){1,4}?(?= (?:on|em|dia|no dia) ))?"
+    rf"[^\w\n]{{0,20}}(?:(?:on|em|dia|no dia)\b[^\w\n]{{1,3}}(?:the )?)?{_PAID_DAY})",
     re.IGNORECASE,
 )
 #: When a bill was paid and how much, in folded words: "data do pagamento 18 11 2026".  The

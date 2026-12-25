@@ -122,19 +122,96 @@ INVOICE = (
 )
 
 
-@pytest.mark.parametrize(
-    "stamp", ["PAID", "P A I D", "Paid in full", "|  PAID  |", "PAID 22 MAY 2024", "Balance 0.00"]
+FATURA = (
+    "Fatura de serviços\nFatura nº 7731\nCliente: Oficina Modelo\nData de emissão 10/04/2024\n"
+    "Data de vencimento 10/05/2024\nTotal da fatura R$ 350,00\nTotal a pagar R$ 350,00\n"
 )
-def test_an_invoice_marked_as_paid_is_not_a_bill(stamp: str) -> None:
-    assert _category(INVOICE) == "bills"
-    assert _category(f"{INVOICE}{stamp}\n") != "bills"
+#: What somebody writes on a bill once it is paid.
+MARKED_AS_PAID = {
+    INVOICE: (
+        "PAID",
+        "P A I D",
+        "Paid in full",
+        "|  PAID  |",
+        "Balance 0.00",
+        "PAID 22 MAY 2024",
+        "PAID 12 MARCH 2024",
+        "PAID MARCH 12, 2024",
+        "Paid on March 12, 2024",
+        "Paid Mar 12, 2024",
+        "Paid 2024-03-12",
+        "Paid: 12.03.2024",
+        "Paid on the 12th of March 2024",
+        "Date paid: 12 March 2024",
+        "Date paid:        March 12, 2024",
+        "Paid $490.00 on 12 March 2024",
+        "Paid $1,490.00 on March 12, 2024",
+        "Paid US$490.00 on March 12, 2024",
+        "Paid 490.00 03/12/2024",
+        "Paid by Visa on 12 March 2024",
+        "Paid by bank transfer on 2024-03-12",
+    ),
+    FATURA: (
+        "PAGO",
+        "PAGO 09/05/2024",
+        "PAGO 09 MAI 2024",
+        "Pago em 09/05/2024",
+        "Pago dia 09/05/2024",
+        "Pago no dia 9 de maio de 2024",
+        "Paga em 09/05/2024",
+        "Quitado em 09/05/2024",
+        "Pago via Pix em 09/05/2024",
+        "Pago R$ 350,00 em 09/05/2024",
+        "Débito automático efetuado em 09/05/2024",
+    ),
+}
+#: What a bill still to be paid may say.
+STILL_TO_PAY = {
+    INVOICE: (
+        "This invoice is not paid in full.",
+        "If paid in full by May, less 5%.",
+        "Paid 0.00",
+        "Paid 0.00.",
+        "Paid 0.00 on 12 March 2024",
+        "To be paid on March 12, 2024",
+        "To be paid on 12 March 2024",
+        "Not paid on March 12, 2024",
+        "Please make sure it is paid by 12 March 2024",
+        "Please make sure it is paid by March 12, 2024",
+        "Please make sure it is paid by Friday 12 March 2024",
+        "This bill will be paid by Direct Debit on 12 March 2024",
+        "You paid on 2 Dec, thank you -£118.02",
+        "You paid $80.00 on March 12, 2024",
+        "Previous balance paid on March 12, 2024",
+    ),
+    FATURA: (
+        "Pago 0,00",
+        "Não pago em 09/05/2024",
+        "Pode ser pago em 10/05/2024",
+        "Se pago dia 10/05/2024, desconto de 5%",
+        "Será pago via Pix em 10/05/2024",
+        "Débito automático a ser efetuado em 10/05/2024",
+        "Conta anterior paga em 09/04/2024",
+    ),
+}
 
 
-@pytest.mark.parametrize(
-    "line", ["This invoice is not paid in full.", "If paid in full by May, less 5%.", "Paid 0.00"]
-)
-def test_a_mention_of_payment_is_not_a_stamp(line: str) -> None:
-    assert _category(f"{INVOICE}{line}\n") == "bills"
+def _lines(said: dict[str, tuple[str, ...]]) -> list[tuple[str, str]]:
+    return [(bill, line) for bill, lines in said.items() for line in lines]
+
+
+@pytest.mark.parametrize(("bill", "line"), _lines(MARKED_AS_PAID))
+def test_a_bill_marked_as_paid_is_not_a_bill(bill: str, line: str) -> None:
+    """However it writes the day, above the bill or below it."""
+    assert _category(bill) == "bills"
+    assert _category(f"{line}\n{bill}") is None
+    assert _category(f"{bill}{line}\n") is None
+
+
+@pytest.mark.parametrize(("bill", "line"), _lines(STILL_TO_PAY))
+def test_a_mention_of_payment_is_not_a_stamp(bill: str, line: str) -> None:
+    assert _category(f"{line}\n{bill}") == "bills"
+    assert _category(f"{bill}{line}\n") == "bills"
 
 
 def test_the_card_that_paid_is_evidence_of_a_receipt() -> None:
@@ -237,6 +314,8 @@ def test_a_page_of_almost_nothing_is_read_quickly(filler: str) -> None:
         "1 de \t",
         "beneficiarjo ",
         "valor total pago ",
+        "paid by a a a a ",
+        "paid 1,1,1,1,1,1 ",
         "data do pagamento valor total ",
         "will be ",
         "x",
