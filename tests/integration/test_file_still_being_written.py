@@ -300,14 +300,13 @@ def test_a_trash_on_another_disk_does_not_take_a_file_in_use(
     if opened == "before the copy":
         writers.append(writing(source))
     else:
-        real = shutil.copy2
+        real = shutil.copyfileobj
 
-        def copy(*args: Any, **kwargs: Any) -> Any:
-            copied = real(*args, **kwargs)
+        def copy(*args: Any) -> None:
+            real(*args)
             writers.append(writing(source))
-            return copied
 
-        monkeypatch.setattr(shutil, "copy2", copy)
+        monkeypatch.setattr(shutil, "copyfileobj", copy)
 
     with pytest.raises(OrdoError, match="may still be writing"):
         trash_file(source)

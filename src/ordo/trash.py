@@ -272,9 +272,11 @@ def _move_into_trash(
 ) -> None:
     """Rename when possible, copy-then-remove when the trash is on another mount.
 
-    The copy can take a while, so the file is looked at again after it, and
-    `confirm` is asked again: a file that changed in the meantime, or that a
-    program may still be writing to, stays, and the copy goes.
+    The copy is on the disk, with its name and its `.trashinfo`, before the file
+    is removed.  That can take a while, so the file is looked at again after it,
+    and `confirm` is asked again: a file that changed in the meantime, or that a
+    program may still be writing to, stays, and the copy goes.  So it does if
+    the disk cannot be flushed.
     """
     if confirm is not None:
         confirm()
@@ -285,8 +287,9 @@ def _move_into_trash(
             raise
         before = source.lstat()
         _check_unused(source, before)
-        shutil.copy2(source, destination, follow_symlinks=False)
+        placed, renamed = _place(source, destination)
         try:
+            _flush_entry(destination, renamed=renamed)
             if confirm is not None:
                 confirm()
             _check_unused(source, before)
@@ -298,9 +301,26 @@ def _move_into_trash(
                 msg = f"{source} was changed by another program and was left in place"
                 raise SourceChangedError(msg)
         except (OSError, OrdoError):
-            destination.unlink(missing_ok=True)
+            if _is_still(destination, placed, unedited=False):
+                destination.unlink()
             raise
         source.unlink()
+
+
+def _flush_entry(trashed_path: Path, *, renamed: bool) -> None:
+    """Wait until a file in the trash and its `.trashinfo` are on the disk.
+
+    `renamed` is what `_place` returned.
+    """
+    info_path = info_path_for(trashed_path)
+    fd = os.open(info_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    _sync_directory(info_path.parent, renamed=False)
+    # Last, because without hard links this one flushes the whole disk.
+    _sync_directory(trashed_path.parent, renamed=renamed)
 
 
 def _check_unused(path: Path, info: os.stat_result) -> None:
@@ -358,7 +378,7 @@ def restore_from_trash(trashed_path: Path, *, destination: Path) -> Path:
         msg = f"cannot restore {trashed_path} to {destination}: {exc}"
         raise TrashError(msg) from exc
     try:
-        placed, renamed = _put_back(trashed_path, destination)
+        placed, renamed = _place(trashed_path, destination)
     except FileExistsError as exc:
         raise TrashError(taken) from exc
     except (OSError, FileSystemError) as exc:
@@ -396,7 +416,7 @@ def _is_still(path: Path, expected: os.stat_result, *, unedited: bool) -> bool:
     )
 
 
-def _put_back(source: Path, destination: Path) -> tuple[os.stat_result, bool]:
+def _place(source: Path, destination: Path) -> tuple[os.stat_result, bool]:
     """Give `source`'s content the name `destination`, leaving `source` there.
 
     Returns what was put there, so that it can be recognised later, and whether
