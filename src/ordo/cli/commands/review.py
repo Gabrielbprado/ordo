@@ -21,7 +21,6 @@ from ordo.cli.render import (
     console,
     error,
     operations_table,
-    printable,
     queue_table,
     shorten,
     styled,
@@ -37,6 +36,7 @@ from ordo.pipeline.approval import (
     stale_reason,
 )
 from ordo.pipeline.undo import UndoResult, undo_operation
+from ordo.visible import one_line
 
 __all__ = [
     "explain_command",
@@ -136,7 +136,7 @@ def _explanation(record: OperationRecord, *, stale: str | None = None) -> Table:
 
     table.add_row("state", Text(record.state, style="bold"))
     if stale is not None:
-        table.add_row("no longer current", Text(stale, style="yellow"))
+        table.add_row("no longer current", Text(one_line(stale), style="yellow"))
     table.add_row("mode", record.mode)
     table.add_row("from", Text(shorten(record.source_path)))
     table.add_row("planned destination", Text(shorten(record.planned_path)))
@@ -148,11 +148,11 @@ def _explanation(record: OperationRecord, *, stale: str | None = None) -> Table:
         _SOURCE_EXPLANATIONS.get(record.decided_by, record.decided_by),
     )
     if record.decision_detail:
-        table.add_row("because", Text(record.decision_detail))
+        table.add_row("because", Text(one_line(record.decision_detail)))
     if record.confidence is not None:
         table.add_row("confidence", f"{record.confidence:.0%}")
     if record.reasoning:
-        table.add_row("reasoning", Text(record.reasoning))
+        table.add_row("reasoning", Text(one_line(record.reasoning)))
 
     table.add_row("content", f"{record.hash_algorithm}:{record.content_hash[:16]}…")
     table.add_row("size", f"{record.size_bytes} bytes")
@@ -163,7 +163,7 @@ def _explanation(record: OperationRecord, *, stale: str | None = None) -> Table:
     if record.trash_path is not None:
         table.add_row("in the trash", Text(shorten(record.trash_path)))
     if record.error:
-        table.add_row("error", Text(record.error, style="red"))
+        table.add_row("error", Text(one_line(record.error), style="red"))
 
     table.add_row("recorded at", record.created_at[:19].replace("T", " "))
     if record.applied_at:
@@ -219,7 +219,7 @@ def undo_command(
         console.print(
             Text.assemble(
                 ("•", "yellow"),
-                f" #{result.operation_id} not undone: {printable(result.refusal or '')}",
+                f" #{result.operation_id} not undone: {one_line(result.refusal or '')}",
             )
         )
     raise typer.Exit(code=1)
@@ -474,7 +474,10 @@ def _report(result: ApprovalResult) -> int:
         )
     else:
         console.print(
-            styled(("•", "yellow"), f" #{result.operation_id} not settled: {result.refusal}")
+            styled(
+                ("•", "yellow"),
+                f" #{result.operation_id} not settled: {one_line(result.refusal or '')}",
+            )
         )
     return int(result.settled)
 

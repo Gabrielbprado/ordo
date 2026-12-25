@@ -166,7 +166,9 @@ def build_content_layer(
     Returning `None` rather than a disabled object is deliberate: the cascade's
     "is there a content layer" question then has one answer rather than two,
     and a reader of `route` can see that nothing looks inside files without
-    following a flag into another module.
+    following a flag into another module.  `[extract] enabled = false` turns the
+    whole layer off: not even a file's name is sent, and no answer remembered
+    from its content is used.
 
     **This is where a remote provider is refused for want of consent**, and the
     refusal is a raise rather than a decision.  Wiring happens once, before any
@@ -174,7 +176,7 @@ def build_content_layer(
     naming what to do — where the same check inside the per-file loop would
     become two hundred triage decisions and a folder that looks organized.
     """
-    if not config.classify.enabled:
+    if not config.asks_a_model:
         return None
 
     breaker = CircuitBreaker(

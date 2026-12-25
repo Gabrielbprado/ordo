@@ -11,10 +11,12 @@ and store in the journal.  User-facing documentation is bilingual; see
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
+from typing import Any
 
-from rich.console import Console
+from rich.console import Console, ConsoleOptions, RenderableType
+from rich.segment import Segment
 from rich.table import Table
 from rich.text import Text
 
@@ -22,6 +24,7 @@ from ordo.extract.runner import ExtractionOutcome
 from ordo.journal.store import OperationRecord
 from ordo.pipeline.decision import Decision
 from ordo.privacy.outbound import Outbound
+from ordo.visible import one_line, printable
 
 __all__ = [
     "console",
@@ -29,7 +32,6 @@ __all__ = [
     "error",
     "extraction_panel",
     "operations_table",
-    "printable",
     "queue_table",
     "shorten",
     "source_label",
@@ -40,7 +42,33 @@ __all__ = [
     "warn_unfinished",
 ]
 
-#: Prints every string exactly as it is.  Rich would otherwise read square
+
+class _Screen(Console):
+    """A console that spells out the characters a terminal would obey.
+
+    Here rather than in each command, so that a new one starts out right.  The
+    styles ordo gives are not text yet at this point, so they are not affected.
+
+    What this cannot know is where a line was meant to end.  A value that has to
+    stay in its line, such as a name, goes through `one_line` or `shorten` first.
+    """
+
+    def render_str(self, text: str, **options: Any) -> Text:
+        """Before the text is measured, so that columns fit what is shown."""
+        return super().render_str(printable(text), **options)
+
+    def render(
+        self, renderable: RenderableType, options: ConsoleOptions | None = None
+    ) -> Iterable[Segment]:
+        """Everything that is printed comes through here, a `Text` included."""
+        for segment in super().render(renderable, options):
+            if segment.control:
+                yield segment
+            else:
+                yield Segment(printable(segment.text), segment.style)
+
+
+#: Prints every string as it is written.  Rich would otherwise read square
 #: brackets as style tags and `:name:` as an emoji, and most of what ordo prints
 #: was written by somebody else: file names, documents, a model's reasoning.
 #: `nota[final].txt` would lose its `[final]`, `pasta[/a].txt` would end the
@@ -50,7 +78,7 @@ __all__ = [
 #:
 #: This does not cover a prompt: rich reads the question of `Prompt` and
 #: `Confirm` as markup whatever the console says, unless it is a `Text`.
-console = Console(markup=False, emoji=False)
+console = _Screen(markup=False, emoji=False)
 
 #: How many file names a notice spells out before it only counts them.
 _NAMES_SHOWN = 5
@@ -79,18 +107,6 @@ _SOURCE_LABELS = {
     "fallback": "nothing was confident",
 }
 
-#: Bytes of a file name that are not valid UTF-8, as Python carries them, and
-#: how they are shown.
-_UNDECODABLE = {0xDC00 + byte: f"\\x{byte:02x}" for byte in range(0x80, 0x100)}
-
-
-def printable(text: str) -> str:
-    """Show the bytes of a name that are not valid UTF-8 as `\\xe9`.
-
-    Printing them as they are raises `UnicodeEncodeError`.
-    """
-    return text.translate(_UNDECODABLE)
-
 
 def styled(*parts: str | tuple[str, str]) -> Text:
     """A message out of plain strings and `(text, style)` pairs, all literal.
@@ -98,18 +114,29 @@ def styled(*parts: str | tuple[str, str]) -> Text:
     Numbers and paths are coloured as they are in a string that is printed on
     its own.
     """
-    text = Text.assemble(*parts)
+    text = Text.assemble(
+        *(
+            printable(part) if isinstance(part, str) else (printable(part[0]), part[1])
+            for part in parts
+        )
+    )
     highlighted = console.highlighter(text.plain)
     highlighted.copy_styles(text)
     return highlighted
 
 
-def error(message: str) -> None:
-    console.print(styled(("error:", "bold red"), f" {printable(message)}"))
+def error(message: str, *, multiline: bool = False) -> None:
+    """Print what went wrong.
+
+    `multiline` is for a message that ordo laid out in lines itself.  Any other
+    may quote a name, and is kept in one.
+    """
+    shown = message if multiline else one_line(message)
+    console.print(styled(("error:", "bold red"), f" {shown}"))
 
 
 def warn(message: str) -> None:
-    console.print(styled(("warning:", "bold yellow"), f" {printable(message)}"))
+    console.print(styled(("warning:", "bold yellow"), f" {one_line(message)}"))
 
 
 def warn_source_left(path: Path, *, maybe_stuck: bool = False) -> None:
@@ -129,7 +156,7 @@ def warn_source_left(path: Path, *, maybe_stuck: bool = False) -> None:
 
 def warn_unfinished(names: Sequence[str]) -> None:
     """Say which files were left alone because they may still be changing."""
-    shown = ", ".join(printable(name) for name in names[:_NAMES_SHOWN])
+    shown = ", ".join(one_line(name) for name in names[:_NAMES_SHOWN])
     if len(names) > _NAMES_SHOWN:
         shown += f" and {len(names) - _NAMES_SHOWN} more"
     console.print(
@@ -145,9 +172,9 @@ def shorten(path: Path, *, home: Path | None = None) -> str:
     """Render a path with `~` for the home directory, as the user would write it."""
     home = home or Path.home()
     try:
-        return printable(f"~/{path.relative_to(home)}")
+        return one_line(f"~/{path.relative_to(home)}")
     except ValueError:
-        return printable(str(path))
+        return one_line(str(path))
 
 
 def state_style(state: str) -> str:
@@ -184,11 +211,11 @@ def decision_panel(source: Path, decision: Decision, destination: Path | None) -
     table.add_row("file", shorten(source))
     table.add_row("category", Text(decision.category, style="bold"))
     table.add_row("decided by", decision_label(decision))
-    table.add_row("because", decision.detail or "—")
+    table.add_row("because", one_line(decision.detail) or "—")
     if decision.confidence is not None:
         table.add_row("confidence", f"{decision.confidence:.0%}")
     if decision.reasoning:
-        table.add_row("reasoning", decision.reasoning)
+        table.add_row("reasoning", one_line(decision.reasoning))
     if destination is not None:
         table.add_row("destination", Text(shorten(destination), style="bold"))
     return table
@@ -212,19 +239,21 @@ def extraction_panel(outcome: ExtractionOutcome, outbound: Outbound | None = Non
 
     mismatch = probe.mismatch
     if mismatch is not None:
-        table.add_row("mismatch", Text(mismatch, style="yellow"))
+        table.add_row("mismatch", Text(one_line(mismatch), style="yellow"))
 
     if outcome.text is None:
-        table.add_row("result", Text(outcome.failure or "nothing was extracted", style="red"))
+        table.add_row(
+            "result", Text(one_line(outcome.failure or "nothing was extracted"), style="red")
+        )
         for attempt in outcome.attempted:
-            table.add_row("tried", Text(attempt))
+            table.add_row("tried", Text(one_line(attempt)))
         return table
 
     table.add_row("extractor", Text(outcome.text.extractor, style="bold"))
     if outbound is not None:
-        table.add_row("name sent", Text(outbound.name))
+        table.add_row("name sent", Text(one_line(outbound.name)))
     for key, value in outcome.text.metadata if outbound is None else outbound.metadata:
-        table.add_row(key, Text(value))
+        table.add_row(one_line(key), Text(one_line(value)))
     characters = f"{len(outcome.text.text)} characters"
     if outcome.text.truncated:
         characters += " (truncated to the configured ceiling)"
@@ -246,8 +275,8 @@ def operations_table(records: list[OperationRecord], *, title: str | None = None
         table.add_row(
             str(record.id),
             Text(record.state, style=state_style(record.state)),
-            Text(record.source_name),
-            Text(record.final_path.name),
+            Text(one_line(record.source_name)),
+            Text(one_line(record.final_path.name)),
             record.category,
             record.created_at[:19].replace("T", " "),
         )
@@ -274,11 +303,11 @@ def queue_table(entries: Sequence[tuple[OperationRecord, str | None]]) -> Table:
         status = (
             Text("ready", style="green")
             if stale is None
-            else Text(_without_the_source_path(stale, record), style="yellow")
+            else Text(one_line(_without_the_source_path(stale, record)), style="yellow")
         )
         table.add_row(
             str(record.id),
-            Text(record.source_name),
+            Text(one_line(record.source_name)),
             Text(shorten(record.planned_path)),
             record.category,
             record.created_at[:19].replace("T", " "),

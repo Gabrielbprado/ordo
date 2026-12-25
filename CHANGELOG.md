@@ -485,6 +485,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   older histories. It does not remove the second name itself; once you have
   removed one of the two, the same command finishes the undo.
   ([#70](https://github.com/Gabrielbprado/ordo/issues/70))
+- **Unusual characters in names are shown.** Control characters and the ones
+  that reverse the order of text used to be printed as they are, so a name with
+  one of them did not look like what it is. Every command now spells them out,
+  as `\x1b` or `\u202e`, in names, paths, messages, metadata, document text and
+  what a model wrote. A line break, a carriage return or a tab in a name is
+  spelled out too, so a name stays in its line. Only what is shown changes:
+  files, destinations and the history keep the names they have, and accents,
+  emoji, Arabic and Hebrew are shown as before. On the screen, `ordo extract
+  --json` and `ordo export` write these characters as JSON escapes, which read
+  back as the same text.
+- **`[extract] enabled = false` also covers the model.** With it, files are
+  routed by name and size only and no model is asked, even with `[classify]` on.
+  `ordo doctor` says so when one is on and the other is off.
 - **`ordo doctor` tells its own file from an identical one.** If a move is
   interrupted and the same document is then saved under the destination's name
   by you or another program, `ordo doctor` leaves both files where they are,
