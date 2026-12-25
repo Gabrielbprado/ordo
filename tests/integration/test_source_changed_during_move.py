@@ -430,7 +430,8 @@ class TestCommands:
             "XDG_CONFIG_HOME": root / ".config",
             "XDG_DATA_HOME": root / "share",
             "ORDO_STATE_DIR": root / "share" / "ordo",
-            "COLUMNS": 200,
+            # Wide enough for any path, as in `test_cli.py`.
+            "COLUMNS": 10000,
         }.items():
             monkeypatch.setenv(name, str(value))
         monkeypatch.setattr(Path, "home", classmethod(lambda cls: root))
