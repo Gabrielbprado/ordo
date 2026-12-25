@@ -696,9 +696,18 @@ def _check_journal(context: AppContext, config: Config) -> list[Check]:
     if report.only_copies:
         kept = ", ".join(shorten(path) for path in report.only_copies)
         detail = (
-            f"An interrupted move left the only copy ordo can find in {kept}. Rename it to keep it"
+            f"An interrupted move left the only copy ordo can find in {kept}. "
+            "Rename it to keep it, or delete it"
         )
         checks.append(Check("leftover copy", ok=False, detail=detail))
+    if report.unknown_files:
+        # Not fatal: nothing says that anything is missing.
+        kept = ", ".join(shorten(path) for path in report.unknown_files)
+        detail = (
+            f"Not in the history, so left alone: {kept}. Each may be part of a file, "
+            "or the only copy of one. Look inside before you delete it"
+        )
+        checks.append(Check("leftover files", ok=False, detail=detail, fatal=False))
     return checks
 
 
