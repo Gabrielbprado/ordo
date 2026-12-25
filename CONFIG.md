@@ -176,13 +176,15 @@ download or configure, and it goes by the slug. Either name works:
 
 | Slug | Or | Filed there |
 |---|---|---|
-| `nf` | `receipts` | Proof of something already paid: invoice, receipt, till slip |
 | `boletos` | `bills` | A charge still to be paid |
 | `extratos` | `statements` | Bank and card statements |
 | `contratos` | `contracts` | Contracts, terms and signed proposals |
 | `documentos` | `identity` | Identity documents and certificates |
 | `manuais` | `manuals` | Manuals, guides and product documentation |
 | `leitura` | `reading` | Books, articles and papers. `ordo init` does not suggest it |
+
+`nf`, or `receipts`, is left out on purpose. A document that reads like a receipt waits
+in triage, or for the model if you turned one on, and a rule of yours can still file it.
 
 A category under any other slug is filled by your rules, or by a model. A document
 whose words point two ways, or not clearly enough, goes to triage, or to the model if

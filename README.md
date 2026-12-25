@@ -22,10 +22,10 @@ them; it files common documents, in Portuguese and English, by the words in them
 with no model to download, and leaves receipts in triage, because an unpaid bill
 filed as a receipt is a forgotten bill; it reads a bounded, sanitized excerpt out
 of a PDF, a document, an archive or a photo's metadata; it can ask a model where
-a file belongs when neither a rule nor those words settled it; it strips personal data out of anything that leaves the machine,
-which it will not do at all without your recorded consent; and it can queue
-every move for your approval and let you work through the queue one file at a
-time. The daemon that watches folders continuously is what remains of phase 5.
+a file belongs when neither a rule nor those words settled it; it strips
+personal data out of anything that leaves the machine, which it will not do at
+all without your recorded consent; and it can queue every move for your approval
+and let you work through the queue one file at a time. The daemon that watches folders continuously is what remains of phase 5.
 
 ## Design guarantees
 

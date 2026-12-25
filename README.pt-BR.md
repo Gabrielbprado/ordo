@@ -22,9 +22,10 @@ decisão e reverte qualquer uma delas; separa documentos comuns, em português e
 inglês, pelas palavras que estão neles, sem baixar modelo, e deixa os recibos na
 triagem, porque uma conta não paga arquivada como recibo é uma conta esquecida;
 lê um trecho limitado e higienizado de um PDF, de um documento, de um arquivo
-comprimido ou dos metadados de uma foto; consegue perguntar a um modelo onde um arquivo pertence quando nem uma regra nem
-essas palavras decidiram; retira dados pessoais de tudo que sai da máquina — coisa que ele não faz
-sem o seu consentimento gravado; e consegue enfileirar cada movimentação para a
+comprimido ou dos metadados de uma foto; consegue perguntar a um modelo onde um
+arquivo pertence quando nem uma regra nem essas palavras decidiram; retira dados
+pessoais de tudo que sai da máquina — coisa que ele não faz sem o seu
+consentimento gravado; e consegue enfileirar cada movimentação para a
 sua aprovação, uma de cada vez. O daemon que vigia pastas continuamente é o que
 falta da fase 5.
 
