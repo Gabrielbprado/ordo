@@ -18,7 +18,7 @@ import re
 import unicodedata
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
 from ordo.errors import ExtractionError, SafetyError
@@ -143,6 +143,7 @@ def test_the_pdf_path_holds_the_same_contract(
 
 
 @given(text=st.text(max_size=2000))
+@example(text="a\u200b\u0301")
 @settings(max_examples=400, deadline=None)
 def test_normalization_is_idempotent(text: str) -> None:
     once = normalize_text(text)
@@ -150,9 +151,13 @@ def test_normalization_is_idempotent(text: str) -> None:
 
 
 @given(text=st.text(max_size=2000))
+@example(text="a\u200b\u0301")
+@example(text="\U0001d160")
+@example(text="\U0001d160\ufb2c" * 3)
 @settings(max_examples=400, deadline=None)
 def test_normalization_removes_every_forbidden_category(text: str) -> None:
-    assert_clean(normalize_text(text), len(text) + 1)
+    # NFC can lengthen a text by itself; nothing else here may.
+    assert_clean(normalize_text(text), len(unicodedata.normalize("NFC", text)))
 
 
 @given(text=st.text(max_size=3000), ceiling=st.integers(min_value=1, max_value=3000))

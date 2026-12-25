@@ -92,8 +92,8 @@ def warn_source_left(path: Path) -> None:
     console.print(
         Text.assemble(
             ("warning: ", "bold yellow"),
-            f"{shorten(path)} was changed by another program during the move, "
-            "so what is there now was left alone.",
+            f"{shorten(path)} was changed by another program, or one may still be "
+            "writing to it, so what is there now was left alone.",
         )
     )
 
