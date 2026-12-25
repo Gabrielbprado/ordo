@@ -33,6 +33,9 @@ dependencies = [
 [project.optional-dependencies]
 # blake3 is a compiled extension; ordo falls back to hashlib.sha256 without it.
 fast-hash = ["blake3>=1.0"]
+# The window, `ordo gui`. The Essentials package on purpose: `PySide6` also brings
+# the add-ons and a web engine, and ordo uses neither.
+gui = ["PySide6-Essentials>=6.10"]
 
 [project.urls]
 Homepage = "https://github.com/Gabrielbprado/ordo"
@@ -132,8 +135,13 @@ warn_unreachable = true
 enable_error_code = ["redundant-expr", "possibly-undefined", "truthy-bool"]
 
 [[tool.mypy.overrides]]
-module = ["blake3.*"]
+module = ["blake3.*", "PySide6.*"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# Without the `gui` extra, every class of Qt is `Any` to mypy.
+module = ["ordo.gui.window"]
+disallow_subclassing_any = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
