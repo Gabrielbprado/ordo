@@ -639,9 +639,12 @@ class TestApprovingAndRejecting:
             (home / "Downloads" / f"{number}.pdf").touch()
         listed: list[Path] = []
         real = firefox._reserved_in
-        monkeypatch.setattr(
-            firefox, "_reserved_in", lambda folder: (listed.append(folder), real(folder))[1]
-        )
+
+        def counted(folder: Path) -> set[str]:
+            listed.append(folder)
+            return real(folder)
+
+        monkeypatch.setattr(firefox, "_reserved_in", counted)
         assert len(shown(window, home / "Downloads")) == 5
         assert listed == [home / "Downloads"]
 
