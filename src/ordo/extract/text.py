@@ -186,12 +186,14 @@ def normalize_text(text: str) -> str:
     to output that an extractor may already have cleaned.
     """
     text = _LINE_BREAKS.sub("\n", text)
-    text = unicodedata.normalize("NFC", text)
     text = "".join(
         char
         for char in text
         if char in _KEEP or unicodedata.category(char) not in _DELETED_CATEGORIES
     )
+    # After the deletion, which can leave a letter next to an accent that an
+    # invisible character kept away from it.
+    text = unicodedata.normalize("NFC", text)
     text = _HORIZONTAL_RUN.sub(" ", text)
     text = _TRAILING.sub("", text)
     text = _BLANK_RUN.sub("\n\n", text)

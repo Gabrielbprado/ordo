@@ -278,6 +278,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An invisible character no longer keeps an accent apart from its letter.**
+  Text read from a document has its invisible characters removed, and `a` and
+  `´` with one between them stayed two characters instead of becoming `á`. The
+  word did not compare equal to the same word written normally.
+  ([#39](https://github.com/Gabrielbprado/ordo/issues/39))
 - **`ordo doctor` leaves a move that is still running alone.** With `ordo scan`
   or `ordo review` working in another terminal, `ordo doctor` could take the
   move in progress for one that had been interrupted, and stop it. The file
