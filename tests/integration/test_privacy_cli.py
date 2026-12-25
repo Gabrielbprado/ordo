@@ -12,6 +12,8 @@ import errno
 import json
 import os
 import stat
+import subprocess
+import sys
 import textwrap
 from collections.abc import Iterator
 from dataclasses import replace
@@ -493,6 +495,79 @@ class TestExport:
     def test_writing_a_file_warns_that_it_is_not_redacted(self, home: Path) -> None:
         result = invoke(home, "export", "--output", str(home / "export.json"))
         assert "not redacted" in result.stdout
+
+    def test_failed_write_keeps_existing_file_and_leaves_no_temp_files(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real_fdopen = os.fdopen
+
+        def failing_fdopen(fd: int, *args: object, **kwargs: object) -> object:
+            handle = real_fdopen(fd, *args, **kwargs)  # type: ignore[call-overload]
+
+            class PartialWriter:
+                def __enter__(self) -> PartialWriter:
+                    return self
+
+                def __exit__(self, *exc: object) -> None:
+                    handle.close()
+
+                def write(self, data: str) -> int:
+                    handle.write(data[:50])
+                    handle.flush()
+                    raise OSError(errno.ENOSPC, "No space left on device")
+
+            return PartialWriter()
+
+        monkeypatch.setattr(os, "fdopen", failing_fdopen)
+
+        # Case 1: --force against an existing export preserves the old content.
+        existing = home / "existing.json"
+        existing.write_text('{"previous": true}\n', encoding="utf-8")
+        res_force = invoke(home, "export", "--output", str(existing), "--force")
+        assert res_force.exit_code == 1
+        assert existing.read_text(encoding="utf-8") == '{"previous": true}\n'
+        assert not list(home.glob(".ordo-export-*.tmp"))
+
+        # Case 2: new file is not created and no temporary file is left behind.
+        fresh = home / "fresh.json"
+        res_fresh = invoke(home, "export", "--output", str(fresh))
+        assert res_fresh.exit_code == 1
+        assert not fresh.exists()
+        assert not list(home.glob(".ordo-export-*.tmp"))
+
+    def test_unknown_home_tilde_exits_cleanly_without_traceback(self, home: Path) -> None:
+        result = invoke(home, "export", "--output", "~nosuchuser/a.json")
+        assert result.exit_code == 1
+        assert "Traceback" not in result.stdout
+        assert "Could not determine home directory" in result.stdout
+
+    def test_export_to_dev_stdout_in_pipe_works(self, home: Path) -> None:
+        if not Path("/dev/stdout").exists():
+            pytest.skip("/dev/stdout is not available on this platform")
+        env = {**os.environ, "HOME": str(home)}
+        proc = subprocess.run(
+            [sys.executable, "-m", "ordo.cli.main", "export", "--output", "/dev/stdout", "--force"],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert '"ordo_version"' in proc.stdout
+
+    def test_export_through_symlink_updates_target_without_replacing_link(self, home: Path) -> None:
+        real_target = home / "real-export.json"
+        real_target.write_text("old", encoding="utf-8")
+        link = home / "link-export.json"
+        try:
+            link.symlink_to(real_target)
+        except OSError:
+            pytest.skip("symlinks require elevated privileges on this platform")
+
+        result = invoke(home, "export", "--output", str(link), "--force")
+        assert result.exit_code == 0
+        assert link.is_symlink()
+        assert json.loads(real_target.read_text(encoding="utf-8"))["ordo_version"]
 
     def test_redact_strips_personal_data_from_the_free_text(self, home: Path) -> None:
         """For attaching to a bug report, which is why it is not the default."""
