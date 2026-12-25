@@ -26,6 +26,7 @@ from ordo.errors import OrdoError, SourceChangedError
 from ordo.journal.store import Journal, OperationRecord
 from ordo.safety.fsops import confirm_removable, hash_fd, open_regular_file
 from ordo.safety.paths import numbered_variants
+from ordo.safety.writers import no_writers
 from ordo.trash import trash_file
 
 __all__ = ["ReconcileReport", "ReconcileResult", "reconcile"]
@@ -49,8 +50,8 @@ class ReconcileResult:
     operation_id: int
     outcome: str
     detail: str
-    #: The operation is settled, and a file another program changed is still at
-    #: the old path.
+    #: The operation is settled, and a file another program changed, or may
+    #: still be writing to, is still at the old path.
     left_at: Path | None = None
 
 
@@ -126,8 +127,8 @@ def _resolve_one(
             detail, trashed = _dispose_leftover_source(record, *placed, duplicate_disposal)
             left_at = None
         except SourceChangedError as exc:
-            # It is no longer the file this record describes, so it is not
-            # ours to remove, and the move itself is over.
+            # It is no longer the file this record describes, or may not be for
+            # long, so it is not ours to remove, and the move itself is over.
             detail, trashed, left_at = str(exc), None, record.source_path
         except (OSError, OrdoError) as exc:
             # Both copies are intact.  The row stays `pending`, so the next
@@ -254,18 +255,21 @@ def _dispose_leftover_source(
     """Remove a source whose content is already verified at the destination.
 
     Returns what was done, and where the source went if it was trashed.  Raises
-    `SourceChangedError` if it is not the file the move started from, or stops
-    being it before it is removed.
+    `SourceChangedError` if it is not the file the move started from, stops
+    being it before it is removed, or may still be written to.
     """
     source = record.source_path
     fd = open_regular_file(source)
     try:
         opened = os.fstat(fd)
+        if not os.path.samestat(opened, kept):
+            with no_writers(fd, source):
+                pass
         digest, _ = hash_fd(fd)
         if digest != record.content_hash:
             msg = f"left {source} in place: its content changed since the move began"
             raise SourceChangedError(msg)
-        confirm = partial(confirm_removable, source, opened, placed, kept)
+        confirm = partial(confirm_removable, source, opened, placed, kept, source_fd=fd)
 
         # A second link to the file that was just placed is not a copy worth
         # keeping, which is why `safe_move` never trashes one either.

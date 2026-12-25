@@ -65,19 +65,26 @@ def trash_mounts(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> It
         yield mounts
 
 
+def _no_second_filesystem(reason: str) -> NoReturn:
+    """Skip on somebody's machine, and fail in CI, where nobody would notice."""
+    if os.environ.get("CI"):
+        pytest.fail(f"CI has to test moves between filesystems: {reason}")
+    pytest.skip(reason)
+
+
 @pytest.fixture
-def other_fs(trash_mounts: list[Path]) -> Iterator[Path]:
+def other_fs(trash_mounts: list[Path], tmp_path: Path) -> Iterator[Path]:
     """Yield a directory on a different filesystem than pytest's `tmp_path`.
 
     For the trash code it is the top of that filesystem, so a trash made there
     is inside it and goes away with it.
     """
     if not TMPFS.is_dir() or not os.access(TMPFS, os.W_OK):
-        pytest.skip("no writable tmpfs at /dev/shm to act as a second filesystem")
+        _no_second_filesystem("no writable tmpfs at /dev/shm to act as a second filesystem")
 
     with tempfile.TemporaryDirectory(dir=TMPFS, prefix="ordo-test-") as raw:
         directory = Path(raw).resolve()
-        if directory.stat().st_dev == Path(tempfile.gettempdir()).stat().st_dev:
-            pytest.skip("/dev/shm is on the same device as the temp directory")
+        if directory.stat().st_dev == tmp_path.stat().st_dev:
+            _no_second_filesystem("/dev/shm is on the same device as the temp directory")
         trash_mounts.append(directory)
         yield directory

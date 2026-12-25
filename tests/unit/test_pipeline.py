@@ -141,7 +141,14 @@ class TestGuards:
         config = build_config(home)
         folder = config.watch[0]
 
-        for name in ("filme.mkv.part", "doc.pdf.crdownload", "iso.torrent.!ut", ".oculto"):
+        for name in (
+            "filme.mkv.part",
+            "FILME.MKV.PART",
+            "doc.pdf.crdownload",
+            "iso.torrent.!ut",
+            "filme.mkv.!qB",
+            ".oculto",
+        ):
             path = home / "Downloads" / name
             path.write_text("parcial", encoding="utf-8")
             skip = should_consider(path, folder)

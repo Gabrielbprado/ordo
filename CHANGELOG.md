@@ -289,6 +289,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   operations already exists` or `duplicate column name`. A journal that really
   cannot be opened is now reported in a sentence that names it.
   ([#17](https://github.com/Gabrielbprado/ordo/issues/17))
+- **A file another program is still writing stays where it is.** When the
+  destination or the trash is on another disk, or an identical file is already
+  there, organizing removed the original even while a download was still writing
+  to it, and the rest of the download was lost. ordo now asks the system first,
+  and leaves the file in place if a program has it open for writing or if ordo
+  cannot tell, as on some network folders or for a file that belongs to another
+  user. Such a file could be moved to another disk before, and now stays where
+  it is. `ordo undo` still brings a file back in that case, and says where the
+  other copy is. `ordo scan` now prints why a file was not moved.
+- **`ignore_globs` match whatever the case.** Unfinished qBittorrent downloads
+  end in `.!qB`, and the default list has `*.!qb`, so they were organized like
+  finished files.
 - **A file that changes while it is being moved is kept.** ordo looks at the
   original again right before removing it. If another program has changed or
   replaced it in the meantime, what is there now stays there and the output

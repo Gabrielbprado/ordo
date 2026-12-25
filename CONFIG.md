@@ -76,9 +76,16 @@ A directory ordo watches. Declare as many as you like; each has its own limits.
 > exists, a download in progress is recognised only by its **name** — the
 > `ignore_globs` below cover `*.part`, `*.crdownload` and the rest, which is
 > every browser and most download managers. A tool that writes straight to the
-> final name (`curl -o relatorio.pdf`, `scp`) is not covered, so do not run
-> `ordo scan --apply` over a folder while something is still downloading into
-> it under its final name.
+> final name (`curl -o relatorio.pdf`, `scp`) is not recognised, so its file can
+> be organized before it is complete. On the same disk nothing is lost: the tool
+> keeps writing into the same file under its new name. When the destination is
+> on another disk, ordo leaves the file where it is for as long as a program has
+> it open for writing, or if ordo cannot tell, as on some network folders or for
+> a file that belongs to another user. It cannot recognise a download that was
+> paused and closed its file, nor, on a folder mounted with `sshfs`, a program
+> running on another computer. A program that opens the file in the instant ordo
+> removes it is not noticed either. Do not run `ordo scan --apply` over a folder
+> while any of these applies.
 
 Default `ignore_globs`:
 
@@ -88,7 +95,8 @@ Default `ignore_globs`:
 ```
 
 These are the suffixes browsers and torrent clients use for files still being
-written. Overriding this list replaces it entirely — include the ones you still
+written. Uppercase and lowercase are the same here, so `*.!qb` also covers
+`.!qB`. Overriding this list replaces it entirely — include the ones you still
 want ignored.
 
 ## `[[categories]]`

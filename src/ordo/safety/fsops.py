@@ -23,6 +23,9 @@ The guarantees implemented here:
   name is looked up again, and it is removed only if it still leads to the file
   that was opened and hashed.  See `confirm_removable` for what that check can
   and cannot see.
+* **Never remove a file that is still being written.**  Where only a copy would
+  remain, the source stays unless the kernel says that no program has it open
+  for writing.  See `ordo.safety.writers`.
 * **Never mistake a file for its own duplicate.**  Matching content is only a
   duplicate when it is a second file.  Two names for one file are recognised by
   device and inode, and neither name is removed.
@@ -36,7 +39,7 @@ import os
 import stat as stat_module
 import uuid
 from collections.abc import Callable, Sequence
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -47,10 +50,12 @@ from ordo.errors import (
     PathEscapeError,
     SafetyError,
     SourceChangedError,
+    SourceInUseError,
     SymlinkError,
 )
 from ordo.safety.forbidden import forbidden_reason
 from ordo.safety.paths import numbered_variants
+from ordo.safety.writers import no_writers
 from ordo.trash import trash_file
 
 __all__ = [
@@ -149,8 +154,8 @@ class MoveOutcome:
     #: The destination already *is* the source, so nothing was moved, removed
     #: or trashed.  `destination` is the name it was found under.
     already_in_place: bool = False
-    #: The file is at `destination`, and something else is at `source`: another
-    #: program changed or replaced it during the move, so it was not removed.
+    #: The file is at `destination`, and `source` was not removed: another
+    #: program changed or replaced it during the move, or may still write to it.
     source_left: bool = False
 
 
@@ -289,29 +294,52 @@ def confirm_removable(
     kept_at: Path,
     kept: os.stat_result,
     *,
+    source_fd: int | None,
+    in_use: SourceInUseError | None = None,
     dir_fd: int | None = None,
 ) -> None:
     """Raise unless `source` can go without losing anything.
 
     To be called right before the source is removed.  `source_info` is the
     `fstat` of a descriptor the caller keeps open meanwhile, so that its inode
-    number cannot be handed to a new file.  `kept` is the file at `kept_at`,
-    which was verified to hold the same content; `dir_fd` is its directory, for
-    a caller that has it open.
+    number cannot be handed to a new file.  `source_fd` is that descriptor, or
+    `None` if `kept` is known to be a hard link to the source.  `in_use` is why
+    the source had to stay when it was read, if there was a reason.  `kept` is
+    the file at `kept_at`, which was verified to hold the same content; `dir_fd`
+    is its directory, for a caller that has it open.
 
     Raises `SourceChangedError` if the source is another file by now, or was
-    written to, and `FileSystemError` if what changed is the file being kept.
-    When both names lead to one file, a write through either is there under the
-    other, so only its identity matters.
+    written to, or may still be, and `FileSystemError` if what changed is the
+    file being kept.  When both names lead to one file, a write through either
+    is there under the other, so only its identity matters.
 
     Linux has no call that removes a name only if it still leads to a given
     file.  A replacement that lands between this check and the `unlink` or
     `rename` right after it is therefore not seen, which is why the source is
-    looked at last.  Writes are noticed by size and timestamps, so one made
-    through a memory mapping that the kernel has not timestamped yet is not
-    seen either.
+    looked at last.
+
+    Writes that are over are noticed by size and timestamps.  One made through
+    a memory mapping may not have been timestamped, so a caller that keeps a
+    copy must also use `no_writers` between taking `source_info` and reading the
+    source.  `ordo.safety.writers` lists the writers that cannot be seen.
     """
+    if in_use is not None:
+        raise in_use
     linked = os.path.samestat(kept, source_info)
+    alone = nullcontext() if linked or source_fd is None else no_writers(source_fd, source)
+    with alone:
+        _confirm_unchanged(source, source_info, kept_at, kept, linked=linked, dir_fd=dir_fd)
+
+
+def _confirm_unchanged(
+    source: Path,
+    source_info: os.stat_result,
+    kept_at: Path,
+    kept: os.stat_result,
+    *,
+    linked: bool,
+    dir_fd: int | None,
+) -> None:
     try:
         found = _existing_entry(str(kept_at) if dir_fd is None else kept_at.name, dir_fd)
         current = source.lstat()
@@ -463,6 +491,7 @@ def safe_move(
     on_duplicate_disposal: SourceDisposal = "trash",
     cross_fs_source_disposal: SourceDisposal = "unlink",
     max_collisions: int = 1000,
+    copy_if_in_use: bool = False,
     on_claim: Callable[[MoveClaim], None] | None = None,
 ) -> MoveOutcome:
     """Move `source` to `destination`, never overwriting and never losing data.
@@ -484,6 +513,12 @@ def safe_move(
     with `source_left` set; a de-duplication, which places nothing, raises
     `SourceChangedError`.
 
+    If another program may still be writing to the source, a move that needs a
+    copy raises `SourceInUseError` before anything is placed.  With
+    `copy_if_in_use` it copies what is there and leaves the source, with
+    `source_left` set.  A de-duplication raises either way.  A move that only
+    links is not affected: what is written next is there under the new name.
+
     `on_claim` is called with each step just before it is taken, so the caller
     can record it.  If it raises, that step is not taken.
 
@@ -494,6 +529,7 @@ def safe_move(
     source_fd = open_regular_file(source)
     try:
         source_info = os.fstat(source_fd)
+        in_use = _in_use(source_fd, source)
         digest, size = hash_fd(source_fd)
         dir_fd = _open_destination_directory(destination.parent, allowed_roots)
 
@@ -536,6 +572,8 @@ def safe_move(
                                 source_info,
                                 final,
                                 existing,
+                                source_fd=source_fd,
+                                in_use=in_use,
                                 dir_fd=dir_fd,
                             ),
                         )
@@ -560,6 +598,7 @@ def safe_move(
                     dir_fd=dir_fd,
                     same_device=same_device,
                     source_info=source_info,
+                    refuse_copy=None if copy_if_in_use else in_use,
                     announce=partial(_announce, on_claim, final),
                 )
                 if created is None:
@@ -571,6 +610,7 @@ def safe_move(
                 # link does not look like one.  Those are verified like copies.
                 placed = _existing_entry(candidate, dir_fd) or created
                 linked = os.path.samestat(placed, source_info)
+                copied = not os.path.samestat(created, source_info)
 
                 # Durability of the *name*, not the content: the entry is what
                 # a crash from here on must find.  It can still fail — EIO, or
@@ -601,9 +641,11 @@ def safe_move(
                             confirm_removable,
                             source,
                             # Linking changed the source's own ctime.
-                            created if os.path.samestat(created, source_info) else source_info,
+                            source_info if copied else created,
                             final,
                             placed,
+                            source_fd=source_fd if copied else None,
+                            in_use=in_use if copied else None,
                             dir_fd=dir_fd,
                         ),
                     )
@@ -634,6 +676,15 @@ def safe_move(
         os.close(source_fd)
 
 
+def _in_use(source_fd: int, source: Path) -> SourceInUseError | None:
+    """Why the source cannot be replaced by a copy of what it holds now, if so."""
+    try:
+        with no_writers(source_fd, source):
+            return None
+    except SourceInUseError as exc:
+        return exc
+
+
 def _announce(
     on_claim: Callable[[MoveClaim], None] | None, final: Path, about_to_place: os.stat_result
 ) -> None:
@@ -648,13 +699,14 @@ def _place(
     dir_fd: int,
     same_device: bool,
     source_info: os.stat_result,
+    refuse_copy: SourceInUseError | None,
     announce: Callable[[os.stat_result], None],
 ) -> os.stat_result | None:
     """Put the source's content at `dir_fd/candidate`, and return the file used.
 
     Returns `None` if the name was taken between the check and the attempt,
     which means the caller should try the next candidate.  Raises on anything
-    else.
+    else, and raises `refuse_copy`, if given, when a link is not possible.
 
     `announce` is told which file is about to get the name, right before it
     does.  A copy is therefore finished first: until it exists there is nothing
@@ -675,6 +727,8 @@ def _place(
         else:
             return os.fstat(source_fd)
 
+    if refuse_copy is not None:
+        raise refuse_copy
     temp_name, copied = _copy_to_temp(
         source_fd, dir_fd, source_info.st_mode, source_info.st_mtime_ns
     )
