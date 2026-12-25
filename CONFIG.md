@@ -174,7 +174,9 @@ download or configure, and it goes by the slug. Either name works:
 
 A category under any other slug is filled by your rules, or by a model. A document
 whose words point two ways, or not clearly enough, goes to triage, or to the model if
-you turned one on. `ordo explain <id>` names the words that decided.
+you turned one on. A heading of one everyday word, such as "Invoice" or "Contrato",
+counts for little: the rest of the page has to say the same. `ordo explain <id>` names
+the words that decided.
 
 The words are looked for in the first `[extract] max_chars` characters. A scanned PDF
 has none until it goes through OCR, which can take up to `[extract] timeout_seconds`

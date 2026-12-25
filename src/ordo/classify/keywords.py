@@ -7,8 +7,11 @@ milliseconds, on this machine, with nothing to install.
 A wrong folder costs a person more than a file waiting in triage, so everything here leans
 towards saying nothing:
 
-* **One word never decides.**  A category needs a title and something to back it, or some
-  phrases that hardly appear anywhere else.  Any number of ordinary words proves nothing.
+* **One word never decides.**  A category needs a title or a phrase that hardly appears
+  anywhere else, and several more words to back it.  Any number of ordinary words proves
+  nothing.
+* **A title of one word is an ordinary word.**  "Bill" and "Contrato" head invoices and
+  leases, and also laws, news and people.  "Contrato de locação" heads a lease.
 * **A title only counts as a title.**  "Contrato de locação" heading a page names the
   document.  The same words in the middle of a sentence are a mention.
 * **Close calls are not calls.**  When a second category has half the evidence of the first,
@@ -48,14 +51,12 @@ SLUGS: Final[dict[str, str]] = {
     "reading": "leitura",
 }
 
-#: What a title is worth.  More than any other phrase, and still not enough alone.
+#: What a title of two words or more is worth.  One of a single word is worth `_USUAL`.
 _TITLE: Final = 3
 _STRONG: Final = 2
 _USUAL: Final = 1
-#: The least evidence that files a document.
-_ENOUGH: Final = 4
-#: The same, when all but one of the phrases are ordinary ones.
-_ENOUGH_WITH_ONE: Final = 6
+#: The least evidence that files a document: a title is only half of it.
+_ENOUGH: Final = 6
 #: How many times the evidence of the second category the first one needs.
 _MARGIN: Final = 2
 #: Titles are looked for this far into the text.  Below it, a heading names a section.
@@ -73,6 +74,7 @@ class _Words:
     """The phrases that point at one category."""
 
     #: Name the document.  Count only near the top, on a short line, starting with a capital.
+    #: Worth three, or one when it is a single word.
     titles: tuple[str, ...]
     #: Hardly appear in any other kind of document.  Worth two.
     strong: tuple[str, ...]
@@ -556,17 +558,9 @@ def read_words(text: str) -> Verdict | None:
     ranked = sorted(found, key=lambda one: sum(found[one].values()), reverse=True)
     first, second = (sum(found[one].values()) for one in ranked[:2])
     evidence = found[ranked[0]]
-    if not _settles(evidence) or first < _ENOUGH or first < _MARGIN * second:
+    if first < _ENOUGH or first < _MARGIN * second or max(evidence.values()) == _USUAL:
         return None
     return Verdict(ranked[0], tuple(sorted(evidence, key=lambda one: -evidence[one])))
-
-
-def _settles(evidence: Mapping[str, int]) -> bool:
-    """Whether there is a title with something to back it, or enough strong phrases."""
-    telling = [weight for weight in evidence.values() if weight >= _STRONG]
-    if len(telling) == 1 and _TITLE not in telling:
-        return sum(evidence.values()) >= _ENOUGH_WITH_ONE
-    return bool(telling) and len(evidence) > 1
 
 
 def declared_slugs(config: Config) -> Mapping[str, str]:
@@ -614,7 +608,8 @@ class _Page:
         # One title, the longest.  A page that says "Contrato" twice is not twice a contract.
         titled = [title for title in words.titles if _phrase(title) in self.titles]
         if titled:
-            found[max(titled, key=len)] = _TITLE
+            title = max(titled, key=len)
+            found[title] = _TITLE if " " in _phrase(title) else _USUAL
         for weight, phrases in ((_STRONG, words.strong), (_USUAL, words.usual)):
             for phrase in sorted(filter(self.says, phrases), key=len, reverse=True):
                 if not _within(phrase, found):

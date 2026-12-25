@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from ordo.classify.keywords import read_words
+from ordo.classify.keywords import _WORDS, read_words
 
 FILED = {
     "nfce": (
@@ -127,11 +127,100 @@ FILED = {
         "GUIA RÁPIDO\nRoteador sem fio\nConteúdo da embalagem: roteador, fonte, cabo\n"
         "1. Ligue a fonte na tomada.\n2. Aperte o botão WPS.\n",
     ),
+    "fatura, one word": (
+        "bills",
+        "FATURA\nCliente: Fulano de Tal\nVencimento 10/05/2024\nTotal a pagar R$ 90,00\n"
+        "Após o vencimento, multa de 2% e juros de 1% ao mês.\n",
+    ),
+    "contrato, one word": (
+        "contracts",
+        "CONTRATO\nCONTRATANTE: Fulano. CONTRATADA: Oficina Modelo.\n"
+        "Cláusula 1. Do objeto: conserto de um portão.\nCláusula 2. Vigência de 30 dias.\n",
+    ),
+    "invoice, one word": (
+        "bills",
+        "INVOICE\nBill to: Example Ltd\nInvoice number 118\nPayment terms: 30 days\n"
+        "Amount due 240.00\n",
+    ),
+    "lease, one word": (
+        "contracts",
+        "LEASE\nThis lease is made between the Landlord and the Tenant.\n"
+        "The Tenant shall pay the rent on the first day of each month.\n",
+    ),
     "thesis": (
         "reading",
         "UNIVERSIDADE MODELO\nPrograma de pós-graduação em História\nDISSERTAÇÃO DE MESTRADO\n"
         "Orientador: Fulano\nRESUMO\nEste trabalho estuda feiras livres.\n",
     ),
+}
+
+#: One everyday word as the heading, and ordinary words below it.  Each was filed once.
+ONE_WORD_HEADING = {
+    "contrato, esporte": (
+        "Contrato\nO clube anunciou que o atacante assinou até 2027, sem multa.\n"
+    ),
+    "contrato, notícia": (
+        "Contrato\nO sindicato aprovou a proposta. A vigência é de um ano e o empregado ganha "
+        "folga.\n"
+    ),
+    "fatura, verbete": (
+        "Fatura\nA palavra vem do latim. O vencimento era o dia da colheita e a multa era paga "
+        "em grãos.\n"
+    ),
+    "boleto, aula": (
+        "Boleto\nAprenda a emitir. O cliente recebe o código de barras e paga até o vencimento.\n"
+    ),
+    "recibo, conto": (
+        "Recibo\nEle guardou o dinheiro, olhou a origem e o destino do bilhete e chorou.\n"
+    ),
+    "extrato, receita": "Extrato\nDe tomate, uma lata. Use o crédito do cupom na próxima compra.\n",
+    "iptu, notícia": (
+        "IPTU\nPrefeitura adia o vencimento. Quem atrasar paga multa, disse o secretário.\n"
+    ),
+    "passaporte, dicas": (
+        "Passaporte\nDicas de viagem. Confira a validade e a nacionalidade do visto.\n"
+    ),
+    "bill, law": (
+        "Bill\nAn Act to amend the schools code. The report is due on the first day of March.\n"
+    ),
+    "bill, name": "Bill\nHe was born in Ohio in 1952. In due course he became a teacher.\n",
+    "invoice, article": (
+        "Invoice\nHow we built a parser. The hard part was finding the due date and the account "
+        "number on each page.\n"
+    ),
+    "statement, speech": (
+        "Statement\nThe company regrets the error. Deposits are safe, the board said, and "
+        "savings are not affected.\n"
+    ),
+    "receipt, poem": (
+        "Receipt\nYou kept the change, I kept the cash, and nobody said thank you.\n"
+    ),
+    "agreement, news": (
+        "Agreement\nThe two teams reached one last night. The parties shook hands and the "
+        "employer smiled.\n"
+    ),
+    "lease, news": (
+        "Lease\nThe village pub has a new one. The tenant is happy with the notice period.\n"
+    ),
+    "passport, travel": (
+        "Passport\nWhat to pack. Check the date of issue and your date of birth before you "
+        "travel.\n"
+    ),
+    "abstract, art": "Abstract\nArt for children. This article shows how to paint with sponges.\n",
+}
+
+#: A longer title names a document better, and one more ordinary word is still too little.
+LONG_HEADING = {
+    "simples nacional": "Simples Nacional\nO vencimento foi adiado, disse a Receita.\n",
+    "contrato de trabalho": (
+        "Contrato de trabalho\nO que muda com a nova lei. O empregado pode pedir folga.\n"
+    ),
+    "comprovante": (
+        "Comprovante de pagamento\nComo guardar os seus. O dinheiro some, o papel fica.\n"
+    ),
+    "bank statement": "Bank statement\nHow to read yours. Look at the balance first.\n",
+    "terms": "Terms of service\nWhy nobody reads them, and what users shall do about it.\n",
+    "order": "Order confirmation\nHow to write one your customers read. Say thank you.\n",
 }
 
 LEFT = {
@@ -258,3 +347,28 @@ def test_a_document_its_words_settle(name: str) -> None:
 def test_a_document_that_belongs_nowhere_or_is_in_doubt(name: str) -> None:
     verdict = read_words(LEFT[name])
     assert verdict is None, f"filed as {verdict.category}: {verdict.detail}"
+
+
+@pytest.mark.parametrize("text", ONE_WORD_HEADING.values(), ids=ONE_WORD_HEADING)
+def test_a_heading_of_one_word_needs_more_than_ordinary_words(text: str) -> None:
+    verdict = read_words(text)
+    assert verdict is None, f"filed as {verdict.category}: {verdict.detail}"
+
+
+@pytest.mark.parametrize("text", LONG_HEADING.values(), ids=LONG_HEADING)
+def test_a_longer_heading_needs_more_than_one_ordinary_word(text: str) -> None:
+    verdict = read_words(text)
+    assert verdict is None, f"filed as {verdict.category}: {verdict.detail}"
+
+
+@pytest.mark.parametrize("category", _WORDS)
+def test_no_title_of_one_word_files_with_any_one_phrase(category: str) -> None:
+    """Every such title ordo knows, in both languages, with every phrase of its category."""
+    words = _WORDS[category]
+    titles = [title for title in words.titles if title.isalpha()]
+    assert titles or category == "manuals"
+    needed = words.needs[:1]
+    for title in titles:
+        for phrase in (*words.strong, *words.usual):
+            text = "\n".join((title, f"and so on, {phrase}, and so on", *needed))
+            assert read_words(text) is None, (title, phrase)
