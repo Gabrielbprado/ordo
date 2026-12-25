@@ -29,6 +29,10 @@ the reason. The model behind `neighbours = true` is held to the same rule,
 except that without a clear answer the resemblance step is skipped. For a second
 barrier on Ollama's side, start it with `OLLAMA_NO_CLOUD=1`.
 
+`remote` may also name a server on this computer. That server can pass the text
+on to another one, and ordo cannot tell: it sees the first server only. `ordo
+consent` and `ordo doctor` say so when the address is on this computer.
+
 For a remote provider, one request per file that no rule matched:
 
 | Sent | Not sent |
@@ -87,12 +91,17 @@ excerpt, in the filename and in the metadata.
 | `[EMAIL]` | E-mail address, with or without accents | Shape, in Latin, Greek or Cyrillic letters |
 | `[CEP]` | Postcode | Shape, hyphenated form only |
 | `[PIX]` | Random PIX key | UUID with `pix` nearby |
-| `[TOKEN]` | API key, JWT, secret | Issued prefix, JWT shape, or high entropy |
+| `[TOKEN]` | API key, JWT, secret | Issued prefix, JWT shape, high entropy, or the part before the `@` in a web address |
 
 The placeholder is typed on purpose. `[CNPJ]` tells the classifier the document
 cites a company registration — which is the signal that separates an invoice
 from a payslip — without disclosing which company. There is no numbering, so
 two occurrences of the same value are not linkable.
+
+Characters nobody can see, such as a zero-width space, are deleted before
+anything is looked for, so one inside a number or right next to it does not hide
+it. The file on disk keeps its name. Where `max_chars` would cut the excerpt in
+the middle of one of these values, the excerpt ends before that value instead.
 
 ### What it does not remove
 
