@@ -223,6 +223,8 @@ def test_no_pattern_backtracks_catastrophically() -> None:
         ("é" * 64 + "@") * 61,
         "é@" + "-" * 3998,
         ("é@" + ("é" * 63 + ".") * 4) * 15,
+        "4111 " * 800,
+        "GB82 WEST " * 400,
     ]
     started = time.monotonic()
     for text in hostile:

@@ -16,6 +16,7 @@ from typing import Literal
 import pytest
 
 from ordo.privacy.redaction import (
+    _IBAN_COUNTRIES,
     DEFAULT_DETECTORS,
     Detector,
     PlaceholderKind,
@@ -180,6 +181,108 @@ class TestWhatIsRemoved:
         """An e-mail needs a dot after the `@`, and a server name does not."""
         assert redactor.redact(f"ver {text} fim").text == f"ver {redacted} fim"
         assert redactor.redact(redactor.redact(text).text).text == redacted
+
+
+class TestNeighbours:
+    """A number, or a word in capitals, next to an identifier does not hide it."""
+
+    #: Invented, and valid by the arithmetic of each kind.
+    WRITTEN = (
+        CARD,
+        "4111111111111111",
+        "5555-5555-5555-4444",
+        "2221 0000 0000 0009",
+        "3530 1113 3330 0000",
+        "3782 822463 10005",
+        "378282246310005",
+        "3056 930902 5904",
+        "6200 0000 0000 0000 000",
+        IBAN,
+        "GB82WEST12345698765432",
+        "BE71 0961 2345 6769",
+        "PT50 0002 0123 1234 5678 9015 4",
+        CPF,
+        "529 982 247 25",
+        CNPJ,
+        "11 222 333 0001 81",
+        CNPJ_WITH_LETTERS,
+        "(11) 98765-4321",
+        "11 98765 4321",
+    )
+
+    BESIDE = ("7", "12", "123", "2024", "12/27", "123456", "123456789012", "A", "BIC", "NF12")
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            (f"{CARD} 12/27", "[CARD] 12/27"),
+            (f"{CARD} 12/27 123", "[CARD] 12/27 123"),
+            ("4111111111111111 123", "[CARD] 123"),
+            ("5555 5555 5555 4444\n12/27", "[CARD]\n12/27"),
+            ("3782 822463 10005 1234", "[CARD] 1234"),
+            ("2024 5555 5555 5555 4444", "2024 [CARD]"),
+            (f"{CARD} {CPF}", "[CARD] [CPF]"),
+            (f"{CPF} 5555 5555 5555 4444", "[CPF] [CARD]"),
+            (f"{CARD} 5555 5555 5555 4444", "[CARD] [CARD]"),
+            (f"{IBAN} BIC CGDIPTPL", "[IBAN] BIC CGDIPTPL"),
+            (f"NF12 {IBAN} BIC CGDIPTPL", "NF12 [IBAN] BIC CGDIPTPL"),
+            (f"te{IBAN}", "te[IBAN]"),
+            ("contaGB82WEST12345698765432fim", "conta[IBAN]fim"),
+            (f"NF12{IBAN} BIC", "NF12[IBAN] BIC"),
+            (f"200000000012 {CNPJ}", "200000000012 [CNPJ]"),
+        ],
+    )
+    def test_only_the_identifier_goes(
+        self, redactor: Redactor, *, text: str, expected: str
+    ) -> None:
+        assert redactor.redact(text).text == expected
+
+    @pytest.mark.parametrize("value", WRITTEN)
+    @pytest.mark.parametrize("separator", [" ", "\n", "\u00a0", "\t", "; "])
+    def test_no_part_of_it_is_left(self, redactor: Redactor, value: str, separator: str) -> None:
+        """What it is called may change: a neighbour can make a card of a CPF."""
+        for beside in self.BESIDE:
+            for text in (f"{beside}{separator}{value}", f"{value}{separator}{beside}"):
+                shown = redactor.redact(f"ref {text} fim").text
+                assert value[:4] not in shown, text
+                assert value[-4:] not in shown, text
+
+    def test_each_country_has_one_length(self) -> None:
+        countries = " ".join(_IBAN_COUNTRIES.values()).split()
+        assert len(countries) == len(set(countries))
+        assert all(re.fullmatch(r"[A-Z]{2}", country) for country in countries)
+        assert set(_IBAN_COUNTRIES) <= set(range(15, 35))
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            # Agrees with Luhn, but no issuer starts a card with these digits.
+            "lote 1234 5678 9012 3452 77",
+            # Inside a long row of groups, where one in ten agrees by chance.
+            f"chave {'0000 ' * 5}{CARD} {'0000 ' * 5}fim",
+            # Agrees with mod 97, but is not as long as an IBAN of its country.
+            "PT82 WEST 1234 5698 7654 32 BIC",
+        ],
+    )
+    def test_the_arithmetic_alone_is_not_enough_beside_other_numbers(
+        self, redactor: Redactor, text: str
+    ) -> None:
+        assert redactor.redact(text).total == 0
+
+    def test_few_rows_of_a_table_lose_a_number(self, redactor: Redactor) -> None:
+        """Most rows of numbers of four digits have nothing that looks like a card."""
+        numbers = [1000 + index * 2654435761 % 9000 for index in range(12_000)]
+        rows = [" ".join(map(str, numbers[at : at + 12])) for at in range(0, 12_000, 12)]
+        taken = sum(redactor.redact(row).total > 0 for row in rows)
+        assert taken < 300
+
+    @pytest.mark.parametrize("group", ["4111 ", "4111111111111112 ", "GB82 ", "WEST ", "A ", "1 "])
+    def test_a_long_run_of_groups_is_not_slow(self, redactor: Redactor, group: str) -> None:
+        """Processor time, so that a busy machine does not decide the result."""
+        text = group * (64_000 // len(group))
+        started = time.process_time()
+        redactor.redact(text)
+        assert time.process_time() - started < 3
 
 
 class TestWhatSurvives:
@@ -397,6 +500,7 @@ class TestSeams:
         ("CNPJ", "12.ABC.345/01DE-35"),
         ("CARD", "4222222222222"),
         ("CARD", " ".join("4000000000000000006")),
+        ("CARD", "3056 930902 5904"),
         ("IBAN", "NO9386011117947"),
         ("IBAN", " ".join(["GB16", *"A" * 30])),
         ("PHONE", "1132654321"),

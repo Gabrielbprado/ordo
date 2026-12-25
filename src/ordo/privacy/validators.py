@@ -177,9 +177,10 @@ def is_valid_iban(candidate: str) -> bool:
     """Whether `candidate` is an IBAN, by the mod-97 rule of ISO 13616.
 
     Length is checked only against the range every country falls in, not
-    against a per-country table.  A table would have to be maintained, and
-    mod-97 already rejects all but one in ninety-seven wrong strings — ample
-    for deciding whether a placeholder goes in.
+    against a per-country table: mod-97 already rejects all but one in
+    ninety-seven wrong strings, and a country missing from a table would not be
+    found at all.  Redaction has such a table, but only to know where an IBAN
+    ends when more letters or digits come after it.
     """
     compact = "".join(candidate.split()).replace("-", "").upper()
     if not _IBAN_MIN_LENGTH <= len(compact) <= _IBAN_MAX_LENGTH:
