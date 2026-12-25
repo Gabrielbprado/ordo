@@ -34,12 +34,23 @@ __all__ = [
     "shorten",
     "source_label",
     "state_style",
+    "styled",
     "warn",
     "warn_source_left",
     "warn_unfinished",
 ]
 
-console = Console()
+#: Prints every string exactly as it is.  Rich would otherwise read square
+#: brackets as style tags and `:name:` as an emoji, and most of what ordo prints
+#: was written by somebody else: file names, documents, a model's reasoning.
+#: `nota[final].txt` would lose its `[final]`, `pasta[/a].txt` would end the
+#: command in a traceback, and a document could restyle the very panel a person
+#: reads before approving a move.  Styles are given apart from the text instead,
+#: with `styled` or `Text`.
+#:
+#: This does not cover a prompt: rich reads the question of `Prompt` and
+#: `Confirm` as markup whatever the console says, unless it is a `Text`.
+console = Console(markup=False, emoji=False)
 
 #: How many file names a notice spells out before it only counts them.
 _NAMES_SHOWN = 5
@@ -81,19 +92,30 @@ def printable(text: str) -> str:
     return text.translate(_UNDECODABLE)
 
 
+def styled(*parts: str | tuple[str, str]) -> Text:
+    """A message out of plain strings and `(text, style)` pairs, all literal.
+
+    Numbers and paths are coloured as they are in a string that is printed on
+    its own.
+    """
+    text = Text.assemble(*parts)
+    highlighted = console.highlighter(text.plain)
+    highlighted.copy_styles(text)
+    return highlighted
+
+
 def error(message: str) -> None:
-    console.print(f"[bold red]error:[/bold red] {printable(message)}")
+    console.print(styled(("error:", "bold red"), f" {printable(message)}"))
 
 
 def warn(message: str) -> None:
-    console.print(f"[bold yellow]warning:[/bold yellow] {printable(message)}")
+    console.print(styled(("warning:", "bold yellow"), f" {printable(message)}"))
 
 
 def warn_source_left(path: Path, *, maybe_stuck: bool = False) -> None:
     """Say that a file is still at the path one was just moved away from.
 
     `maybe_stuck` adds that it may be there because it could not be removed.
-    `Text` for the path, which is a name somebody else chose.
     """
     stuck = ", or it could not be removed" if maybe_stuck else ""
     console.print(
@@ -178,13 +200,6 @@ def extraction_panel(outcome: ExtractionOutcome, outbound: Outbound | None = Non
     With `outbound`, the metadata is shown as it would leave the machine, and so
     is the file's name, on a row of its own: `file` stays the path that was
     asked about.
-
-    Every value that came from the file itself — the excerpt, the archive
-    member names, an EXIF field — is wrapped in `Text` rather than passed as a
-    string.  Rich interprets square brackets as markup, so a document
-    containing `[bold red]` would otherwise change how the rest of the output
-    renders.  That is a display bug and a spoofing vector at once, since the
-    content is exactly the part an attacker controls.
     """
     table = Table(show_header=False, box=None, pad_edge=False)
     table.add_column(style="dim", justify="right", no_wrap=True)
@@ -218,15 +233,7 @@ def extraction_panel(outcome: ExtractionOutcome, outbound: Outbound | None = Non
 
 
 def operations_table(records: list[OperationRecord], *, title: str | None = None) -> Table:
-    """Journal rows, one per line.
-
-    Filenames are wrapped in `Text` for the reason `extraction_panel` gives:
-    they came out of somebody else's download, `[bold red]fatura.pdf` is a
-    legal name on Linux, and Rich would read it as markup and recolour the rest
-    of the table.  `category` is not wrapped and does not need to be — it is a
-    slug the configuration validated, and the pattern it had to match cannot
-    contain a bracket.
-    """
+    """Journal rows, one per line."""
     table = Table(title=title, header_style="bold")
     table.add_column("id", justify="right", no_wrap=True)
     table.add_column("state", no_wrap=True)

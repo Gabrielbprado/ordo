@@ -449,6 +449,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   This also means some records are kept for longer than before. `ordo purge
   --older-than` and `ordo doctor` go by the same date.
   ([#60](https://github.com/Gabrielbprado/ordo/issues/60))
+- **Names with square brackets are shown as they are.** `ordo run` showed
+  `relatorio[final].txt` as `relatorio.txt`, and a path such as
+  `pasta[/a].png` ended several commands in a traceback; `ordo scan --apply`
+  did that after moving the files. Brackets, and names such as `:smile:`, are
+  no longer read as formatting anywhere: not in a file name, an error message
+  or what a model wrote.
+  ([#58](https://github.com/Gabrielbprado/ordo/issues/58))
 - **`ordo doctor` tells its own file from an identical one.** If a move is
   interrupted and the same document is then saved under the destination's name
   by you or another program, `ordo doctor` leaves both files where they are,

@@ -18,6 +18,7 @@ from ordo.cli.render import (
     printable,
     shorten,
     state_style,
+    styled,
     warn,
     warn_source_left,
     warn_unfinished,
@@ -103,24 +104,33 @@ def run_command(context: AppContext, path: Path, *, dry_run: bool, force: bool =
         raise typer.Exit(code=1)
     if result.moved:
         verb = "de-duplicated" if result.deduplicated else "moved"
-        console.print(f"[green]✓[/green] {verb} → {shorten(result.record.final_path)}")
+        console.print(styled(("✓", "green"), f" {verb} → {shorten(result.record.final_path)}"))
         if result.source_left:
             warn_source_left(result.record.source_path)
     elif result.already_in_place:
         console.print(
-            f"[dim]already in place[/dim] {shorten(result.record.final_path)}; nothing was moved."
+            styled(
+                ("already in place", "dim"),
+                f" {shorten(result.record.final_path)}; nothing was moved.",
+            )
         )
     elif config.mode == "shadow":
         console.print(
-            f"[cyan]shadow[/cyan] nothing moved; recorded as operation #{result.record.id}"
+            styled(
+                ("shadow", "cyan"),
+                f" nothing moved; recorded as operation #{result.record.id}",
+            )
         )
     elif result.was_declined:
         # Without this branch a standing rejection falls through to "awaiting
         # approval" below, which is a lie: nothing was queued and nothing will
         # be until the file or its destination changes.
         console.print(
-            f"[dim]declined[/dim] you rejected this exact move earlier "
-            f"(operation #{result.record.id}); nothing was queued."
+            styled(
+                ("declined", "dim"),
+                " you rejected this exact move earlier "
+                f"(operation #{result.record.id}); nothing was queued.",
+            )
         )
         console.print(
             Text(
@@ -129,7 +139,7 @@ def run_command(context: AppContext, path: Path, *, dry_run: bool, force: bool =
             )
         )
     else:
-        console.print(f"[yellow]awaiting approval[/yellow] operation #{result.record.id}")
+        console.print(styled(("awaiting approval", "yellow"), f" operation #{result.record.id}"))
         console.print(Text("Run `ordo review` to approve it.", style="dim"))
 
 
@@ -298,8 +308,11 @@ def _print_next_step(
     """
     if not apply:
         console.print(
-            "\nNothing was moved. Review the plan above and, if it is right, run "
-            f"[bold]ordo scan {shorten(directory)} --apply[/bold]."
+            styled(
+                "\nNothing was moved. Review the plan above and, if it is right, run ",
+                (f"ordo scan {shorten(directory)} --apply", "bold"),
+                ".",
+            )
         )
     elif config.mode == "shadow":
         # `--apply` means "use the configured mode", not "move regardless" — a
@@ -308,9 +321,14 @@ def _print_next_step(
         # nothing moved and nothing said is a dead end, and it is the first
         # thing a new user does.
         console.print(
-            "\n[yellow]Nothing was moved:[/yellow] your configuration is still in "
-            "[bold]shadow[/bold] mode, which records decisions and carries none of "
-            "them out. --apply follows that setting rather than overriding it."
+            styled(
+                "\n",
+                ("Nothing was moved:", "yellow"),
+                " your configuration is still in ",
+                ("shadow", "bold"),
+                " mode, which records decisions and carries none of "
+                "them out. --apply follows that setting rather than overriding it.",
+            )
         )
         console.print(
             Text(
@@ -322,9 +340,15 @@ def _print_next_step(
         )
     elif config.mode == "assisted" and queued:
         console.print(
-            f"\n[yellow]Nothing was moved yet:[/yellow] your configuration is in "
-            f"[bold]assisted[/bold] mode, so the {queued} move(s) above are waiting for "
-            "you. Run [bold]ordo review[/bold] to work through them."
+            styled(
+                "\n",
+                ("Nothing was moved yet:", "yellow"),
+                " your configuration is in ",
+                ("assisted", "bold"),
+                f" mode, so the {queued} move(s) above are waiting for you. Run ",
+                ("ordo review", "bold"),
+                " to work through them.",
+            )
         )
 
     if declined:
@@ -363,12 +387,7 @@ def _print_scan(
     left: list[Path],
     unfinished: list[str],
 ) -> None:
-    """The plan, one row per file.
-
-    The filename and the destination are wrapped in `Text`: they come from a
-    directory somebody else filled, and Rich would read `[bold red]nota.pdf` as
-    markup.  Same rule as `extraction_panel`, same reason.
-    """
+    """The plan, one row per file."""
     if not rows and not unfinished:
         warn(f"no eligible files in {shorten(directory)}")
     if rows:
@@ -385,11 +404,11 @@ def _print_scan(
         summary = ", ".join(f"{count} {code}" for code, count in sorted(skipped.items()))
         console.print(Text(f"skipped: {summary}", style="dim"))
     if applied:
-        console.print(f"[green]{applied} moved[/green]")
+        console.print(styled((f"{applied} moved", "green")))
     if in_place:
-        console.print(f"[dim]{in_place} already in place[/dim]")
+        console.print(styled((f"{in_place} already in place", "dim")))
     if failures:
-        console.print(f"[red]{failures} failed[/red]")
+        console.print(styled((f"{failures} failed", "red")))
     for path in left:
         warn_source_left(path)
     if unfinished:
@@ -410,7 +429,12 @@ def _apply_retention(context: AppContext, config: Config) -> None:
     if report is None:
         return
     console.print(
-        f"[dim]retention: removed {report.operations} operation(s) and "
-        f"{report.classifications} remembered classification(s) "
-        f"older than {config.journal.retention_days} days[/dim]"
+        styled(
+            (
+                f"retention: removed {report.operations} operation(s) and "
+                f"{report.classifications} remembered classification(s) "
+                f"older than {config.journal.retention_days} days",
+                "dim",
+            )
+        )
     )
