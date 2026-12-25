@@ -438,6 +438,23 @@ class TestTheKeyboard:
         assert not window.busy
         assert window.folder.text() == ""
 
+    def test_it_opens_when_a_watched_folder_may_not_be_looked_at(
+        self, window: PlanWindow, home: Path
+    ) -> None:
+        closed = home / "closed"
+        (closed / "Downloads").mkdir(parents=True)
+        edit_config(home, ('path = "~/Downloads"', 'path = "~/closed/Downloads"'))
+        closed.chmod(0)
+        try:
+            QTest.keyClick(window, Qt.Key.Key_F, Qt.KeyboardModifier.AltModifier)
+            until(lambda: bool(window.findChildren(QFileDialog)))
+            dialog = window.findChildren(QFileDialog)[0]
+            until(dialog.isVisible)
+            assert dialog.directory().absolutePath() == str(home)
+            dialog.reject()
+        finally:
+            closed.chmod(0o700)
+
 
 #: Opens the window as `ordo gui` does.  `{first}` runs once it is on the screen.
 PROGRAM = """
@@ -485,6 +502,29 @@ class TestTheProgram:
             out, err = program.communicate(timeout=60)
         assert program.returncode == 0, out + err
         assert "Traceback" not in err
+
+    @pytest.mark.parametrize("apart", [0.0, 0.3, 2.0])
+    def test_a_second_ctrl_c_stops_at_once(self, home: Path, apart: float) -> None:
+        """Before and after the message about the file, and with no traceback."""
+        invented(home)
+        first = (
+            'plan.plan_file = lambda path, **_: (print("ready", flush=True), time.sleep(20)); '
+            'shown.show_plan(Path.home() / "Downloads")'
+        )
+        with opened(first) as program:
+            assert program.stdout is not None
+            assert program.stdout.readline() == "ready\n"
+            started = time.monotonic()
+            program.send_signal(signal.SIGINT)
+            time.sleep(apart)
+            # Two that arrive together count as one, so press until it is over.
+            while program.poll() is None and time.monotonic() - started < 15:
+                program.send_signal(signal.SIGINT)
+                time.sleep(0.2)
+            out, err = program.communicate(timeout=60)
+        assert program.returncode == -signal.SIGINT, out + err
+        assert "Traceback" not in err
+        assert "QThread" not in err
 
     def test_closing_in_the_middle_waits_for_the_file_and_says_so(self, home: Path) -> None:
         invented(home)

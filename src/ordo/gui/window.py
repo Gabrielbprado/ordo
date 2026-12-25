@@ -14,6 +14,7 @@ plain text, there are no tooltips, and all text goes through `plain` first.
 from __future__ import annotations
 
 import locale
+import os
 import signal
 import socket
 import time
@@ -226,7 +227,8 @@ class PlanWindow(QWidget):
 
     def _start_folder(self) -> Path:
         watched = [folder.path for folder in self._context.config.watch]
-        return next((path for path in watched if path.is_dir()), Path.home())
+        # `Path.is_dir` raises for a folder it may not look at, before Python 3.14.
+        return next((path for path in watched if os.path.isdir(path)), Path.home())  # noqa: PTH112
 
     def _picked(self, name: str) -> None:
         if name:
@@ -414,10 +416,11 @@ def run_window(context: AppContext) -> int:
     window.show()
     with _closing_on_interrupt(app):
         code = int(app.exec())
-    if not window.wait(_QUIET_CLOSE_MS):
-        # From here on Ctrl+C ends the process, as it does for most programs.
+        # From here on Ctrl+C ends the process.  An exception instead would leave
+        # with the thread still running, and Qt aborts on that.
         signal.signal(signal.SIGINT, signal.SIG_DFL)
-        warn("ordo is finishing the file it was reading. Press Ctrl+C to stop now.")
-        while not window.wait(_QUIET_CLOSE_MS):
-            pass
+        if not window.wait(_QUIET_CLOSE_MS):
+            warn("ordo is finishing the file it was reading. Press Ctrl+C to stop now.")
+            while not window.wait(_QUIET_CLOSE_MS):
+                pass
     return code
