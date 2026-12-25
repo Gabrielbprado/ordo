@@ -61,12 +61,26 @@ time. The daemon that watches folders continuously is what remains of phase 5.
 
 ## Quickstart
 
+To install, ordo needs `git` and either `pipx` or `uv`. On Ubuntu 24.04:
+
+```bash
+sudo apt update && sudo apt install git pipx
+pipx ensurepath
+pipx install git+https://github.com/Gabrielbprado/ordo
+```
+
+Then open a new terminal, where `ordo` is found.
+
+If you already have `uv`, use this instead of `pipx`:
+`uv tool install git+https://github.com/Gabrielbprado/ordo`.
+
+**`ordo: command not found`?** Open another terminal. If that is not enough, log
+out of your session and back in.
+
 This project is not on PyPI yet: its name there will be `ordo-files`, because
 the `ordo` you would find today is an unrelated project.
 
 ```bash
-uv tool install git+https://github.com/Gabrielbprado/ordo
-# or: pipx install git+https://github.com/Gabrielbprado/ordo
 ordo init                 # wizard: detects your folders, writes a commented config
 ordo doctor               # checks dependencies, permissions and configuration
 ordo scan ~/Downloads     # shows the whole plan; moves nothing without --apply
@@ -85,14 +99,18 @@ ordo stats                # which layer is doing the work
 
 Prefer a window? `ordo gui` opens one where you pick a folder and see the same
 plan as `ordo scan`: each file, its new name, where it would go and why. It only
-shows the plan: there is no button that moves a file. The window needs Qt, which
-a normal install does not bring:
+shows the plan: there is no button that moves a file. The window is optional and
+needs Qt, which a normal install does not bring: with `pipx` on Ubuntu 24.04,
+ordo takes 27 MB on disk without the window and 275 MB with it.
 
 ```bash
-uv tool install "ordo-files[gui] @ git+https://github.com/Gabrielbprado/ordo"
-# or: pipx install --force "ordo-files[gui] @ git+https://github.com/Gabrielbprado/ordo"
+# --force adds the window to the ordo you installed above; from scratch, leave it out
+pipx install --force "ordo-files[gui] @ git+https://github.com/Gabrielbprado/ordo"
+# or: uv tool install "ordo-files[gui] @ git+https://github.com/Gabrielbprado/ordo"
 ordo gui
 ```
+
+On X11 only, the window also needs `libxcb-cursor0`: `sudo apt install libxcb-cursor0`.
 
 Or, if you would rather be asked first — set `mode = "assisted"`:
 
