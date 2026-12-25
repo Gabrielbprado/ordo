@@ -36,6 +36,9 @@ an unsorted one.
 
 - `ordo watch`, which files downloads as they finish. Target when idle: at most
   80 MB of RAM and close to 0% CPU
+- An optional window, for anyone who prefers it to the terminal: see the plan, approve
+  or reject each move, and undo ([#25](https://github.com/Gabrielbprado/ordo/issues/25)).
+  Installing ordo for the terminal brings none of it
 - Packages, documentation and a short demo
 - The first release
 
@@ -46,7 +49,7 @@ Fedora, the resource targets are measured and met, and no known bug can lose a f
 
 ## Not planned
 
-A graphical interface, macOS, a cloud service, or an autonomous agent that moves files.
+macOS, a cloud service, or an autonomous agent that moves files.
 
 ## What every change has to respect
 
