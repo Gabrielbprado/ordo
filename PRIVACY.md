@@ -189,9 +189,11 @@ reconcile, then purge.
 | The consent record | Purge erases what ordo knows about your documents; withdrawing permission is `ordo consent --revoke` |
 | `config.toml` | Your categories and destinations, which you wrote |
 
-Retention runs on its own: finished operations older than `[journal]
-retention_days` (180) are removed by `ordo run`, `ordo scan` and `ordo doctor`.
-Never by a command that only reads.
+Retention runs on its own: operations that finished more than `[journal]
+retention_days` (180) ago are removed by `ordo run`, `ordo scan` and `ordo
+doctor`. Never by a command that only reads. The days count from when the file
+was moved, or from when you undid or rejected the move. Without such a date,
+they count from when the operation was recorded.
 
 ## Taking a copy
 

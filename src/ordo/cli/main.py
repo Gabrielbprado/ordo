@@ -245,7 +245,7 @@ def purge(
     ] = False,
     older_than: Annotated[
         int | None,
-        typer.Option("--older-than", help="Erase finished operations older than N days."),
+        typer.Option("--older-than", help="Erase operations that finished more than N days ago."),
     ] = None,
     yes: Annotated[bool, typer.Option("--yes", "-y", help="Do not ask for confirmation.")] = False,
 ) -> None:
