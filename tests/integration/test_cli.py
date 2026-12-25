@@ -17,12 +17,11 @@ import pytest
 from typer.testing import CliRunner
 
 from ordo import __version__
-from ordo.cli.commands import organize
 from ordo.cli.main import app, main
 from ordo.config.models import WatchFolder
 from ordo.errors import FileSystemError
 from ordo.journal.store import Journal, PlannedOperation
-from ordo.pipeline.planner import PreviewOutcome
+from ordo.pipeline.planner import PreviewOutcome, preview_operation
 from ordo.pipeline.router import SkipReason, should_consider
 
 runner = CliRunner()
@@ -519,7 +518,6 @@ class TestScanPlanOutcomes:
         downloads = home / "Downloads"
         (downloads / "a.png").write_text("primeira", encoding="utf-8")
         (downloads / "b.png").write_text("segunda", encoding="utf-8")
-        real_preview = organize.preview_operation
 
         def failing_preview(
             operation: PlannedOperation,
@@ -528,7 +526,7 @@ class TestScanPlanOutcomes:
         ) -> PreviewOutcome:
             if operation.source_path.name == "b.png":
                 raise FileSystemError("no free name")
-            return real_preview(operation, occupied=occupied)
+            return preview_operation(operation, occupied=occupied)
 
         monkeypatch.setattr("ordo.cli.commands.organize.preview_operation", failing_preview)
 
