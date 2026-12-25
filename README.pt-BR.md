@@ -19,9 +19,10 @@ fato caem no disco é tomada por código determinístico, auditável e reversív
 Em desenvolvimento inicial. **As fases 1 a 4 estão prontas, e metade da fase
 5.** O ordo organiza arquivos pelas regras que você escrever, registra cada
 decisão e reverte qualquer uma delas; separa documentos comuns, em português e em
-inglês, pelas palavras que estão neles, sem baixar modelo; lê um trecho limitado e higienizado de um
-PDF, de um documento, de um arquivo comprimido ou dos metadados de uma foto;
-consegue perguntar a um modelo onde um arquivo pertence quando nem uma regra nem
+inglês, pelas palavras que estão neles, sem baixar modelo, e deixa os recibos na
+triagem, porque uma conta não paga arquivada como recibo é uma conta esquecida;
+lê um trecho limitado e higienizado de um PDF, de um documento, de um arquivo
+comprimido ou dos metadados de uma foto; consegue perguntar a um modelo onde um arquivo pertence quando nem uma regra nem
 essas palavras decidiram; retira dados pessoais de tudo que sai da máquina — coisa que ele não faz
 sem o seu consentimento gravado; e consegue enfileirar cada movimentação para a
 sua aprovação, uma de cada vez. O daemon que vigia pastas continuamente é o que

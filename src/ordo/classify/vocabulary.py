@@ -17,18 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final
 
-__all__ = [
-    "CATEGORIES",
-    "NEITHER",
-    "NOT_YET",
-    "OF_A_SHOP",
-    "ORDERS",
-    "PLAIN",
-    "PROOFS",
-    "SCHEDULED",
-    "UNPAID",
-    "Words",
-]
+__all__ = ["CATEGORIES", "NEITHER", "NOT_YET", "ORDERS", "PROOFS", "SCHEDULED", "Words"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,10 +39,6 @@ class Words:
 def _phrases(written: str) -> tuple[str, ...]:
     """The phrases of a block, which `|` separates."""
     return tuple(" ".join(phrase.split()) for phrase in written.split("|"))
-
-
-def _words(written: str) -> frozenset[str]:
-    return frozenset(written.split())
 
 
 #: What a line of instructions begins with.
@@ -100,104 +85,6 @@ SCHEDULED: Final = _phrases("""
     agendamento efetuado | agendamento realizado | pagamento agendado |
     pagamento foi agendado | payment is scheduled | payment scheduled | scheduled payment |
     you scheduled a payment
-""")
-
-#: What only a payment that is missing, late, waiting, refused or undone is called.  Every
-#: entry is the part of a word that its forms share, or two words without the space.  They are
-#: looked for in the bare letters of the page, with a few of them misread.
-UNPAID: Final = _phrases("""
-    agendad | agendament | programad | aguardando | pendente | pendencia | emprocessamento |
-    emanalise | previstopara | dataprevista | previsaodepagamento | avencer | proximaparcela |
-    scheduled | pending | awaiting | processing | inprogress | onhold | upcoming | nextpayment |
-    recusad | negada | negado | rejeitad | insuficiente | invalidad | falhano | falhana |
-    falhou | houveumerro | expirad | bloquead | suspens | declined | refused | rejected |
-    denied | failed | failure | unsuccessful | insufficient | notenough | expired | cancelad |
-    cancelament | estornad | estorno | devolvid | revertid | contestad | cancelled | canceled |
-    reversed | reversal | returned | refunded | voided | bounced | chargeback | disputed |
-    aberto | devedor | ematraso | atrasad | inadimplen | restante | parcial | vencida |
-    outstanding | unpaid | overdue | pastdue | stillopen | falta | emsucesso | naopag | naofoi |
-    naorealiz | naoefetu | notpaid | stillowe | stilldue | youowe | remaining | partial |
-    anulad | annulled | incorret | incorrect | wrong | indisponive | unavailable | interromp |
-    interrupted | excedid | exceeded | naolocaliz | notfound | semfundo | nofunds | rascunho |
-    simulacao | copyforpayment
-""")
-
-#: The words a proof of payment is written with, folded.  Any other word in small letters may be
-#: a way to say "not paid" that is not listed above, or one that is, badly scanned.
-PLAIN: Final = _words("""
-    a o as os e de da do das dos em no na nos nas ao aos por pelo pela para com um uma ou que se
-    seu sua este esta esse essa foi ja aqui via conta contas agencia banco bancos corrente poupanca
-    cliente clientes nome razao social cpf cnpj data dia dias hora horario valor total pago paga
-    pagos pagas pagar pagador recebedor beneficiario favorecido cedente sacado contribuinte
-    pagamento pagamentos comprovante comprovantes recibo numero codigo barras controle operacao
-    transacao transferencia autenticacao mecanica bancaria bancario eletronico eletronica debito
-    debitada debitado credito cartao dinheiro boleto boletos titulo titulos documento documentos
-    referente referencia competencia mes ano periodo apuracao exercicio vencimento multa multas
-    juros mora desconto abatimento acrescimo acrescimos deducoes outros outras encargos principal
-    receita federal estadual municipal nacional uniao tesouro imposto predial territorial urbano
-    taxa taxas tributo tributos aluguel condominio condominial cota unica parcela fundo reserva
-    rateio mensalidade luz agua aguas esgoto gas energia telefone internet consumo faturado metros
-    cubicos tarifa leitura anterior atual servico servicos emitido emissao realizado realizada
-    efetuado efetuada confirmado confirmada aprovado aprovada concluido concluida sucesso quitado
-    quitada quitados quitacao plena geral irrevogavel arrecadacao arrecadado arrecadadora
-    recolhimento recolhido recebi recebemos recebido recebimento cobrado importancia quantia reais
-    centavos mil cem cento assinatura local cidade estado rua avenida bairro apto bloco unidade
-    edificio central atendimento presente instituicao chave pix ted doc tipo origem destino
-    descricao detalhes situacao protocolo canal aplicativo caixa terminal liquidacao nao util
-    seguinte ocorrera caso consta sistemas abaixo gerado imovel enviado enviada pagou recebeu quem
-    ate fatura faturas consumidora presumido companhia certidao concessionaria secretaria
-    prefeitura convenio sefa sefaz serra sara hill mill informacoes espelho confirmacao consulta
-    auto autoatendimento hidrometro nosso nr darf gru iptu ipva r brl usd gbp eur imobiliaria
-    inscricao orgao gestora infracao original confirmamos obrigado id doacao doacoes doador doadora
-    contribuicao ajuda apoio causa entidade associacao compra compras pedido item itens produto
-    produtos quantidade qtd preco unitario unidades frete entrega entregue troco loja vendedor
-    comprador email site www http https br org viagem corrida motorista trajeto distancia
-    hospedagem diaria diarias hospede quarto hotel ingresso ingressos plano mensal anual escola
-    curso aula aulas aluno venda vendas nota fiscal auxiliar acesso natureza cupom danfe
-    estabelecimento aluna matricula musica ingles danca piano violao natacao consultas sessao
-    sessoes paciente medico medica odontologico reforma conserto reparo pecas mao obra limpeza
-    material materiais trabalho prestacao prestados guarde fins direito comprovacao clareza verdade
-    firmo firmamos assino declaro declaramos portador portadora inscrito inscrita situado situada
-    localizado localizada residencial comercial casa sala andar locador locadora locatario
-    locataria inquilino inquilina proprietario dou damos dando supra acima citado citada nada mais
-    reclamar sr sra mediante janeiro fevereiro marco abril maio junho julho agosto setembro outubro
-    novembro dezembro the an of for to from by on in at and or with your you we our us this that
-    has have been was is are it account number name date day time amount sum paid payment payments
-    payer payee received receipt receipts receiver recipient bank banking card cash check cheque
-    credit debit transfer transaction reference ref confirmation code method type status thank
-    thanks thankyou sent posted processed completed complete confirmed approved successful
-    successfully cleared due before bill bills invoice rent rental rented tax fee fees charge late
-    service address period billing reading previous present usage water sewer stormwater
-    electricity phone property parcel owner year assessed value installment instalment payable
-    balance permit plan review inspection application council band valuation subtotal vat terms net
-    premises flat hundred thousand ninety eighty seventy sixty fifty forty thirty twenty ten nine
-    eight seven six five four three two one pounds dollars cents ending online full details
-    signature office street road city donation donations donor gift gifts generous generosity
-    support charity charitable registered deductible goods exchange contribution contributions
-    organization organisation purposes records record keep copy print please contact questions help
-    visit website store shop app purchase purchased order ordered items description qty quantity
-    price unit each shipping delivery discount sales seller buyer customer uk trip ride fare tip
-    driver distance miles minutes booking booked guest nights night room ticket tickets
-    subscription membership member monthly annual month weekly week school course lesson lessons
-    class student tuition music guitar dance swimming training repair repairs parts labour labor
-    materials work job cleaning visa mastercard contactless sale sold shopping merchant authorised
-    authorized issued provided were services dated behalf amounts figure figures words sincerely
-    regards dear mr mrs ms dr january february march april may june july august september october
-    november december
-""")
-
-#: What the receipt of a shop has besides those, around the goods.
-OF_A_SHOP: Final = _words("""
-    consumidor identificado extrato sat ecf coo ccf gnf serie emitente destinatario remetente
-    consulte portal fazenda aproximado aproximados aproximacao lei impostos incidentes fonte ibpt
-    volte sempre preferencia operador operadora vendedora filial tel fone folha cep uf entrada
-    saida mercadoria mercadorias digitada nsu aut lote vista garantia meses trocas prazo sac
-    calculo adicionais dados cfop ncm endereco cashier register served operator change rewards
-    points loyalty savings saved returns within days accepted required policy open hours daily fax
-    come again soon nice great appreciate survey chance win feedback tell how did delivering
-    estimated deliver arriving arrives arrive shipped ship shipment tracking placed wrap sku reg
-    chip pin verified approval aid entry mode till trans charged free forma formas verificacao
-    prestador tomador discriminacao iss aliquota base retencao retencoes liquido
 """)
 
 CATEGORIES: Final[dict[str, Words]] = {

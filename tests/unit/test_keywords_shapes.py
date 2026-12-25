@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from ordo.classify.keywords import _Page, _repair, read_words
+from ordo.classify.keywords import _Page, _repair, _shapes, read_words
 from ordo.classify.vocabulary import CATEGORIES, NEITHER
 
 _BOLETO = "00190.00009 01234.567890 12345.678901 1 23450000012345"
@@ -27,6 +27,15 @@ def _phrases(text: str) -> tuple[str, ...]:
     verdict = read_words(text)
     assert verdict is not None, "left in triage"
     return verdict.phrases
+
+
+def _of_a_receipt(text: str) -> set[str]:
+    """What speaks for a receipt, which keeps the page out of the other categories."""
+    page = _Page.of(text)
+    found = {category: page.evidence(words) for category, words in CATEGORIES.items()}
+    _shapes(text, found)
+    assert _category(text) is None
+    return set(found["receipts"])
 
 
 BILL = "Vencimento 10/05/2024\nBeneficiário: Escola Modelo\nTotal a pagar R$ 90,00\n"
@@ -52,9 +61,9 @@ def test_a_line_of_a_table_is_not_a_heading() -> None:
 
 
 def test_the_beginning_of_a_sentence_is_not_a_heading() -> None:
-    heading = "Payment receipt\nAmount paid 49.00\nThank you\n"
-    sentence = heading.replace("receipt\n", "receipt means the slip a shop gives\n")
-    assert _category(heading) == "receipts"
+    heading = "Tax invoice\nAmount due 49.00\nDue date 14 April\n"
+    sentence = heading.replace("invoice\n", "invoice means the paper a shop gives\n")
+    assert _category(heading) == "bills"
     assert _category(sentence) is None
 
 
@@ -74,8 +83,8 @@ def test_the_digits_of_a_boleto_are_evidence(line: str) -> None:
 
 def test_a_payment_made_by_pix_prints_its_number() -> None:
     text = "Comprovante de Pix\nvalor R$ 20,00\nfavorecido Fulano\nCPF\n"
-    assert _category(text) is None
-    assert "Pix number" in _phrases(f"{text}ID {_PIX}\n")
+    assert "Pix number" not in _of_a_receipt(text)
+    assert "Pix number" in _of_a_receipt(f"{text}ID {_PIX}\n")
 
 
 def test_a_till_line_is_evidence_of_a_receipt() -> None:
@@ -83,7 +92,7 @@ def test_a_till_line_is_evidence_of_a_receipt() -> None:
         "CORNER SHOP\nTILL 4  TRANS 0123\nITEMS SOLD 1\nCASH 10.00\nCHANGE 2.50\nTOTAL 7.50\nVAT\n"
     )
     text += "Thank you for shopping with us\n"
-    assert "till line" in _phrases(text)
+    assert "till line" in _of_a_receipt(text)
 
 
 def test_the_numbered_fields_of_a_licence_are_evidence() -> None:
@@ -130,7 +139,7 @@ def test_a_mention_of_payment_is_not_a_stamp(line: str) -> None:
 
 def test_the_card_that_paid_is_evidence_of_a_receipt() -> None:
     text = "CORNER SHOP\nVISA ************3307\nITEMS SOLD 1\nTOTAL 7.50\nVAT\n"
-    assert "hidden card number" in _phrases(f"{text}Thank you for shopping with us\n")
+    assert "hidden card number" in _of_a_receipt(f"{text}Thank you for shopping with us\n")
 
 
 def test_two_phrases_that_overlap_are_one_sign() -> None:
@@ -217,3 +226,28 @@ def test_a_page_of_almost_nothing_is_read_quickly(filler: str) -> None:
     started = time.perf_counter()
     read_words(page)
     assert time.perf_counter() - started < 1
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "\ufdfa",  # one character that stands for eighteen
+        "\ufdfa" + "a" * 17,
+        "é",
+        "1 de \t",
+        "beneficiarjo ",
+        "valor total pago ",
+        "data do pagamento valor total ",
+        "will be ",
+        "x",
+        "\n",
+    ],
+)
+def test_no_page_takes_long_to_read(unit: str) -> None:
+    text = f"Comprovante de pagamento\nValor pago R$ 10,00\n{unit * 4000}"[:4000]
+    read_words("the first page loads the vocabulary")
+
+    start = time.process_time()
+    read_words(text)
+    # A few hundredths of a second at worst.  The rest is for a slow machine.
+    assert time.process_time() - start < 1

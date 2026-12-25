@@ -235,11 +235,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   own. Two thirds of them are held out, so a classifier is not tuned on what it is scored
   on. Synthetic scores are not real-world accuracy. Development tooling: it is not part
   of the installed package. ([#3](https://github.com/Gabrielbprado/ordo/issues/3))
-- **Common documents are filed by the words in them, with no model.** Receipts,
-  bills, statements, contracts, identity documents and manuals, in Portuguese and
+- **Common documents are filed by the words in them, with no model.** Bills,
+  statements, contracts, identity documents and manuals, in Portuguese and
   English, right after `ordo init`. Your rules still come first, and what the
-  words do not settle goes to triage, or to the model if you turned one on. A page is a
-  receipt only when it says that the payment was made and nothing on it says otherwise.
+  words do not settle goes to triage, or to the model if you turned one on. Receipts
+  are not filed by their words: they wait in triage, because an unpaid bill filed as a
+  receipt is a forgotten bill. A rule of yours or the model can still file them.
   `ordo explain` names the words that decided. In `auto` mode, files that used to
   wait in triage now go to their category folder. ordo now also reads documents while
   `[classify] enabled = false`, on this machine only, and a scanned PDF goes

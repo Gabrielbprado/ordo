@@ -83,6 +83,8 @@ configuration `ordo init` writes and no model: the rules, then the keywords.
 them. They were chosen by reading official forms and laws, the tuning templates and the
 first held-out set, so a score on those templates is optimistic and is not one to quote.
 `reading` always scores zero there, because `ordo init` suggests no category for it.
+`receipts` scores zero as well: the words leave every receipt in triage, because an unpaid
+bill filed as a receipt is a forgotten bill.
 
 ## What is in the corpus
 

@@ -1,23 +1,20 @@
-"""What was not paid never becomes a receipt, however the page says so and however it scans.
+"""What was not paid never becomes a receipt, however the page says so.
 
-Filed as a receipt, a bill still to be paid is a bill somebody forgets.  Five kinds of page
-look like the proof of a payment and are not one: a bill with an empty slip, a payment that
-did not happen, a page with something paid and something owed, a bill that tells of the one
-before, and a purchase that was not paid for.  Every text here is invented, and the numbers
-in it belong to nobody.
+Filed as a receipt, a bill still to be paid is a bill somebody forgets.  That is why receipts
+stay in triage.  Five kinds of page look like the proof of a payment and are not one: a bill
+with an empty slip, a payment that did not happen, a page with something paid and something
+owed, a bill that tells of the one before, and a purchase that was not paid for.
+Every text here is invented, and the numbers in it belong to nobody.
 """
 
 from __future__ import annotations
 
-import random
-import time
 from collections.abc import Iterator
 from itertools import product
 from typing import Final
 
 import pytest
 
-from bench.corpus.noise import ocr_noise
 from ordo.classify.keywords import read_words
 
 LANGUAGES: Final = ("pt", "en")
@@ -257,58 +254,23 @@ KINDS: Final = {
 }
 
 
-def _is_a_receipt(text: str) -> bool:
+#: The two kinds that are bills, whatever else is on them.  The words may file them as such.
+STILL_A_BILL: Final = {"an empty slip", "the bill before"}
+
+
+def _category(text: str) -> str | None:
     verdict = read_words(text)
-    return verdict is not None and verdict.category == "receipts"
+    return verdict.category if verdict else None
 
 
 @pytest.mark.parametrize("language", LANGUAGES)
 @pytest.mark.parametrize("kind", KINDS)
 def test_what_was_not_paid_is_not_a_receipt(kind: str, language: str) -> None:
-    assert [text for text in KINDS[kind](language) if _is_a_receipt(text)] == []
+    allowed = {None, "bills"} if kind in STILL_A_BILL else {None}
+    assert [text for text in KINDS[kind](language) if _category(text) not in allowed] == []
 
 
-@pytest.mark.parametrize("language", LANGUAGES)
-@pytest.mark.parametrize("kind", KINDS)
-@pytest.mark.parametrize("percent", [1, 3, 5])
-def test_nor_is_a_bad_scan_of_it(kind: str, language: str, percent: int) -> None:
-    scans = (
-        ocr_noise(text, random.Random(f"{percent}-{number}"), percent / 100)
-        for number, text in enumerate(KINDS[kind](language))
-    )
-    assert [text for text in scans if _is_a_receipt(text)] == []
-
-
-@pytest.mark.parametrize(
-    ("language", "line"),
-    [("pt", "Obrigado"), ("en", "Thank you")],
-)
-def test_the_same_pages_are_receipts_without_that_line(language: str, line: str) -> None:
-    """Otherwise the tests above would pass on pages that nothing recognises."""
+@pytest.mark.parametrize(("language", "line"), [("pt", "Obrigado"), ("en", "Thank you")])
+def test_what_was_paid_is_left_as_well(language: str, line: str) -> None:
     pages = (text.format(line) for text in PROOFS[language] + SHOPS[language])
-    assert [text for text in pages if not _is_a_receipt(text)] == []
-
-
-@pytest.mark.parametrize(
-    "unit",
-    [
-        "\ufdfa",  # one character that stands for eighteen
-        "\ufdfa" + "a" * 17,
-        "é",
-        "1 de \t",
-        "beneficiarjo ",
-        "valor total pago ",
-        "data do pagamento valor total ",
-        "will be ",
-        "x",
-        "\n",
-    ],
-)
-def test_no_page_takes_long_to_read(unit: str) -> None:
-    text = f"Comprovante de pagamento\nValor pago R$ 10,00\n{unit * 4000}"[:4000]
-    read_words("the first page loads the vocabulary")
-
-    start = time.process_time()
-    read_words(text)
-    # About a tenth of a second at worst.  The rest is for a slow machine.
-    assert time.process_time() - start < 1
+    assert [text for text in pages if _category(text) is not None] == []

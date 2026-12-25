@@ -1,7 +1,7 @@
-"""A proof that a bill was paid repeats the bill, and is still a receipt.
+"""A proof that a bill was paid repeats the bill, and never lands with the bills.
 
-The two sides are tested together: what was paid never lands with the bills, and what is
-still to be paid stays there, whatever it says about receipts.  Every text here is invented,
+It stays in triage, like every receipt.  The two sides are tested together: what is still to
+be paid is filed as a bill, whatever it says about receipts.  Every text here is invented,
 and the numbers in it belong to nobody.
 """
 
@@ -200,6 +200,53 @@ Situação da multa: PAGA
 Data do pagamento 21/09/2026
 Valor arrecadado R$ 104,13
 """,
+    # These are headed as a bill, or name it first.
+    "tax-heading-second-pt": """
+Documento de Arrecadação do Simples Nacional
+COMPROVANTE DE RECOLHIMENTO
+CNPJ 12.345.678/0001-90     Razão social Padaria Sol Nascente
+Período de apuração outubro/2026
+Data de vencimento 20/11/2026
+Pagar este documento até 20/11/2026
+Valor total do documento R$ 412,50
+Informações da arrecadação
+Data do pagamento: 19/11/2026
+Banco/Agência 104 / 0321
+Valor pago R$ 412,50
+""",
+    "tax-extract-pt": """
+Extrato do DAS
+Documento de Arrecadação do Simples Nacional
+Nº do DAS 07.20.26300.7654321-0
+Período de apuração 10/2026       Data de vencimento 20/11/2026
+Principal 398,10   Multa 0,00   Juros 0,00   Total 398,10
+Valor total do documento R$ 398,10
+Informações de arrecadação do DAS gerado
+Data de arrecadação 20/11/2026
+Valor arrecadado R$ 398,10
+""",
+    "tax-bill-heading-first-en": """
+Real Estate Tax Bill
+PAYMENT CONFIRMATION
+Parcel number 88-1204-7      Tax year 2026
+Assessed value 198,400
+Total amount due 986.10      Due by November 30, 2026
+Your payment has been processed
+Payment date: 11/21/2026
+Confirmation number 7741200
+Payment amount $986.10
+""",
+    "invoice-en": """
+Hollis & Reed Joinery
+Confirmation of payment
+Invoice number 2041     Invoice date 3 November 2026
+Bill to: Priya Nair
+Fitted shelving, supply and fit   640.00
+Subtotal 640.00   VAT 128.00
+Invoice total £768.00
+Payment terms net 30, due by 3 December 2026
+We have received your payment of £768.00 on 20 November 2026 by bank transfer
+""",
 }
 
 #: Still to be paid, though each speaks of a receipt or of a payment.
@@ -358,58 +405,6 @@ Amount due £142.66        Please pay by 28 December 2026
 """,
 }
 
-#: Paid, and left in triage because an unpaid page can look the same.  The first three are
-#: headed as a bill, and what a bill says was paid may be the one before it.  The last has words
-#: of goods that ordo does not know, and an unknown word may be another way to say "not paid".
-PAID_AND_LEFT = {
-    "tax-heading-second-pt": """
-Documento de Arrecadação do Simples Nacional
-COMPROVANTE DE RECOLHIMENTO
-CNPJ 12.345.678/0001-90     Razão social Padaria Sol Nascente
-Período de apuração outubro/2026
-Data de vencimento 20/11/2026
-Pagar este documento até 20/11/2026
-Valor total do documento R$ 412,50
-Informações da arrecadação
-Data do pagamento: 19/11/2026
-Banco/Agência 104 / 0321
-Valor pago R$ 412,50
-""",
-    "tax-extract-pt": """
-Extrato do DAS
-Documento de Arrecadação do Simples Nacional
-Nº do DAS 07.20.26300.7654321-0
-Período de apuração 10/2026       Data de vencimento 20/11/2026
-Principal 398,10   Multa 0,00   Juros 0,00   Total 398,10
-Valor total do documento R$ 398,10
-Informações de arrecadação do DAS gerado
-Data de arrecadação 20/11/2026
-Valor arrecadado R$ 398,10
-""",
-    "tax-bill-heading-first-en": """
-Real Estate Tax Bill
-PAYMENT CONFIRMATION
-Parcel number 88-1204-7      Tax year 2026
-Assessed value 198,400
-Total amount due 986.10      Due by November 30, 2026
-Your payment has been processed
-Payment date: 11/21/2026
-Confirmation number 7741200
-Payment amount $986.10
-""",
-    "invoice-en": """
-Hollis & Reed Joinery
-Confirmation of payment
-Invoice number 2041     Invoice date 3 November 2026
-Bill to: Priya Nair
-Fitted shelving, supply and fit   640.00
-Subtotal 640.00   VAT 128.00
-Invoice total £768.00
-Payment terms net 30, due by 3 December 2026
-We have received your payment of £768.00 on 20 November 2026 by bank transfer
-""",
-}
-
 #: Neither: a payment only asked for, a slip nobody has filled in over the name of a bill, and a
 #: page that looks paid and does not say so well enough: a stamp, columns, a bad scan.
 IN_DOUBT = {
@@ -480,11 +475,37 @@ Dafa da transacao 17/07/2026
 }
 
 
+#: A receipt, and words that are enough for another category when they are alone.
+RUNNERS_UP = {
+    "bills": (
+        "CORNER SHOP\nTILL 4 TRANS 0123\nVISA ************3307\nITEMS SOLD 1\nCHANGE 2.50\n"
+        "Thank you for shopping with us\n",
+        "Tax invoice\nAmount due 7.50\nDue date 14 April\n",
+    ),
+    "contracts": (
+        "Recibo\nRecebemos de Rui Alves a quantia de R$ 1.200,00\n",
+        "Locador: Ivone Prates\nLocatário: Rui Alves\nImóvel objeto do contrato\n",
+    ),
+    "statements": (
+        "Comprovante de Pix\nPix enviado\nvalor R$ 20,00\nID E12345678202401151030abcDEF12345\n",
+        "Saldo anterior 100,00\nSaldo final 80,00\nExtrato de conta corrente\n",
+    ),
+}
+
+
 @pytest.mark.parametrize("name", PAID)
-def test_a_proof_of_payment_is_not_a_bill(name: str) -> None:
-    verdict = read_words(PAID[name])
+def test_a_proof_of_payment_is_left_and_is_not_a_bill(name: str) -> None:
+    assert read_words(PAID[name]) is None
+
+
+@pytest.mark.parametrize("name", RUNNERS_UP)
+def test_a_receipt_never_goes_to_the_next_category(name: str) -> None:
+    """The words of a receipt are weighed, though none is filed by them."""
+    receipt, other = RUNNERS_UP[name]
+    assert read_words(receipt + other) is None
+    verdict = read_words(other)
     assert verdict is not None, "left in triage"
-    assert verdict.category == "receipts"
+    assert verdict.category == name
 
 
 @pytest.mark.parametrize("name", TO_PAY)
@@ -497,8 +518,3 @@ def test_a_bill_to_pay_that_speaks_of_receipts_is_a_bill(name: str) -> None:
 @pytest.mark.parametrize("name", IN_DOUBT)
 def test_a_payment_that_is_not_certain_is_left(name: str) -> None:
     assert read_words(IN_DOUBT[name]) is None
-
-
-@pytest.mark.parametrize("name", PAID_AND_LEFT)
-def test_a_paid_bill_that_may_be_an_unpaid_one_is_left(name: str) -> None:
-    assert read_words(PAID_AND_LEFT[name]) is None

@@ -369,7 +369,9 @@ document](#which-categories-work-without-a-model) settled it.
 **Off by default, on purpose.** Handing the text of your documents to another
 program should be switched on deliberately rather than inherited from an
 installer, the same reason shadow mode is the default. With it off, ordo goes by
-your rules, then by the words in the document, then to triage.
+your rules, then by the words in the document, then to triage. The words never file
+a receipt: an unpaid bill filed as a receipt is a forgotten bill, so receipts wait in
+triage unless a rule of yours says where they go.
 
 **The model never names a destination.** It picks one value from an enum
 generated from your `[[categories]]`, so a folder you did not declare is a

@@ -13,42 +13,6 @@ from ordo.classify.keywords import read_words
 from ordo.classify.vocabulary import CATEGORIES
 
 FILED = {
-    "nfce": (
-        "receipts",
-        "MERCADO BOM PRECO LTDA\nCNPJ 00.000.000/0001-91\n"
-        "DOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\n"
-        "CODIGO DESCRICAO QTDE UN VL UNIT VL TOTAL\n001 ARROZ 5KG 1 UN 24,90 24,90\n"
-        "VALOR A PAGAR R$ 24,90\nFORMA DE PAGAMENTO  Dinheiro 30,00\nTROCO 5,10\n"
-        "Consulte pela chave de acesso em www.exemplo.gov.br\n",
-    ),
-    "nfse": (
-        "receipts",
-        "PREFEITURA MUNICIPAL DE EXEMPLO\nNOTA FISCAL DE SERVIÇOS ELETRÔNICA - NFS-e\n"
-        "Código de verificação: ABCD-1234\nPRESTADOR DE SERVIÇOS\nOficina Modelo\n"
-        "TOMADOR DE SERVIÇOS\nFulano de Tal\nValor total: R$ 300,00\n"
-        "INSS 0,00  IRRF 0,00  ISS 6,00\nValor líquido R$ 294,00\n",
-    ),
-    "recibo de aluguel": (
-        "receipts",
-        "RECIBO DE ALUGUEL\nRecebi de Fulano de Tal a quantia de R$ 1.200,00, referente ao "
-        "aluguel de março.\nDou plena quitação.\n",
-    ),
-    "boleto pago": (
-        "receipts",
-        "Banco Exemplo\nComprovante de pagamento\nPagamento efetuado em 10/03/2024\n"
-        "Beneficiário: Escola Modelo\nVencimento: 10/03/2024\nValor pago: R$ 850,00\n"
-        "Autenticação: 9F3A\n",
-    ),
-    "paid invoice": (
-        "receipts",
-        "Payment receipt\nInvoice number 2041\nAmount paid $49.00\nPayment method Visa\n"
-        "Thank you.\n",
-    ),
-    "donation": (
-        "receipts",
-        "DONATION RECEIPT\nReceived with thanks from A. Person\nAmount: $100.00\n"
-        "No goods or services were provided in exchange. Tax deductible.\n",
-    ),
     "fatura do cartão": (
         "bills",
         "FATURA DO CARTÃO\nTotal da fatura R$ 1.932,10\nVencimento 15/04/2024\n"
@@ -153,6 +117,40 @@ FILED = {
         "reading",
         "UNIVERSIDADE MODELO\nPrograma de pós-graduação em História\nDISSERTAÇÃO DE MESTRADO\n"
         "Orientador: Fulano\nRESUMO\nEste trabalho estuda feiras livres.\n",
+    ),
+}
+
+#: All of these were paid.  They wait in triage, because an unpaid page can read the same.
+RECEIPTS = {
+    "nfce": (
+        "MERCADO BOM PRECO LTDA\nCNPJ 00.000.000/0001-91\n"
+        "DOCUMENTO AUXILIAR DA NOTA FISCAL DE CONSUMIDOR ELETRONICA\n"
+        "CODIGO DESCRICAO QTDE UN VL UNIT VL TOTAL\n001 ARROZ 5KG 1 UN 24,90 24,90\n"
+        "VALOR A PAGAR R$ 24,90\nFORMA DE PAGAMENTO  Dinheiro 30,00\nTROCO 5,10\n"
+        "Consulte pela chave de acesso em www.exemplo.gov.br\n"
+    ),
+    "nfse": (
+        "PREFEITURA MUNICIPAL DE EXEMPLO\nNOTA FISCAL DE SERVIÇOS ELETRÔNICA - NFS-e\n"
+        "Código de verificação: ABCD-1234\nPRESTADOR DE SERVIÇOS\nOficina Modelo\n"
+        "TOMADOR DE SERVIÇOS\nFulano de Tal\nValor total: R$ 300,00\n"
+        "INSS 0,00  IRRF 0,00  ISS 6,00\nValor líquido R$ 294,00\n"
+    ),
+    "recibo de aluguel": (
+        "RECIBO DE ALUGUEL\nRecebi de Fulano de Tal a quantia de R$ 1.200,00, referente ao "
+        "aluguel de março.\nDou plena quitação.\n"
+    ),
+    "boleto pago": (
+        "Banco Exemplo\nComprovante de pagamento\nPagamento efetuado em 10/03/2024\n"
+        "Beneficiário: Escola Modelo\nVencimento: 10/03/2024\nValor pago: R$ 850,00\n"
+        "Autenticação: 9F3A\n"
+    ),
+    "paid invoice": (
+        "Payment receipt\nInvoice number 2041\nAmount paid $49.00\nPayment method Visa\n"
+        "Thank you.\n"
+    ),
+    "donation": (
+        "DONATION RECEIPT\nReceived with thanks from A. Person\nAmount: $100.00\n"
+        "No goods or services were provided in exchange. Tax deductible.\n"
     ),
 }
 
@@ -343,6 +341,12 @@ def test_a_document_its_words_settle(name: str) -> None:
     verdict = read_words(text)
     assert verdict is not None, "left in triage"
     assert verdict.category == category, verdict.detail
+
+
+@pytest.mark.parametrize("name", RECEIPTS)
+def test_a_receipt_stays_in_triage(name: str) -> None:
+    verdict = read_words(RECEIPTS[name])
+    assert verdict is None, f"filed as {verdict.category}: {verdict.detail}"
 
 
 @pytest.mark.parametrize("name", LEFT)

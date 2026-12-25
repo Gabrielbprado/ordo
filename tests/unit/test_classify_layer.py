@@ -316,11 +316,23 @@ RECEIPT = (
     "RECIBO DE PAGAMENTO\nRecebemos de Fulano de Tal a importancia de R$ 200,00\n"
     "referente a aula de musica, pelo que damos plena quitacao.\n"
 )
+BILL = (
+    "BOLETO DE COBRANCA\nBeneficiario: Escola Modelo    Pagador: Fulano de Tal\n"
+    "Data de vencimento 10/12/2026\nNosso numero 000123456\nTotal a pagar R$ 200,00\n"
+)
 LEASE = (
     "RESIDENTIAL LEASE AGREEMENT\nThis agreement is made between the Landlord and\n"
     "the Tenant. IN WITNESS WHEREOF the parties have signed.\n"
 )
 LETTER = "Oi, tudo bem? A gente se fala na semana que vem.\nAbraco\n"
+
+
+def config_with_bills(home: Path, *, extra: str = "") -> Config:
+    bills = (
+        '\n[[categories]]\nslug = "boletos"\nlabel = "Boletos"\n'
+        f'destination = "{home}/Documentos/boletos"\n'
+    )
+    return build_config(home, extra=bills + extra)
 
 
 def words_layer(config: Config, model: ContentClassifier | None = None) -> KeywordLayer:
@@ -339,18 +351,18 @@ def a_file(folder: Path, name: str, text: str) -> FileCandidate:
 
 class TestTheWordsInTheDocument:
     def test_they_file_it_and_say_which_they_were(self, tmp_path: Path) -> None:
-        config = build_config(tmp_path)
-        outcome = route(a_file(tmp_path, "a.txt", RECEIPT), config, content=words_layer(config))
+        config = config_with_bills(tmp_path)
+        outcome = route(a_file(tmp_path, "a.txt", BILL), config, content=words_layer(config))
 
-        assert (outcome.decision.category, outcome.decision.decided_by) == ("nf", "keywords")
-        assert "Recibo de pagamento" in outcome.decision.detail
+        assert (outcome.decision.category, outcome.decision.decided_by) == ("boletos", "keywords")
+        assert "Boleto de cobrança" in outcome.decision.detail
         # Only ordo's own phrases: this is stored, and shown on a terminal.
         assert "Fulano" not in outcome.decision.detail
         assert outcome.decision.confidence is None
 
     def test_a_rule_comes_first(self, tmp_path: Path) -> None:
         rule = '\n[[rules]]\nname = "txt"\ncategory = "imagens"\nextensions = ["txt"]\n'
-        config = build_config(tmp_path, extra=rule)
+        config = config_with_bills(tmp_path, extra=rule)
         reads: list[Path] = []
 
         def read(path: Path) -> ExtractionOutcome:
@@ -358,14 +370,14 @@ class TestTheWordsInTheDocument:
             return extract_text(path, registry=build_registry(), limits=ExtractLimits())
 
         layer = KeywordLayer(slugs=declared_slugs(config), read=read)
-        outcome = route(a_file(tmp_path, "a.txt", RECEIPT), config, content=layer)
+        outcome = route(a_file(tmp_path, "a.txt", BILL), config, content=layer)
 
         assert (outcome.decision.category, reads) == ("imagens", [])
 
     def test_the_digest_is_of_the_version_that_was_read(self, tmp_path: Path) -> None:
         """A file replaced while it is read must not be filed by what it used to say."""
-        config = build_config(tmp_path)
-        candidate = a_file(tmp_path, "a.txt", RECEIPT)
+        config = config_with_bills(tmp_path)
+        candidate = a_file(tmp_path, "a.txt", BILL)
         digest = hash_file(candidate.path)[0]
 
         def read(path: Path) -> ExtractionOutcome:
@@ -376,7 +388,7 @@ class TestTheWordsInTheDocument:
         layer = KeywordLayer(slugs=declared_slugs(config), read=read)
         outcome = route(candidate, config, content=layer)
 
-        assert outcome.decision.category == "nf"
+        assert outcome.decision.category == "boletos"
         assert outcome.content_hash == digest
         assert hash_file(candidate.path)[0] != digest
 
@@ -407,16 +419,33 @@ class TestTheWordsInTheDocument:
         assert outcome.decision.decided_by == "fallback"
 
     def test_a_model_is_asked_only_what_they_do_not_settle(self, tmp_path: Path) -> None:
-        config = build_config(tmp_path)
+        config = config_with_bills(tmp_path)
         provider = FakeProvider()
         model = ContentClassifier(engine=build_engine(config, provider))
         layer = words_layer(config, model)
 
-        settled = route(a_file(tmp_path, "a.txt", RECEIPT), config, content=layer)
+        settled = route(a_file(tmp_path, "a.txt", BILL), config, content=layer)
         assert (settled.decision.decided_by, len(provider.calls)) == ("keywords", 0)
 
         left = route(a_file(tmp_path, "b.txt", LETTER), config, content=layer)
         assert (left.decision.decided_by, len(provider.calls)) == ("llm_local", 1)
+
+    def test_a_receipt_is_left_to_a_rule_a_model_or_the_person(self, tmp_path: Path) -> None:
+        """An unpaid bill filed as a receipt is a bill somebody forgets."""
+        config = build_config(tmp_path)
+        receipt = a_file(tmp_path, "recibo.txt", RECEIPT)
+
+        left = route(receipt, config, content=words_layer(config))
+        assert (left.decision.category, left.decision.decided_by) == (TRIAGE_SLUG, "fallback")
+
+        model = ContentClassifier(engine=build_engine(config, FakeProvider()))
+        asked = route(receipt, config, content=words_layer(config, model))
+        assert (asked.decision.category, asked.decision.decided_by) == ("nf", "llm_local")
+
+        rule = '\n[[rules]]\nname = "recibos"\ncategory = "nf"\nname_pattern = "^recibo"\n'
+        config = build_config(tmp_path, extra=rule)
+        ruled = route(receipt, config, content=words_layer(config))
+        assert (ruled.decision.category, ruled.decision.decided_by) == ("nf", "rule")
 
     def test_the_file_is_read_once_for_both(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -475,13 +504,13 @@ class TestBuildingTheLayer:
     def test_the_words_are_there_with_nothing_turned_on(
         self, tmp_path: Path, journal: Journal
     ) -> None:
-        config = build_config(tmp_path)
+        config = config_with_bills(tmp_path)
         layer = build_content_layer(config, journal)
 
         assert isinstance(layer, KeywordLayer)
         assert layer.model is None
-        outcome = route(a_file(tmp_path, "a.txt", RECEIPT), config, content=layer)
-        assert outcome.decision.category == "nf"
+        outcome = route(a_file(tmp_path, "a.txt", BILL), config, content=layer)
+        assert outcome.decision.category == "boletos"
 
     def test_it_is_nothing_when_no_file_may_be_read(self, tmp_path: Path, journal: Journal) -> None:
         """One answer to "is there a content layer", not two."""

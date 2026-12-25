@@ -22,8 +22,11 @@ towards saying nothing:
 * **Some documents belong nowhere.**  A quote looks like a bill and a payslip looks like a
   receipt.  The phrases for those are weighed like a category of their own, one that has no
   folder.
-* **Money needs an amount.**  A receipt, a bill or a statement with no amount on it is a
-  letter about one.
+* **Money needs an amount.**  A bill or a statement with no amount on it is a letter about
+  one.
+* **A receipt stays in triage.**  An unpaid bill filed as a receipt is a forgotten bill, and
+  the words of the two are nearly the same.  The signs of a receipt are read all the same,
+  because they keep the proof of a payment out of the bills and the contracts.
 
 Some documents are known by their shape as much as by their words, and the shape survives a
 bad scan better: the code line of a passport, the digits of a boleto, a page of dated
@@ -44,14 +47,6 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Final
 
-from ordo.classify.payment import (
-    fold,
-    is_denied,
-    is_doubtful,
-    is_one_letter_apart,
-    is_proven,
-    is_still_to_pay,
-)
 from ordo.classify.vocabulary import CATEGORIES, NEITHER, NOT_YET, ORDERS, PROOFS, SCHEDULED, Words
 from ordo.config.models import Config
 
@@ -95,15 +90,6 @@ _REPAIR_LETTERS: Final = 8
 #: One character may stand for a whole phrase.  A page of letters unfolds to twice its length
 #: at the most, when every one of them has an accent.
 _UNFOLDS: Final = 2
-#: The titles of what is printed for a sale, where the total is "a pagar" and was paid.
-_OF_A_SALE: Final = re.compile(
-    r"\b(?:fiscal|danfe|danfse|nfc|nfs|compra|venda|pedido|order|purchase|sales?)\b"
-)
-#: Words of a page that is about a payment, and not about what was bought with it.
-_OF_A_PAYMENT: Final = re.compile(
-    r"\b(?:pag|quit|boleto|fatura|venc|deb|transf|pix|receb|conta\b|quantia|saldo|alugue"
-    r"|transacao|operacao|paid|pay|bill|invoice|due|sent|rent|received from|sum of|balance)"
-)
 #: What the proof of a payment repeats the fields of: a bill, or the lease the rent is for.
 _REPEATED_BY_A_PROOF: Final = frozenset({"bills", "contracts"})
 #: The name of a proof is looked for in this many lines, with a letter wrong in about nine.
@@ -293,7 +279,8 @@ def read_words(text: str) -> Verdict | None:
     named = _TITLE in signs or page.is_headed(CATEGORIES[best])
     plenty = total >= _PLENTY and best != "contracts"
     needed = _SIGNS_WITH_NAME if named or plenty else _SIGNS
-    if total < _ENOUGH or len(signs) < needed:
+    # What was paid stays in triage, and never goes to the runner-up.
+    if best == "receipts" or total < _ENOUGH or len(signs) < needed:
         return None
     shared = frozenset(map(_phrase, evidence))
     rival = max(_against(other, shared) for other in found.values())
@@ -301,7 +288,7 @@ def read_words(text: str) -> Verdict | None:
     nowhere = sum(_unshared(page.evidence(NEITHER), shared))
     if _at_least(_BLANKS, _BLANK.finditer(text)):
         nowhere += _ENOUGH
-    if total < _MARGIN * max(rival, nowhere) or (best == "receipts" and not page.is_settled(text)):
+    if total < _MARGIN * max(rival, nowhere):
         return None
     if best in _REPEATED_BY_A_PROOF and _opens_as_a_proof(text, CATEGORIES[best]):
         return None
@@ -465,7 +452,7 @@ class _Page:
 
     @classmethod
     def of(cls, text: str) -> _Page:
-        words = [_repair(fold(word)) for word in _TOKEN.findall(text)]
+        words = [_repair(_fold(word)) for word in _TOKEN.findall(text)]
         titles: dict[str, None] = {}
         for line in text[:_HEAD_CHARS].splitlines():
             # A line of a statement can say "Invoice 2041 paid" and is still a line of it.
@@ -499,28 +486,6 @@ class _Page:
     def begins_as_a_proof(self) -> bool:
         """Whether that is the first heading, and not the name of a slip further down."""
         return any(map(_names_a_proof, self.titles[:1]))
-
-    def is_a_sale(self, text: str) -> bool:
-        """Whether a shop printed it, which only does so once it has the money."""
-        return (
-            _TILL_LINE.search(text) is not None
-            or _HIDDEN_CARD.search(text) is not None
-            or any(map(_OF_A_SALE.search, self.titles))
-            or (bool(self.titles) and not _OF_A_PAYMENT.search(self.words))
-        )
-
-    def is_settled(self, text: str) -> bool:
-        """Whether nothing speaks against the payment, and the proof of one says it happened.
-
-        A page headed as a bill is never one: what it says was paid may be the bill before.
-        """
-        if is_denied(text):
-            return False
-        if not self.is_a_proof() and self.is_a_sale(text):
-            return not is_still_to_pay(text)
-        if self.is_headed(CATEGORIES["bills"]) and not self.begins_as_a_proof():
-            return False
-        return is_proven(text) and not is_doubtful(text)
 
     def evidence(self, words: Words) -> dict[str, int]:
         """The phrases of one category found here, with what each is worth."""
@@ -583,7 +548,7 @@ def _titles_in(line: str) -> Iterator[str]:
     written = _TOKEN.findall(line)
     if not 0 < len(written) <= _TITLE_WORDS:
         return
-    folded = [_repair(fold(word)) for word in written]
+    folded = [_repair(_fold(word)) for word in written]
     known = _filed_titles() | _titles_of(NEITHER)
     covered = 0
     for start, word in enumerate(written):
@@ -624,7 +589,7 @@ def _filed_titles() -> frozenset[str]:
 
 def _letters(line: str) -> str:
     """The letters of `line` with nothing between them, and a zero read as the letter."""
-    return "".join(char for char in fold(line.replace("0", "o")) if char.isalpha())
+    return "".join(char for char in _fold(line.replace("0", "o")) if char.isalpha())
 
 
 @cache
@@ -684,10 +649,20 @@ def _one_letter_apart(misread: str, word: str) -> bool:
     """Whether one letter was changed, lost or added, and not only at the end."""
     if misread[:-1] in (word, word[:-1]) or word[:-1] == misread:
         return False
-    return is_one_letter_apart(misread, word)
+    short, long = sorted((misread, word), key=len)
+    if len(long) - len(short) > 1:
+        return False
+    at = next((i for i, (a, b) in enumerate(zip(short, long, strict=False)) if a != b), len(short))
+    return short[at + (len(short) == len(long)) :] == long[at + 1 :]
+
+
+def _fold(word: str) -> str:
+    """`word` without case or accents."""
+    split = unicodedata.normalize("NFKD", word.casefold())
+    return "".join(char for char in split if not unicodedata.combining(char))
 
 
 @cache
 def _phrase(phrase: str) -> str:
     """One of ordo's own phrases as folded words with one space between them."""
-    return " ".join(map(fold, _TOKEN.findall(phrase)))
+    return " ".join(map(_fold, _TOKEN.findall(phrase)))
