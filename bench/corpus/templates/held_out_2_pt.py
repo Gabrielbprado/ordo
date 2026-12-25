@@ -185,7 +185,7 @@ def _telecom_bill(rng: random.Random) -> Doc:
 def _card_acquirer(rng: random.Random) -> Doc:
     first = pools.date(rng).replace(day=1)
     last = (first + _days(32)).replace(day=1) - _days(1)
-    cards = [f"{name} " for name in ("Visa", "Mastercard", "Elo", "Hipercard", "Amex")]
+    cards = [f"{pools.brand(rng, 'br')} " for _ in range(3)]
     kinds = (("Débito", 1, 139), ("Crédito à vista", 1, 315), ("Crédito parcelado", 0, 389), ("Pix", 1, 75))  # fmt: skip
     rows = [["Data", "Hora", "Modalidade", "Parcela", "Valor bruto", "Taxa", "Valor líquido", "Situação"]]  # fmt: skip
     gross = fees = refused = 0
@@ -200,7 +200,7 @@ def _card_acquirer(rng: random.Random) -> Doc:
         gross, fees = gross + value, fees + fee
         refused += value - fee if cancelled else 0
         rows.append(
-            [f"{first + _days(number // 48):%d/%m}", f"{minutes // 60:02d}:{minutes % 60:02d}", ("" if kind == "Pix" else rng.choice(cards[:3] if kind == "Débito" else cards)) + kind, f"1/{parts}", _bare(value), _bare(-fee), _bare(value - fee), "Cancelada" if cancelled else rng.choice(("Aprovada", "Paga", "Paga"))]
+            [f"{first + _days(number // 48):%d/%m}", f"{minutes // 60:02d}:{minutes % 60:02d}", ("" if kind == "Pix" else rng.choice(cards)) + kind, f"1/{parts}", _bare(value), _bare(-fee), _bare(value - fee), "Cancelada" if cancelled else rng.choice(("Aprovada", "Paga", "Paga"))]
         )  # fmt: skip
     advance = rng.choice((0, (gross - fees) * rng.randint(8, 25) // 1000))
     bank, account = pools.bank_account(rng, "br")

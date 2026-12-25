@@ -271,23 +271,23 @@ def _promissory_note(rng: random.Random) -> Doc:
     first = (day.replace(day=1) + _days(32)).replace(day=1)
     grace = rng.choice((5, 10, 15))
     sections = [
-        ("PROMISE TO PAY", f"In return for the Loan, Borrower promises to pay to the order of Lender the amount of {_usd(amount)}, with interest on the unpaid principal balance, and all other amounts required by this Note."),
+        ("PROMISE TO PAY", f"For value received, Borrower promises to repay {_usd(amount)} to the order of Lender, together with interest on whatever principal is still outstanding and any charges described below."),
         ("PAYMENT TERMS", f"Interest accrues at {rate / 100:.2f}% per year. Borrower will pay {months} equal monthly installments of principal and interest of {_usd(payment)}, beginning {_long(first)} and on the first day of each month after that. Lender applies each payment first to accrued interest and then to principal."),
         ("PREPAYMENT", "Borrower may prepay all or part of the principal at any time without penalty." if rng.random() < 0.7 else "Borrower may prepay this Note after giving Lender ten days' written notice."),
         ("LATE CHARGE", f"If a payment is more than {grace} days late, Lender may charge up to {rng.choice((4, 5))}% of the unpaid portion of that payment."),
-        ("DEFAULT", "Borrower is in default if Borrower does not make a payment when due, becomes the subject of a bankruptcy proceeding, makes a materially false statement to Lender, or sells the Collateral without Lender's written consent."),
-        ("LENDER'S RIGHTS IF THERE IS A DEFAULT", "Without notice or demand, Lender may require immediate payment of all amounts owing under this Note, file suit and obtain judgment, and take possession of any Collateral."),
-        ("SUCCESSORS AND ASSIGNS", "Under this Note, Borrower includes its successors, and Lender includes its successors and assigns."),
-        ("GENERAL PROVISIONS", f"This Note is governed by the laws of {place.state}, where Lender is located. All individuals who sign this Note are jointly and severally liable. Any change must be in writing. If any part of this Note is unenforceable, all other parts remain in effect."),
+        ("DEFAULT", "Each of these is a default: an installment that Borrower fails to pay on time, a bankruptcy filing by or against Borrower, false information given to obtain the Loan, and a sale of the Collateral that Lender did not approve in writing."),
+        ("LENDER'S RIGHTS IF THERE IS A DEFAULT", "After a default Lender may accelerate the Loan, so that the whole balance is due at once, and may sue for it or repossess the Collateral. Borrower waives presentment and notice of dishonor."),
+        ("SUCCESSORS AND ASSIGNS", "This Note binds the heirs and successors of Borrower. Lender may assign it, and the new holder has the same rights."),
+        ("GENERAL PROVISIONS", f"This Note is governed by the laws of {place.state}, where Lender is located. If more than one person signs, their liability is joint and several. Changes need the signature of both parties. A clause that a court strikes out does not affect the rest."),
     ]  # fmt: skip
     for optional in (3, 2):
         if rng.random() < 0.25:
             del sections[optional]
     definitions = "\n".join(
         (
-            '"Collateral" means any property taken as security for payment of this Note.',
-            '"Loan" means the loan evidenced by this Note.',
-            '"Loan Documents" means the documents related to this Loan signed by Borrower or a guarantor.',
+            '"Collateral" is whatever Borrower has pledged to secure the debt.',
+            '"Loan" is the sum lent under this Note.',
+            '"Loan Documents" are this Note, any security agreement and any guaranty.',
         )
     )  # fmt: skip
     if rng.random() < 0.6:
@@ -305,7 +305,7 @@ def _promissory_note(rng: random.Random) -> Doc:
             ]
         ),
         *(f"{n}. {title}\n{body}" for n, (title, body) in enumerate(sections, 1)),
-        "By signing below, each individual or entity becomes obligated under this Note as Borrower.",
+        "Borrower has read this Note, agrees to its terms and signs it on the date shown.",
         f"BORROWER\n{maybe(rng, 0.5, '/s/ ')}{borrower}\n" + (f"By: {pools.person(rng, 'us')}, {rng.choice(('President', 'Managing Member', 'Owner'))}\n" if business else "") + f"Date: {_day(day)}",
         maybe(rng, 0.4, f"LENDER\n{lender}\nDate: {_day(day)}"),
     )  # fmt: skip
@@ -497,9 +497,9 @@ def _jury_summons(rng: random.Random) -> Doc:
 
 
 _REASONS = (
-    "Income insufficient for amount of credit requested", "Length of employment", "Limited credit experience",
-    "Delinquent past or present credit obligations with others", "Excessive obligations in relation to income",
-    "Number of recent inquiries on credit bureau report", "Unable to verify residence", "Length of residence",
+    "Income too low for the amount requested", "Length of employment", "Limited credit experience",
+    "Late payments on other credit accounts", "Debts too high in relation to income",
+    "Too many recent credit inquiries", "Unable to verify residence", "Length of residence",
 )  # fmt: skip
 _FACTORS = ("Proportion of balances to credit limits is too high", "Too many accounts opened recently", "Time since most recent late payment", "Too few accounts paid as agreed")  # fmt: skip
 
@@ -528,11 +528,11 @@ def _credit_denial(rng: random.Random) -> Doc:
         "\n".join((applicant, *home.lines)),
         rng.choice(("STATEMENT OF CREDIT DENIAL", "NOTICE OF ACTION TAKEN", f"Re: Application {pools.reference(rng, day.year)}")),
         f"Dear {applicant},",
-        f"Thank you for your application of {_long(applied)} for {product}. {rng.choice(('We regret that we are unable to approve your request at this time.', 'After careful review, we cannot offer you credit on the terms you requested.'))}",
+        f"Thank you for your application of {_long(applied)} for {product}. {rng.choice(('We are sorry to tell you that your request was not approved.', 'After careful review, we cannot offer you credit on the terms you requested.'))}",
         f"Principal reasons for our decision\n{listing}",
-        f"Our decision was based in whole or in part on information from the consumer reporting agency below. The agency played no part in the decision and cannot explain it. You have a right to a free copy of your report if you ask within 60 days, and to dispute anything inaccurate in it.\n{pools.brand(rng, 'us')} Credit Reporting, {bureau}, {pools.phone(rng, 'us')}",
+        f"We used a consumer report from the agency below. The agency did not make this decision and cannot tell you why it was made. For the next 60 days you can ask it for a free copy of your report, and you can dispute any error with it at any time.\n{pools.brand(rng, 'us')} Credit Reporting, {bureau}, {pools.phone(rng, 'us')}",
         score,
-        maybe(rng, 0.7, "Notice: The federal Equal Credit Opportunity Act prohibits creditors from discriminating against credit applicants on the basis of race, color, religion, national origin, sex, marital status or age."),
+        maybe(rng, 0.7, "Notice: Under the Equal Credit Opportunity Act, a lender may not turn an applicant down because of race, color, religion, national origin, sex, marital status or age."),
         f"Sincerely,\n{rng.choice(('Credit Department', 'Lending Operations', pools.person(rng, 'us')))}\n{lender}",
     )  # fmt: skip
     return Doc(
