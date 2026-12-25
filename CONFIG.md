@@ -471,8 +471,14 @@ de-duplicated source: there is nothing left to restore.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `retention_days` | int | `180` | How long finished operations are kept. |
+| `retention_days` | int | `180` | How long an operation is kept after it finished. |
 | `enforce_retention` | bool | `true` | Whether that happens on its own. |
+
+The days count from when the operation finished: when the file was moved, when
+you undid the move, or when you rejected it. A file that waited in the queue and
+was approved today can be undone for the whole period. An operation without such
+a date, such as one that failed, counts from when it was recorded. `ordo purge
+--older-than` and `ordo doctor` go by the same date.
 
 Only finished operations are purged. One still in flight describes a file whose
 fate is unresolved, and dropping it would strand that file with nothing to
@@ -486,7 +492,8 @@ After `retention_days`, a move you declined long ago is forgotten and ordo will
 propose it again the next time it sees the file. Raise `retention_days`, or
 move the file, if you would rather it did not.
 
-**Remembered classifications expire on the same clock.** A cached `reasoning` is
+**Remembered classifications expire after `retention_days` too**, counted from
+when the model answered. A cached `reasoning` is
 a sentence the model wrote about one of your documents, which is the same
 category of data as the operation row that references it.
 

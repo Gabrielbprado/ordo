@@ -428,6 +428,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of them is closed. The other files are still restored, and the same command
   works once the permission is fixed.
   ([#28](https://github.com/Gabrielbprado/ordo/issues/28))
+- **A file approved long after it was scanned can be undone.** `retention_days`
+  counted from when an operation was recorded, so a file that waited in the
+  queue for longer than that lost its record soon after you approved it. The
+  days now count from when the file was moved, or the move undone or rejected.
+  This also means some records are kept for longer than before. `ordo purge
+  --older-than` and `ordo doctor` go by the same date.
+  ([#60](https://github.com/Gabrielbprado/ordo/issues/60))
 - **`ordo doctor` tells its own file from an identical one.** If a move is
   interrupted and the same document is then saved under the destination's name
   by you or another program, `ordo doctor` leaves both files where they are,

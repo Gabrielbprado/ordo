@@ -59,11 +59,23 @@ OperationState = Literal[
     "in_place",
 ]
 
-#: The states nothing will move on from.  Public because retention deletes
-#: exactly these and `ordo doctor` counts exactly these: two copies of the list
-#: would let doctor's "will be removed on the next run" drift away from what is
-#: actually removed the moment a new state is added.
+#: The states nothing will move on from, which are the ones retention deletes.
 TERMINAL_STATES = frozenset({"applied", "failed", "undone", "rejected", "in_place"})
+
+#: When an operation reached the state it is in, as SQL.  A move approved today
+#: may have been recorded long ago, and undo needs its row from today on.  Not
+#: every state notes a date, and a row without one goes by when it was recorded,
+#: so that nothing is kept forever.
+_FINISHED_AT = """
+    COALESCE(
+        CASE state
+            WHEN 'applied' THEN applied_at
+            WHEN 'undone' THEN undone_at
+            WHEN 'rejected' THEN rejected_at
+        END,
+        created_at
+    )
+"""
 
 
 #: How long to wait for another ordo that is using the journal.
@@ -761,20 +773,36 @@ class Journal:
     # -- maintenance -----------------------------------------------------
 
     def purge_older_than(self, days: int, *, now: datetime | None = None) -> int:
-        """Delete terminal operations older than `days`, returning how many.
+        """Delete operations that finished more than `days` ago, returning how many.
 
         Only terminal states are eligible: an operation still in `pending`
         describes a file whose fate is unresolved, and dropping it would strand
         that file with nothing to reconcile against.
         """
+        expired, parameters = self._expired(days, now)
+        with self.transaction() as cursor:
+            cursor.execute(f"DELETE FROM operations WHERE {expired}", parameters)  # noqa: S608
+            return cursor.rowcount
+
+    def count_older_than(self, days: int, *, now: datetime | None = None) -> int:
+        """How many operations `purge_older_than` would delete."""
+        expired, parameters = self._expired(days, now)
+        with self._lock:
+            row = self._connection.execute(
+                f"SELECT COUNT(*) AS total FROM operations WHERE {expired}",  # noqa: S608
+                parameters,
+            ).fetchone()
+        return int(row["total"])
+
+    @staticmethod
+    def _expired(days: int, now: datetime | None) -> tuple[str, tuple[str, ...]]:
+        """The one rule for what retention deletes, as a condition and its values."""
         cutoff = ((now or datetime.now(UTC)) - timedelta(days=days)).astimezone(UTC).isoformat()
         placeholders = ",".join("?" * len(TERMINAL_STATES))
-        with self.transaction() as cursor:
-            cursor.execute(
-                f"DELETE FROM operations WHERE created_at < ? AND state IN ({placeholders})",  # noqa: S608
-                (cutoff, *sorted(TERMINAL_STATES)),
-            )
-            return cursor.rowcount
+        return (
+            f"state IN ({placeholders}) AND {_FINISHED_AT} < ?",
+            (*sorted(TERMINAL_STATES), cutoff),
+        )
 
     def purge_everything(self) -> tuple[int, int]:
         """Erase every operation, every remembered classification and every vector.

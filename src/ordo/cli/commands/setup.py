@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import shutil
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import typer
@@ -32,7 +31,7 @@ from ordo.extract.registry import Registry, build_registry
 from ordo.extract.sandbox import tool_available
 from ordo.journal.embeddings import EmbeddingStore
 from ordo.journal.reconcile import reconcile
-from ordo.journal.store import TERMINAL_STATES, Journal
+from ordo.journal.store import Journal
 from ordo.pipeline.approval import stale_reason
 from ordo.privacy.consent import RELAY_NOTE, describe_mismatch, load_consent
 from ordo.privacy.retention import enforce_retention
@@ -493,7 +492,7 @@ def _check_retention(context: AppContext, config: Config) -> Check:
         )
 
     try:
-        due = _rows_past_retention(context, section.retention_days)
+        due = context.journal.count_older_than(section.retention_days)
     except JournalError as exc:  # pragma: no cover — reported by the journal check
         return Check("retention", ok=True, detail=str(exc), fatal=False)
 
@@ -506,24 +505,6 @@ def _check_retention(context: AppContext, config: Config) -> Check:
         ),
         fatal=False,
     )
-
-
-def _rows_past_retention(context: AppContext, days: int) -> int:
-    """Count what is due, without removing it.  `doctor` reports, `run` acts.
-
-    The state list comes from `TERMINAL_STATES` rather than being spelled out
-    again, so this count cannot drift from what `purge_older_than` actually
-    deletes.
-    """
-    cutoff = (datetime.now(UTC) - timedelta(days=days)).isoformat()
-    placeholders = ",".join("?" * len(TERMINAL_STATES))
-    with context.journal.transaction() as cursor:
-        cursor.execute(
-            "SELECT COUNT(*) AS due FROM operations "  # noqa: S608
-            f"WHERE created_at < ? AND state IN ({placeholders})",
-            (cutoff, *sorted(TERMINAL_STATES)),
-        )
-        return int(cursor.fetchone()["due"])
 
 
 def _check_plugins(config: Config, registry: Registry) -> list[Check]:

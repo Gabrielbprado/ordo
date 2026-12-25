@@ -12,6 +12,7 @@ import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ from typer.testing import CliRunner
 
 from ordo.cli.commands import review
 from ordo.cli.main import app
+from ordo.journal.store import Journal
 
 runner = CliRunner()
 
@@ -411,6 +413,24 @@ class TestDoctorAndPurge:
     def test_doctor_is_silent_about_an_empty_queue(self, home: Path) -> None:
         assisted(home)
         assert "approval queue" not in invoke("doctor")
+
+    @pytest.mark.parametrize("command", [("doctor",), ("purge", "--older-than", "180", "--yes")])
+    def test_a_move_approved_after_a_long_wait_can_still_be_undone(
+        self, home: Path, command: tuple[str, ...]
+    ) -> None:
+        assisted(home)
+        target = queue_one(home)
+        long_ago = (datetime.now(UTC) - timedelta(days=200)).isoformat()
+        with Journal(home / ".local" / "share" / "ordo" / "journal.sqlite3") as journal:
+            journal._connection.execute("UPDATE operations SET created_at = ?", (long_ago,))
+        invoke("review", "--approve", "1")
+        assert not target.exists()
+
+        output = invoke(*command)
+
+        assert "will be removed on the next run" not in output
+        assert "restored to ~/Downloads/foto.png" in invoke("undo", "1")
+        assert target.read_text(encoding="utf-8") == "imagem"
 
     def test_purge_says_that_erasing_forgets_a_rejection(self, home: Path) -> None:
         assisted(home)
