@@ -42,6 +42,7 @@ __all__ = [
     "styled",
     "warn",
     "warn_source_left",
+    "warn_undo_left",
     "warn_unfinished",
 ]
 
@@ -148,19 +149,27 @@ def warn(message: str) -> None:
     console.print(styled(("warning:", "bold yellow"), f" {one_line(message)}"))
 
 
-def warn_source_left(path: Path, *, maybe_stuck: bool = False) -> None:
-    """Say that a file is still at the path one was just moved away from.
-
-    `maybe_stuck` adds that it may be there because it could not be removed.
-    """
-    stuck = ", or it could not be removed" if maybe_stuck else ""
-    console.print(
-        Text.assemble(
-            ("warning: ", "bold yellow"),
-            f"{shorten(path)} was changed by another program, or one may still be "
-            f"writing to it{stuck}, so what is there now was left alone.",
-        )
+def warn_source_left(path: Path) -> None:
+    """Say that a file is still at the path one was just moved away from."""
+    warn(
+        f"{shorten(path)} was changed by another program, or one may still be "
+        "writing to it, so what is there now was left alone."
     )
+
+
+def warn_undo_left(path: Path, reason: str | None) -> None:
+    """Say that a file is still at the path an undo has just brought one back from.
+
+    `reason` is a sentence that names the file.  It is not known for one that
+    stays in the trash.
+    """
+    if reason is None:
+        warn(
+            f"{shorten(path)} was changed by another program, or one may still be writing "
+            "to it, or it could not be removed, so what is there now was left alone."
+        )
+        return
+    warn(f"there is still a file at {shorten(path)}: {reason.replace(str(path), 'it')}.")
 
 
 def warn_unfinished(names: Sequence[str]) -> None:

@@ -254,6 +254,108 @@ def test_a_disk_that_cannot_tell_keeps_the_source(
     assert list(documents.iterdir()) == []
 
 
+# -- programs on another computer --------------------------------------------
+#
+# The kernel does not know them, so none is started here: a lease is granted,
+# as it is on a real mount.
+
+
+SHARED = "cannot tell whether a program on another computer is still writing to"
+
+
+@pytest.fixture
+def shared(other_fs: Path, mounted_as: Callable[..., None]) -> Path:
+    """A folder that is mounted with `sshfs`, as far as ordo can tell."""
+    mounted_as(other_fs, "fuse.sshfs")
+    return other_fs
+
+
+@pytest.mark.parametrize("disposal", ["trash", "unlink"])
+def test_a_file_on_a_shared_folder_is_not_copied_away(
+    shared: Path, documents: Path, disposal: Disposal
+) -> None:
+    source = shared / "scan.pdf"
+    source.write_bytes(FIRST)
+
+    with pytest.raises(OrdoError, match=SHARED):
+        safe_move(
+            source,
+            documents / "scan.pdf",
+            allowed_roots=[documents],
+            cross_fs_source_disposal=disposal,
+        )
+
+    assert source.read_bytes() == FIRST
+    assert list(documents.iterdir()) == []
+
+
+def test_a_move_inside_a_shared_folder_is_as_before(
+    tmp_path: Path,
+    documents: Path,
+    writing: Callable[..., Writer],
+    mounted_as: Callable[..., None],
+) -> None:
+    mounted_as(tmp_path, "fuse.sshfs")
+    source = tmp_path / "scan.pdf"
+    source.write_bytes(FIRST)
+    writer = writing(source)
+
+    outcome = safe_move(source, documents / "scan.pdf", allowed_roots=[documents])
+
+    writer.finish()
+    assert outcome.destination.read_bytes() == writer.whole
+    assert not outcome.source_left
+    assert not source.exists()
+
+
+def test_a_duplicate_on_a_shared_folder_stays(shared: Path, documents: Path) -> None:
+    source = shared / "scan.pdf"
+    source.write_bytes(FIRST)
+    (documents / "scan.pdf").write_bytes(FIRST)
+
+    with pytest.raises(OrdoError, match=SHARED):
+        safe_move(source, documents / "scan.pdf", allowed_roots=[documents])
+
+    assert source.read_bytes() == FIRST
+
+
+def test_a_trash_on_another_disk_does_not_take_a_file_from_a_shared_folder(
+    shared: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trash = tmp_path / "far" / "Trash"
+    monkeypatch.setattr("ordo.trash.trash_root_for", lambda *_, **__: trash)
+    source = shared / "scan.pdf"
+    source.write_bytes(FIRST)
+
+    with pytest.raises(OrdoError, match=SHARED):
+        trash_file(source)
+
+    assert source.read_bytes() == FIRST
+    assert [path for path in trash.rglob("*") if path.is_file()] == []
+
+
+@pytest.mark.parametrize("disposal", ["trash", "unlink"])
+def test_finishing_an_interrupted_move_leaves_the_source_on_a_shared_folder(
+    shared: Path, documents: Path, tmp_path: Path, disposal: Disposal
+) -> None:
+    source, destination = shared / "scan.pdf", documents / "scan.pdf"
+    source.write_bytes(FIRST)
+    destination.write_bytes(FIRST)
+    with Journal(tmp_path / "journal.sqlite3") as journal:
+        row = record(journal, source, destination)
+        journal.mark_claimed(
+            row.id,
+            destination=destination,
+            deduplicated=False,
+            placed_inode=destination.stat().st_ino,
+        )
+
+        report = reconcile(journal, duplicate_disposal=disposal)
+
+        assert [result.left_at for result in report.completed] == [source]
+        assert source.read_bytes() == FIRST
+
+
 # -- duplicates and the trash ------------------------------------------------
 
 
@@ -491,6 +593,52 @@ def test_scan_says_why_a_file_was_not_moved(
     assert "1 moved" in ordo("scan", str(source.parent), "--apply")
     [filed] = home.rglob("*foto.png")
     assert filed.read_bytes() == writer.whole
+
+
+def test_a_file_on_a_shared_folder_stays_and_the_output_says_why(home: Path, shared: Path) -> None:
+    source = shared / "foto.png"
+    source.write_bytes(FIRST)
+
+    preview = ordo("scan", str(shared))
+    assert "in_use" in preview
+    assert "planned" not in preview
+    assert f"{SHARED} {source}" in preview
+    assert f"{SHARED} {source}" in ordo("scan", str(shared), "--apply", code=1)
+    assert f"{SHARED} {source}" in ordo("run", str(source), code=1)
+
+    assert source.read_bytes() == FIRST
+    assert not list(home.rglob("foto.png"))
+
+
+def test_undoing_a_move_to_a_shared_folder_says_that_a_copy_stays_there(
+    home: Path, shared: Path
+) -> None:
+    source, filed = home / "Downloads" / "foto.png", shared / "foto.png"
+    source.write_bytes(FIRST)
+    config = home / ".config" / "ordo" / "config.toml"
+    text = config.read_text(encoding="utf-8")
+    assert '"~/Documents/imagens"' in text
+    config.write_text(text.replace('"~/Documents/imagens"', f'"{shared}"'), encoding="utf-8")
+    with Journal(home / "share" / "ordo" / "journal.sqlite3") as journal:
+        row = record(journal, source, filed)
+        shutil.move(source, filed)
+        journal.mark_applied(
+            row.id,
+            applied_path=filed,
+            deduplicated=False,
+            cross_filesystem=True,
+            trash_path=None,
+        )
+
+    output = ordo("undo", str(row.id))
+
+    assert "restored to ~/Downloads/foto.png" in output
+    assert (
+        f"there is still a file at {filed}: cannot tell whether a program on another computer "
+        "is still writing to it, so it was left in place."
+    ) in output
+    assert "changed by another program" not in output
+    assert source.read_bytes() == filed.read_bytes() == FIRST
 
 
 @pytest.mark.parametrize("folder", ["existing folder", "new folder"])

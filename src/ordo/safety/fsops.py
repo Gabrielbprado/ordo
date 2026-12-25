@@ -170,6 +170,8 @@ class MoveOutcome:
     #: The file is at `destination`, and `source` was not removed: another
     #: program changed or replaced it during the move, or may still write to it.
     source_left: bool = False
+    #: Which of these it was, as a sentence, if `source_left` is set.
+    left_reason: str | None = None
 
 
 def open_regular_file(path: Path) -> int:
@@ -613,6 +615,7 @@ def safe_move(
                         raise FileSystemError(msg)
 
                 source_left = False
+                left_reason = None
                 trashed = None
                 # After a rename, whatever is at the old name now is not the
                 # file that was moved, so there is nothing left to remove.
@@ -635,10 +638,11 @@ def safe_move(
                                 dir_fd=dir_fd,
                             ),
                         )
-                    except SourceChangedError:
+                    except SourceChangedError as exc:
                         # The file that was asked for is at the destination, and
                         # may exist nowhere else by now, so the move stands.
                         source_left = os.path.lexists(source)
+                        left_reason = str(exc) if source_left else None
 
                 return MoveOutcome(
                     source=source,
@@ -652,6 +656,7 @@ def safe_move(
                     renamed_to_avoid_collision=attempt > 0,
                     trash_path=trashed,
                     source_left=source_left,
+                    left_reason=left_reason,
                 )
 
             msg = f"no free name for {destination} after {max_collisions} attempts"

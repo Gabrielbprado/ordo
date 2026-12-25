@@ -21,7 +21,7 @@ import errno
 import os
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import NoReturn
 
@@ -90,6 +90,30 @@ def no_hard_links(monkeypatch: pytest.MonkeyPatch) -> None:
         raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
 
     monkeypatch.setattr(os, "link", refuse)
+
+
+@pytest.fixture
+def mounted_as(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """Let the kernel's list of mounts name another type for the disk of a folder.
+
+    For a filesystem that CI does not have.  Everything else about it is real.
+    """
+    mounts = Path("/proc/self/mountinfo")
+    real = Path.read_bytes
+
+    def pretend(folder: Path, kind: str, *, mount_point: bytes = rb"/mnt/my\040disk") -> None:
+        device = folder.stat().st_dev
+        number = f"{os.major(device)}:{os.minor(device)}".encode()
+        line = b"900 1 %b / %b rw,nosuid,nodev shared:1 - %b x: rw\n"
+
+        def read_bytes(path: Path) -> bytes:
+            if path != mounts:
+                return real(path)
+            return line % (number, mount_point, kind.encode()) + real(path)
+
+        monkeypatch.setattr(Path, "read_bytes", read_bytes)
+
+    return pretend
 
 
 def _no_second_filesystem(reason: str) -> NoReturn:
