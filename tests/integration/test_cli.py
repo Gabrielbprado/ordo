@@ -8,6 +8,7 @@ tests on the individual layers cannot see.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -20,6 +21,7 @@ from typer.testing import CliRunner
 
 from ordo import __version__
 from ordo.cli.main import app, main
+from ordo.config.loader import load_config
 from ordo.config.models import WatchFolder
 from ordo.errors import FileSystemError
 from ordo.journal.store import Journal, PlannedOperation
@@ -57,6 +59,28 @@ def invoke_failing(*args: str) -> str:
     result = runner.invoke(app, list(args))
     assert result.exit_code != 0, f"`ordo {' '.join(args)}` should have failed:\n{result.output}"
     return result.output
+
+
+def answering(typed: str, *args: str) -> tuple[int, str]:
+    result = runner.invoke(app, ["init", *args], input=typed)
+    return result.exit_code, result.output
+
+
+def config_file(home: Path) -> Path:
+    return home / ".config" / "ordo" / "config.toml"
+
+
+def existing_config(home: Path, body: str | None) -> None:
+    if body is not None:
+        config_file(home).parent.mkdir(parents=True)
+        config_file(home).write_text(body, encoding="utf-8")
+
+
+def assert_config_is(home: Path, body: str | None) -> None:
+    """And nothing half written next to it."""
+    folder = config_file(home).parent
+    found = {entry.name: entry.read_text(encoding="utf-8") for entry in folder.glob("*")}
+    assert found == ({} if body is None else {"config.toml": body})
 
 
 def initialized(home: Path) -> None:
@@ -119,6 +143,98 @@ class TestInit:
         assert "[classify]" in with_ollama
         assert "enabled = true" in with_ollama
         assert "off" in with_ollama.lower()
+
+    @pytest.mark.parametrize(
+        "answer", ["Downloads", "./Downloads", "../x", "$HOME/Downloads", "~nobody-here/x", "  "]
+    )
+    def test_a_folder_that_is_not_a_whole_path_is_asked_again(
+        self, home: Path, answer: str
+    ) -> None:
+        code, output = answering(f"{answer}\n~/Inbox\n{answer}\n~/Papers\n" + "\n" * 20)
+
+        assert code == 0, output
+        again = "Please type the whole path, starting with / or ~/, such as "
+        assert output.count(f"{again}~/Downloads\n") == 1
+        assert output.count(f"{again}~/Documents\n") == 1
+        config = load_config(config_file(home))
+        assert [folder.path for folder in config.watch] == [home / "Inbox"]
+        assert config.triage.destination == home / "Papers" / "_triagem"
+
+    def test_enter_accepts_what_is_suggested(self, home: Path) -> None:
+        code, output = answering("\n" * 20)
+
+        assert code == 0, output
+        assert "Please type" not in output
+        with_enter = config_file(home).read_bytes()
+        invoke("init", "--yes", "--force")
+        assert config_file(home).read_bytes() == with_enter
+
+    def test_a_whole_path_is_taken_as_it_is(self, home: Path) -> None:
+        code, output = answering(f"{home}/Inbox\n{home}/Papers\n" + "\n" * 20)
+
+        assert code == 0, output
+        assert "Please type" not in output
+        assert load_config(config_file(home)).watch[0].path == home / "Inbox"
+
+    @pytest.mark.parametrize("typed", ["", "Downloads\n", "\n", "\nDocuments\n", "\n\n\n"])
+    @pytest.mark.parametrize("before", [None, "mine = true\n"])
+    def test_it_stops_when_the_input_ends(self, home: Path, typed: str, before: str | None) -> None:
+        existing_config(home, before)
+
+        code, output = answering(typed, "--force")
+
+        assert code == 1
+        assert "Aborted" in output
+        assert_config_is(home, before)
+
+    @pytest.mark.parametrize(
+        "folder",
+        ['/tmp/a"b', "/etc/ordo", "/tmp/\udcff"],
+        ids=["breaks the file", "is refused", "is not text"],
+    )
+    @pytest.mark.parametrize("before", [None, "mine = true\n"])
+    def test_a_configuration_that_does_not_load_is_not_written(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch, folder: str, before: str | None
+    ) -> None:
+        existing_config(home, before)
+        monkeypatch.setattr("ordo.cli.commands.setup.xdg_user_dir", lambda *_, **__: Path(folder))
+
+        output = invoke_failing("init", "--yes", "--force")
+
+        assert "No configuration was written" in output
+        assert "configuration written to" not in output
+        assert_config_is(home, before)
+
+    @pytest.mark.parametrize("before", [None, "mine = true\n"])
+    def test_a_disk_that_is_full_leaves_what_was_there(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch, before: str | None
+    ) -> None:
+        existing_config(home, before)
+
+        def full(_descriptor: int) -> None:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+        monkeypatch.setattr("ordo.cli.commands.setup.os.fsync", full)
+
+        invoke_failing("init", "--yes", "--force")
+
+        assert_config_is(home, before)
+
+    def test_force_keeps_the_permissions_and_a_link(self, home: Path) -> None:
+        config = config_file(home)
+        real = home / "dotfiles" / "ordo.toml"
+        real.parent.mkdir()
+        real.write_text("mine = true\n", encoding="utf-8")
+        real.chmod(0o600)
+        config.parent.mkdir(parents=True)
+        config.symlink_to(real)
+
+        invoke("init", "--yes", "--force")
+
+        assert config.is_symlink()
+        assert load_config(real).mode == "shadow"
+        assert real.stat().st_mode & 0o777 == 0o600
+        assert [entry.name for entry in real.parent.iterdir()] == ["ordo.toml"]
 
 
 class TestDoctor:
