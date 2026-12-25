@@ -21,8 +21,11 @@ Bare `ordo purge` reports what exists and what you would type.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+import stat
+import tempfile
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -185,18 +188,18 @@ def export_command(
         print(visible_json(rendered), end="")
         return
 
-    output = output.expanduser()
+    try:
+        output = output.expanduser()
+    except RuntimeError as exc:
+        error(f"Could not write {output}: {exc}")
+        raise typer.Exit(code=1) from exc
+
     try:
         if not force and output.exists() and not output.is_dir():
             error(f"{output} already exists. Pass --force to replace it.")
             raise typer.Exit(code=1)
 
-        # 0600 before any content, because this file holds every filename ordo has
-        # ever organized — the most revealing thing it can produce.
-        descriptor = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(rendered)
-        output.chmod(0o600)
+        _write_export_file(output, rendered)
     except OSError as exc:
         error(f"Could not write {output}: {exc.strerror or exc}")
         raise typer.Exit(code=1) from exc
@@ -204,6 +207,53 @@ def export_command(
     console.print(f"Wrote {one_line(str(output))} ({len(rendered)} bytes, readable only by you).")
     if not redact:
         warn("this file is not redacted. Use --redact before attaching it to a bug report.")
+
+
+def _write_export_file(output: Path, rendered: str) -> None:
+    """Write the export atomically with mode 0600, preserving symlinks and special files."""
+    # Check output.stat() first so the kernel resolves magic links like /dev/stdout
+    # (which can point to /proc/PID/fd/pipe:[...] that Path.resolve() breaks).
+    try:
+        output_stat = output.stat()
+    except FileNotFoundError:
+        output_stat = None
+
+    if output_stat is not None and stat.S_ISDIR(output_stat.st_mode):
+        raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(output))
+
+    # Special files such as /dev/stdout or FIFOs cannot be atomically replaced via rename.
+    if output_stat is not None and not stat.S_ISREG(output_stat.st_mode):
+        descriptor = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(rendered)
+        return
+
+    # Follow an existing symlink to a regular (or not-yet-created) file so we replace
+    # the target rather than replacing the symlink itself.
+    target = output.resolve(strict=False) if output.is_symlink() else output
+
+    # 0600 before any content, because this file holds every filename ordo has
+    # ever organized — the most revealing thing it can produce.
+    fd, tmp_name = tempfile.mkstemp(
+        dir=target.parent,
+        prefix=".ordo-export-",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = -1
+            handle.write(rendered)
+            handle.flush()
+            os.fsync(handle.fileno())
+        tmp_path.replace(target)
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def _show_consent(context: AppContext) -> None:

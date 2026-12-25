@@ -431,6 +431,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   user. Such a file could be moved to another disk before, and now stays where
   it is. `ordo undo` still brings a file back in that case, and says where the
   other copy is. `ordo scan` now prints why a file was not moved.
+- **A file on an `sshfs` folder is not moved to another disk.** A program on the
+  other computer could still be writing to it, which the system here does not
+  know, and the rest of the file was lost without a warning. ordo now leaves such
+  a file where it is and says why, even if it is finished. Moves inside the
+  mounted folder and into it work as before. `ordo undo` of a move into it leaves
+  a copy there, and its warning now names the one reason instead of three.
+  ([#87](https://github.com/Gabrielbprado/ordo/issues/87))
 - **`ordo scan` leaves a file that is still changing where it is.** The setting
   `stable_seconds` had no effect, so a file from `curl -o` or `scp` could be
   organized before it was complete. A file that changed less than `stable_seconds`

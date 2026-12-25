@@ -7,7 +7,7 @@ import fcntl
 import os
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -78,6 +78,60 @@ def test_not_being_able_to_tell_is_refused_too(
     with pytest.raises(SourceInUseError, match=f"cannot tell.*{os.strerror(code)}"):  # noqa: SIM117
         with no_writers(fd, path):
             pass
+
+
+# The lease is granted here, as it is on a real mount with a writer on the far side.
+def test_a_folder_shared_by_sshfs_is_refused_although_the_lease_is_granted(
+    path: Path, fd: int, mounted_as: Callable[..., None]
+) -> None:
+    mounted_as(path.parent, "fuse.sshfs")
+
+    with (
+        pytest.raises(SourceInUseError, match=r"cannot tell.*on another computer") as refused,
+        no_writers(fd, path),
+    ):
+        pass
+
+    assert str(path) in str(refused.value)
+    assert fcntl.fcntl(fd, fcntl.F_GETLEASE) == fcntl.F_UNLCK
+
+
+def test_a_program_on_this_computer_is_the_reason_given_there_too(
+    path: Path, fd: int, mounted_as: Callable[..., None]
+) -> None:
+    mounted_as(path.parent, "fuse.sshfs")
+
+    with (
+        path.open("ab"),
+        pytest.raises(SourceInUseError, match="another program may still be writing"),
+        no_writers(fd, path),
+    ):
+        pass
+
+
+@pytest.mark.parametrize("kind", ["ext4", "btrfs", "xfs", "tmpfs", "vfat", "exfat"])
+def test_a_local_disk_is_not_a_shared_folder(
+    path: Path, fd: int, mounted_as: Callable[..., None], kind: str
+) -> None:
+    mounted_as(path.parent, kind)
+
+    with no_writers(fd, path):
+        pass
+
+
+def test_not_knowing_what_disk_it_is_is_refused(
+    path: Path, fd: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(_: Path) -> bytes:
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+
+    monkeypatch.setattr(Path, "read_bytes", refuse)
+
+    with (
+        pytest.raises(SourceInUseError, match=r"cannot tell.*\(Permission denied\)"),
+        no_writers(fd, path),
+    ):
+        pass
 
 
 def test_a_program_that_opens_the_file_meanwhile_is_noticed(path: Path) -> None:

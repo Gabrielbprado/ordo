@@ -34,6 +34,8 @@ class UndoResult:
     #: program changed it meanwhile or may still be writing to it, or it could
     #: not be removed.
     left_at: Path | None = None
+    #: Which of these it was, as a sentence that names the file, if that is known.
+    left_reason: str | None = None
     refusal: str | None = None
 
 
@@ -153,6 +155,7 @@ def _undo_move(record: OperationRecord) -> UndoResult:
         reversed_=True,
         restored_to=outcome.destination,
         left_at=current if outcome.source_left else None,
+        left_reason=outcome.left_reason,
     )
 
 
