@@ -278,6 +278,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An e-mail address with accents is redacted whole.** `joão@exemplo.com.br`
+  and `maria@açúcar.com.br` now become `[EMAIL]`, in the excerpt, the file name
+  and the document metadata. So do addresses in Greek or Cyrillic letters, with
+  an apostrophe in the name, or right after a long dotted line.
 - **A file name that is not valid UTF-8 no longer stops a scan.** Archives made
   on other systems can leave names like that behind. `ordo scan` now lists the
   file as an error, with the odd bytes written as `\xe9`, leaves it where it is

@@ -74,7 +74,7 @@ excerpt, in the filename and in the metadata.
 | `[CARD]` | Payment card | Luhn |
 | `[IBAN]` | Bank account | Mod 97, ISO 13616 |
 | `[PHONE]` | Brazilian phone | Area code that exists, 10 or 11 digits |
-| `[EMAIL]` | E-mail address | Shape |
+| `[EMAIL]` | E-mail address, with or without accents | Shape, in Latin, Greek or Cyrillic letters |
 | `[CEP]` | Postcode | Shape, hyphenated form only |
 | `[PIX]` | Random PIX key | UUID with `pix` nearby |
 | `[TOKEN]` | API key, JWT, secret | Issued prefix, JWT shape, or high entropy |

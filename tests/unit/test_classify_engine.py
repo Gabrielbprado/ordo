@@ -13,10 +13,11 @@ from __future__ import annotations
 
 import json
 import textwrap
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -386,6 +387,22 @@ class TestRedactionOnTheWayOut:
         build_engine(tmp_path, provider, redactor=Redactor()).classify(sensitive)
 
         assert "52998224725" not in self._sent(provider)
+
+    @pytest.mark.parametrize("form", ["NFC", "NFD"])
+    def test_an_email_with_accents_does_not_leave_by_any_channel(
+        self, tmp_path: Path, form: Literal["NFC", "NFD"]
+    ) -> None:
+        """The excerpt was normalized on the way in; the file name was not."""
+        address = unicodedata.normalize(form, "joão@açúcar.com.br")
+        path = tmp_path / f"recibo de {address}.txt"
+        path.write_text(f"Recibo\nContato: {address}\n", encoding="utf-8")
+        provider = FakeProvider(replies=[json.dumps(VALID)])
+        build_engine(tmp_path, provider, redactor=Redactor()).classify(path)
+
+        sent = self._sent(provider)
+        assert "File name: recibo de [EMAIL]\n" in sent
+        assert "Contato: [EMAIL]\n" in sent
+        assert "@" not in sent
 
     def test_the_metadata_values_are_redacted_and_the_keys_are_not(self, tmp_path: Path) -> None:
         """A PDF's author and a photo's EXIF travel outside the excerpt."""

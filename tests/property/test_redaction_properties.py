@@ -16,7 +16,9 @@ numbers somebody happened to think of.
 from __future__ import annotations
 
 import time
+import unicodedata
 from itertools import pairwise
+from typing import Literal
 
 from hypothesis import HealthCheck, assume, given, settings
 from hypothesis import strategies as st
@@ -52,6 +54,16 @@ NON_DIGIT = st.text(alphabet=st.characters(blacklist_categories=("Nd", "Cc", "Cs
 ELEVEN_DIGITS = st.text(alphabet="0123456789", min_size=11, max_size=11)
 
 ANY_TEXT = st.text(max_size=400)
+
+#: Pieces of an address, with letters that may be written with a mark apart.
+WORD = st.text(alphabet="abcxyzáâãçéíñöúÇÉøßжйλώ", min_size=1, max_size=8)
+
+ADDRESS = st.builds(
+    lambda name, mark, domain: f"{mark.join(name)}@{'.'.join(domain)}",
+    name=st.lists(WORD, min_size=1, max_size=3),
+    mark=st.sampled_from(["", ".", "_", "-", "+", "'", "\u2019"]),
+    domain=st.lists(WORD, min_size=2, max_size=5),
+)
 
 KINDS: tuple[PlaceholderKind, ...] = ("CPF", "CNPJ", "CARD", "EMAIL", "PHONE", "TOKEN")
 
@@ -128,6 +140,22 @@ def test_a_real_cnpj_with_letters_never_survives(prefix: str, before: str, after
         assert cnpj not in REDACTOR.redact(f"{before} {cnpj} {after}").text
 
 
+@given(
+    address=ADDRESS,
+    form=st.sampled_from(["NFC", "NFD"]),
+    before=NON_DIGIT,
+    after=NON_DIGIT,
+)
+@SETTINGS
+def test_no_part_of_an_email_survives(
+    address: str, form: Literal["NFC", "NFD"], before: str, after: str
+) -> None:
+    """Exact, because a piece of the name left beside `[EMAIL]` is the failure."""
+    written = unicodedata.normalize(form, address)
+    expected = f"{REDACTOR.redact(before).text} [EMAIL] {REDACTOR.redact(after).text}"
+    assert REDACTOR.redact(f"{before} {written} {after}").text == expected
+
+
 @given(text=ANY_TEXT)
 @SETTINGS
 def test_it_is_total_and_cannot_grow_without_bound(text: str) -> None:
@@ -189,6 +217,12 @@ def test_no_pattern_backtracks_catastrophically() -> None:
         ("529.982.247-2" * 300),
         ("12.ABC.345/01DE-3" * 240),
         ("AB CDE FGH IJKL " * 250),
+        "é" * 4000,
+        "e\u0301" * 2000,
+        "a'" * 2000,
+        ("é" * 64 + "@") * 61,
+        "é@" + "-" * 3998,
+        ("é@" + ("é" * 63 + ".") * 4) * 15,
     ]
     started = time.monotonic()
     for text in hostile:
