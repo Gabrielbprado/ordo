@@ -478,6 +478,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   emoji, Arabic and Hebrew are shown as before. On the screen, `ordo extract
   --json` and `ordo export` write these characters as JSON escapes, which read
   back as the same text.
+- **`[extract] enabled = false` also covers the model.** With it, files are
+  routed by name and size only and no model is asked, even with `[classify]` on.
+  `ordo doctor` says so when one is on and the other is off.
 - **`ordo doctor` tells its own file from an identical one.** If a move is
   interrupted and the same document is then saved under the destination's name
   by you or another program, `ordo doctor` leaves both files where they are,

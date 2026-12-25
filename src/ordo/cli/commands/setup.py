@@ -382,6 +382,20 @@ def _check_classification(config: Config) -> list[Check]:
             )
         ]
 
+    if not config.asks_a_model:
+        return [
+            Check(
+                "classification",
+                ok=False,
+                detail=(
+                    "on, but the model is not used: enabled = false under [extract] keeps "
+                    "ordo from looking inside files. They are routed by rule, then triage. "
+                    "Set enabled = true under [extract] to use the model."
+                ),
+                fatal=False,
+            )
+        ]
+
     if section.provider == "remote":
         return [
             Check(
@@ -447,7 +461,7 @@ def _check_privacy(context: AppContext, config: Config) -> list[Check]:
     """
     checks: list[Check] = []
 
-    if config.classify.enabled and config.classify.provider == "remote":
+    if config.asks_a_model and config.classify.provider == "remote":
         checks.extend(_check_consent(context, config))
         checks.append(_check_api_key(config))
 
@@ -637,7 +651,7 @@ def _check_trash() -> Check:
 
 def _check_neighbours(context: AppContext, config: Config) -> list[Check]:
     """Whether the resemblance layer is on, and whether it has anything yet."""
-    if not config.classify.neighbours:
+    if not config.classify.neighbours or not config.extract.enabled:
         return []
     model = config.classify.embedding_model
     try:

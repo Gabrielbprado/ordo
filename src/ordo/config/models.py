@@ -704,6 +704,15 @@ class Config(_Strict):
         """
         return tuple(dict.fromkeys(path for path, _ in self._all_destinations()))
 
+    @property
+    def asks_a_model(self) -> bool:
+        """Whether any model may be asked about a file.
+
+        Both switches have to be on: `extract.enabled = false` promises that
+        files are routed by name and size only, whatever `[classify]` says.
+        """
+        return self.classify.enabled and self.extract.enabled
+
     def category_by_slug(self, slug: str) -> Category | None:
         for category in self.categories:
             if category.slug == slug:

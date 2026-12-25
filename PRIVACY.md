@@ -16,6 +16,7 @@ it off ordo never opens a socket.
 | Configuration | What leaves |
 |---|---|
 | `[classify] enabled = false` (default) | Nothing. |
+| `[extract] enabled = false` | Nothing, even with `[classify]` on: ordo does not read what your files say, and no model is asked, here or elsewhere. |
 | `provider = "local"` | Nothing leaves the machine. Ollama listens on loopback, and a `local` provider pointed anywhere else is a configuration error. So is a model that Ollama runs on its own servers. |
 | `provider = "remote"` | The four fields below, redacted, to the host you named — and only after you have run `ordo consent`. |
 

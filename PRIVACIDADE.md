@@ -16,6 +16,7 @@ desligada o ordo não abre socket nenhum.
 | Configuração | O que sai |
 |---|---|
 | `[classify] enabled = false` (padrão) | Nada. |
+| `[extract] enabled = false` | Nada, mesmo com o `[classify]` ligado: o ordo não lê o que os seus arquivos dizem, e nenhum modelo é consultado, nem aqui nem fora. |
 | `provider = "local"` | Nada sai da máquina. O Ollama escuta em loopback, e um provedor `local` apontado para outro lugar é erro de configuração. |
 | `provider = "remote"` | Os quatro campos abaixo, redigidos, para o host que você nomeou — e só depois de você ter rodado `ordo consent`. |
 
