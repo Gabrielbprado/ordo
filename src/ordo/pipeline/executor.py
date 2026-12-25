@@ -81,7 +81,11 @@ def execute(
     journal: Journal,
     config: Config,
 ) -> ExecutionResult:
-    """Record `operation` and, in `auto` mode, carry it out."""
+    """Record `operation` and, in `auto` mode, carry it out.
+
+    Raises `HandledElsewhereError`, with nothing recorded or moved, if another
+    ordo is carrying out a move of the same file or has just done it.
+    """
     if config.mode == "shadow":
         record = _plan(journal, operation, "planned")
         return ExecutionResult(record=record, moved=False, final_path=None)

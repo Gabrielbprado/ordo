@@ -183,11 +183,10 @@ class TestTheCommand:
         assert f"the file is at {source}, but it is still at {filed} too" in output
         assert files_in(home) == {source: b"imagem", filed: b"imagem"}
 
-        output = self.ordo("undo", "--last")
+        output = self.ordo("undo", "--last", exit_code=1)
 
-        assert "restored to ~/Downloads/foto.png" in output
-        assert f"warning: ~/{filed.relative_to(home)} was changed" in output
-        assert "or it could not be removed" in output
+        assert "0 of 1 operation(s) undone, 1 left as it is:" in output
+        assert f"the file is back at {source}, but {filed} is still there" in output
         assert files_in(home) == {source: b"imagem", filed: b"imagem"}
 
 

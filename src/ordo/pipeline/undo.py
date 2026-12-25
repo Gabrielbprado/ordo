@@ -136,14 +136,32 @@ def _undo_move(record: OperationRecord) -> UndoResult:
         # work there too.  The file goes back, and the other one stays.
         copy_if_in_use=True,
     )
+    if outcome.already_in_place:
+        return UndoResult(
+            record.id, reversed_=False, refusal=_one_file(current, outcome.destination)
+        )
     return UndoResult(
         record.id,
         reversed_=True,
         restored_to=outcome.destination,
-        # Already in place means one file with both names, which is also what
-        # an undo leaves behind when it could not remove the second one.
-        left_at=current if outcome.source_left or outcome.already_in_place else None,
+        left_at=current if outcome.source_left else None,
     )
+
+
+def _one_file(filed: Path, original: Path) -> str:
+    """Why there is nothing to move when both paths lead to one file.
+
+    An undo that could not remove the filed name leaves this behind.  So did
+    two scans at once, in versions that gave one file two names.
+    """
+    if filed.stat().st_nlink > 1 and not filed.parent.samefile(original.parent):
+        return (
+            f"the file is back at {original}, but {filed} is still there and is the same "
+            "file under a second name. Delete that one if you do not need it"
+        )
+    # Reached by two paths, through a linked folder for example.  Deleting
+    # either would delete the file.
+    return f"{filed} and {original} are the same file, so there is nothing to move back"
 
 
 def _undo_deduplication(record: OperationRecord) -> UndoResult:
