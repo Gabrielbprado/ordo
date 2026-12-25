@@ -74,7 +74,7 @@ trecho, no nome do arquivo e nos metadados.
 | `[CARD]` | Cartão de pagamento | Luhn |
 | `[IBAN]` | Conta bancária | Mod 97, ISO 13616 |
 | `[PHONE]` | Telefone brasileiro | DDD que existe, 10 ou 11 dígitos |
-| `[EMAIL]` | Endereço de e-mail | Formato |
+| `[EMAIL]` | Endereço de e-mail, com ou sem acento | Formato, em letras latinas, gregas ou cirílicas |
 | `[CEP]` | CEP | Formato, só na forma com hífen |
 | `[PIX]` | Chave PIX aleatória | UUID com `pix` por perto |
 | `[TOKEN]` | Chave de API, JWT, segredo | Prefixo emitido, formato JWT, ou entropia alta |

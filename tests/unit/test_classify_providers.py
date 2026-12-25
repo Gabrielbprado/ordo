@@ -82,7 +82,12 @@ class Recorder:
 
 
 def serve(handler: Callable[[Recorder, str, dict[str, Any] | None], tuple[int, object]]) -> Any:
-    """Start a one-thread HTTP server driving `handler`, and yield its host."""
+    """Start a one-thread HTTP server driving `handler`, and yield its host.
+
+    The question about where the model runs is answered here and not recorded,
+    so that `handler` is about the request under test.  That question has its
+    own tests in `test_model_runs_here.py`.
+    """
     recorder = Recorder()
 
     class Handler(BaseHTTPRequestHandler):
@@ -90,10 +95,15 @@ def serve(handler: Callable[[Recorder, str, dict[str, Any] | None], tuple[int, o
             """Silence, so a failing test's output is the failure."""
 
         def _respond(self, payload: dict[str, Any] | None) -> None:
+            if self.path == "/api/show":
+                self._send(200, {"details": {}})
+                return
             recorder.routes.append(self.path)
             if payload is not None:
                 recorder.requests.append(payload)
-            status, body = handler(recorder, self.path, payload)
+            self._send(*handler(recorder, self.path, payload))
+
+        def _send(self, status: int, body: object) -> None:
             encoded = body if isinstance(body, bytes) else json.dumps(body).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")

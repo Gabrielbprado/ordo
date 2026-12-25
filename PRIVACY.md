@@ -16,8 +16,18 @@ it off ordo never opens a socket.
 | Configuration | What leaves |
 |---|---|
 | `[classify] enabled = false` (default) | Nothing. |
-| `provider = "local"` | Nothing leaves the machine. Ollama listens on loopback, and a `local` provider pointed anywhere else is a configuration error. |
+| `provider = "local"` | Nothing leaves the machine. Ollama listens on loopback, and a `local` provider pointed anywhere else is a configuration error. So is a model that Ollama runs on its own servers. |
 | `provider = "remote"` | The four fields below, redacted, to the host you named — and only after you have run `ordo consent`. |
+
+Ollama can also answer for models that run on its own servers, and then it
+passes the text on. With `local`, ordo refuses those: by name when it reads the
+configuration (`something:cloud`, `something:20b-cloud`), and by asking Ollama
+about the model before the first excerpt of each run, because a copied model can
+have any name. That question holds the model's name and nothing else. If Ollama
+does not give a clear answer, nothing is sent and the file goes to triage with
+the reason. The model behind `neighbours = true` is held to the same rule,
+except that without a clear answer the resemblance step is skipped. For a second
+barrier on Ollama's side, start it with `OLLAMA_NO_CLOUD=1`.
 
 For a remote provider, one request per file that no rule matched:
 
@@ -74,7 +84,7 @@ excerpt, in the filename and in the metadata.
 | `[CARD]` | Payment card | Luhn |
 | `[IBAN]` | Bank account | Mod 97, ISO 13616 |
 | `[PHONE]` | Brazilian phone | Area code that exists, 10 or 11 digits |
-| `[EMAIL]` | E-mail address | Shape |
+| `[EMAIL]` | E-mail address, with or without accents | Shape, in Latin, Greek or Cyrillic letters |
 | `[CEP]` | Postcode | Shape, hyphenated form only |
 | `[PIX]` | Random PIX key | UUID with `pix` nearby |
 | `[TOKEN]` | API key, JWT, secret | Issued prefix, JWT shape, or high entropy |

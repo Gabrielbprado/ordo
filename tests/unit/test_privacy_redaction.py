@@ -8,6 +8,9 @@ a class for each, and the second one is longer.
 
 from __future__ import annotations
 
+import unicodedata
+from typing import Literal
+
 import pytest
 
 from ordo.privacy.redaction import (
@@ -117,6 +120,45 @@ class TestWhatIsRemoved:
         result = redactor.redact("NO DIA SEM NOTA 12 ABC 345 01DE 35")
         assert result.text == "NO DIA SEM NOTA [CNPJ]"
 
+    @pytest.mark.parametrize("form", ["NFC", "NFD"])
+    @pytest.mark.parametrize(
+        "address",
+        [
+            "joão@exemplo.com.br",
+            "andré.silva@exemplo.com.br",
+            "josé@exemplo.com.br",
+            "maria@açúcar.com.br",
+            "Ângela_Conceição+nota@São-João.exemplo.com.br",
+            "nguyễn@exemplo.com",
+            "иван@пример.рф",
+            "νίκος@παράδειγμα.ελ",
+            "o'neil@exemplo.com",
+            "o\u2019neil@exemplo.com",
+            "d'andré@exemplo.com",
+        ],
+    )
+    def test_an_email_goes_whole_whatever_its_accents(
+        self, redactor: Redactor, address: str, form: Literal["NFC", "NFD"]
+    ) -> None:
+        """Composed or not: a file name reaches the redactor as it is on disk."""
+        written = unicodedata.normalize(form, address)
+        assert redactor.redact(written).text == "[EMAIL]"
+        assert redactor.redact(f"Contato: <{written}>, hoje").text == "Contato: <[EMAIL]>, hoje"
+        assert redactor.redact_pairs((("author", written),))[0] == (("author", "[EMAIL]"),)
+
+    @pytest.mark.parametrize("quote", ["'", '"', "\u2018", "\u2019", "`"])
+    def test_quotes_around_an_email_stay(self, redactor: Redactor, quote: str) -> None:
+        text = f"email={quote}joão@exemplo.com{quote}"
+        assert redactor.redact(text).text == f"email={quote}[EMAIL]{quote}"
+
+    @pytest.mark.parametrize("filler", [".", "_", "-", "é"])
+    def test_a_long_run_before_an_email_does_not_hide_it(
+        self, redactor: Redactor, filler: str
+    ) -> None:
+        """A form's dotted line, longer than the name of an address may be."""
+        result = redactor.redact(f"E-mail {filler * 100}ana@exemplo.com")
+        assert result.text.endswith(f"{filler}[EMAIL]")
+
 
 class TestWhatSurvives:
     """The false positives.  Each of these destroys meaning if redacted."""
@@ -187,6 +229,30 @@ class TestWhatSurvives:
     def test_prose_is_untouched(self, redactor: Redactor) -> None:
         text = "Contrato de prestação de serviços, assinado em três vias."
         assert redactor.redact(text).text == text
+
+    @pytest.mark.parametrize("form", ["NFC", "NFD"])
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Reunião com @joão.silva e @conceição.oficial às 15h",
+            "João @maria.com.br respondeu",
+            "Olá,@josé.silva",
+            "12 maçãs @ R$ 3,50 e 2 cafés @ 4.90",
+            "limão@3,50 o quilo",
+            "café @5.90",
+            "Preço: R$ 1.234,56 à vista. Ligação grátis.",
+            "@sessão.início\ndef função(ação): ...",
+            "git@ação:projeto",
+            "joão@localhost",
+            "https://exemplo.com/@josé.silva/publicação",
+            "l'été, c'est d'où? 'não' é 'não'",
+        ],
+    )
+    def test_an_accent_or_an_at_sign_is_not_an_email(
+        self, redactor: Redactor, text: str, form: Literal["NFC", "NFD"]
+    ) -> None:
+        written = unicodedata.normalize(form, text)
+        assert redactor.redact(written).text == written
 
 
 class TestOverlaps:

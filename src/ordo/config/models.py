@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import os
 import re
+from ipaddress import IPv6Address
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -38,6 +40,8 @@ __all__ = [
     "Rule",
     "SafetyConfig",
     "WatchFolder",
+    "is_cloud_model",
+    "is_loopback",
 ]
 
 #: The destination every uncertain decision falls back to.  A user category
@@ -66,7 +70,17 @@ _DEFAULT_OLLAMA_HOST = "http://127.0.0.1:11434"
 
 #: Every spelling of "this machine".  A hostname outside this set means the
 #: bytes reach a network interface, whatever the provider is called.
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+#: The server part of an address: one name, or an IPv6 address in brackets,
+#: then maybe a port.  Narrow on purpose.  `urlsplit` and the code that opens
+#: the connection split anything stranger in different places, and `%` is undone
+#: only by the second, so each could be looking at a different machine.
+_SERVER = re.compile(r"(?:\[[0-9A-Fa-f:.]+\]|[^\s\[\]:%@\\]+)(?::[0-9]{1,5})?")
+
+#: What cannot be sent in a request line.  `urlsplit` drops some of these
+#: without a word, which would leave us judging a different address.
+_UNSENDABLE = re.compile(r"[\x00-\x20\x7f]")
 
 #: Suffixes that mean "this download is still in flight".  Acting on one of
 #: these is how a file organizer corrupts a download.
@@ -92,17 +106,63 @@ def _expand(value: str | Path) -> Path:
     return Path(text).expanduser()
 
 
-def _is_loopback(host: str) -> bool:
+def is_loopback(host: str) -> bool:
     """Whether `host` names this machine.
 
     Deliberately textual rather than a DNS lookup: resolving a name here would
     make the meaning of the configuration depend on what a resolver says at
     validation time, and would let a name that resolves to 127.0.0.1 today
     stand in for `local` tomorrow.
+
+    An address that cannot be used is not this machine.
     """
-    without_scheme = host.removeprefix("https://").removeprefix("http://")
-    hostname = without_scheme.split("/")[0].rsplit(":", 1)[0] or without_scheme.split("/")[0]
-    return hostname in _LOOPBACK_HOSTS
+    return _server_name(host) in _LOOPBACK_HOSTS
+
+
+def is_cloud_model(name: str) -> bool:
+    """Whether `name` is one Ollama gives to a model it runs on its own servers.
+
+    Ollama says so in the tag, the part after the last colon: `cloud` alone, or
+    a size followed by `-cloud`.  A slash there means the colon was not in front
+    of a tag.  This reads the name only, and a copied model can have any name,
+    so `LocalModelCheck` asks Ollama before the first text is sent.
+    """
+    _, colon, tag = name.rpartition(":")
+    tag = tag.strip().lower()
+    return bool(colon) and (tag == "cloud" or (tag.endswith("-cloud") and "/" not in tag))
+
+
+def _server_name(host: str) -> str | None:
+    """The machine `host` connects to, or `None` if it is not a usable address."""
+    if _UNSENDABLE.search(host):
+        return None
+    try:
+        parts = urlsplit(host)
+        name, _ = parts.hostname, parts.port  # reading the port checks its range
+        if name is None or not _SERVER.fullmatch(parts.netloc):
+            return None
+        # Both happen when the request is made: a name goes out in its ASCII
+        # form, and the rest of the address has to be ASCII already.
+        name.encode("idna")
+        (parts.path + parts.query + parts.fragment).encode("ascii")
+    except ValueError:
+        return None
+    return name
+
+
+def _is_ipv6_without_brackets(host: str) -> bool:
+    """Whether the server in `host` is a bare IPv6 address, with a port or not."""
+    try:
+        server = urlsplit(host).netloc
+    except ValueError:
+        return False
+    for candidate in (server, server.rpartition(":")[0]):
+        try:
+            IPv6Address(candidate)
+        except ValueError:
+            continue
+        return True
+    return False
 
 
 class _Strict(BaseModel):
@@ -373,9 +433,34 @@ class ClassifyConfig(_Strict):
 
     @field_validator("host")
     @classmethod
-    def _host_must_be_http(cls, value: str) -> str:
+    def _host_must_be_an_address_and_nothing_else(cls, value: str) -> str:
+        """Refuse credentials in the address, a bad scheme, then a bad server.
+
+        The host is printed, and it is written into the consent record, so a
+        password in it would be too.  Any `@` counts, not only one before the
+        first slash: a password may hold a slash of its own, and `localhost:x@`
+        in front of another machine's name reads as this one.  This check comes
+        first and does not repeat the value, because the next one does.
+        """
+        if "@" in value:
+            msg = (
+                "host must be the address alone, with no user name or password in it; "
+                "put the key in an environment variable and name it in api_key_env "
+                "(an '@' that belongs to the path is written %40)"
+            )
+            raise ValueError(msg)
         if not value.startswith(("http://", "https://")):
             msg = f"host {value!r} must start with http:// or https://"
+            raise ValueError(msg)
+        if _server_name(value) is None:
+            msg = (
+                "host is not a usable address; after http:// or https:// it needs one "
+                "server name or IP address, then a port up to 65535 if there is one, "
+                "with no spaces and no '%' in that part (accents in the path are "
+                "written with '%')"
+            )
+            if _is_ipv6_without_brackets(value):
+                msg += "; write IPv6 in brackets, as in http://[::1]:11434"
             raise ValueError(msg)
         return value
 
@@ -397,7 +482,7 @@ class ClassifyConfig(_Strict):
         stricter than the truth, never looser.  What is refused is plaintext to
         anywhere that is not this machine, since the API key travels with it.
         """
-        loopback = _is_loopback(self.host)
+        loopback = is_loopback(self.host)
         if self.provider == "local" and not loopback:
             msg = (
                 f"provider is 'local' but host {self.host} is not this machine; "
@@ -416,6 +501,48 @@ class ClassifyConfig(_Strict):
                 msg = (
                     "provider is 'remote' but host is still the local default "
                     f"{_DEFAULT_OLLAMA_HOST}; set the host of the API you mean to use"
+                )
+                raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _resemblance_needs_a_model_on_this_machine(self) -> ClassifyConfig:
+        """Refuse `neighbours` when `host` is another machine.
+
+        The embedding model is reached through the same `host` as the
+        classifier, so with a `remote` provider elsewhere the excerpt would be
+        sent there to be embedded, by a layer that is documented as local.  The
+        route is Ollama's own, so nothing that worked is lost.  The message
+        does not repeat the host: it adds nothing here.
+        """
+        if self.neighbours and not is_loopback(self.host):
+            msg = (
+                "neighbours is on but host is another machine; answering by "
+                "resemblance needs an embedding model on this machine, so set "
+                "neighbours = false to use this host"
+            )
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _a_local_model_must_run_here(self) -> ClassifyConfig:
+        """Refuse a model that is named as running on Ollama's servers.
+
+        Ollama answers on this machine for those too, and passes the text on, so
+        the address alone does not keep the promise that `local` makes.  The
+        embedding model is held to it with either provider, because it is
+        documented as local with either provider.
+        """
+        asked = []
+        if self.provider == "local":
+            asked.append(("model", self.model))
+        if self.neighbours:
+            asked.append(("embedding_model", self.embedding_model))
+        for key, name in asked:
+            if is_cloud_model(name):
+                msg = (
+                    f"{key} {name!r} runs on Ollama's servers, not on this machine; "
+                    "choose a model that runs here"
                 )
                 raise ValueError(msg)
         return self
