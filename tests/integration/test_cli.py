@@ -37,8 +37,10 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setenv("XDG_DATA_HOME", str(root / ".local" / "share"))
     monkeypatch.setenv("ORDO_STATE_DIR", str(root / ".local" / "share" / "ordo"))
     # Rich wraps to 80 columns when stdout is not a terminal, which would split
-    # the messages these tests assert on across lines.
-    monkeypatch.setenv("COLUMNS", "200")
+    # the messages these tests assert on across lines.  They name files under
+    # `tmp_path`, whose length depends on where the tests run, and a path has at
+    # most 4096 bytes: this leaves room for two in one message.
+    monkeypatch.setenv("COLUMNS", "10000")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: root))
     yield root
 
@@ -658,8 +660,7 @@ class TestHistoryExplainUndo:
             invoke("run", str(target))
         target.write_text("outra", encoding="utf-8")
 
-        # On one line again: the two paths together are wider than the terminal.
-        output = " ".join(invoke("undo", "--last").split())
+        output = invoke("undo", "--last")
 
         trashed = home / ".local" / "share" / "Trash" / "files" / "foto.png"
         assert "not undone" in output
