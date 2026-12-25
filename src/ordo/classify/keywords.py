@@ -9,19 +9,23 @@ towards saying nothing:
 
 * **One word never decides.**  A category needs signs that hardly appear anywhere else: its
   title and one phrase of its own, or three such phrases.  Two are enough under a heading of
-  one word, or on a page full of that kind's ordinary words.  Ordinary words back the signs
-  up, and any number of them alone proves nothing.
+  one word, or on a page full of that kind's ordinary words, and a full title with a page of
+  them under it needs no more, except on a bill.  A manual with no title needs three: a recipe
+  has steps too.  Ordinary words back the signs up, and any number of them alone proves
+  nothing.
 * **A title of one word is an ordinary word.**  "Bill" and "Contrato" head invoices and
   leases, and also laws, news and people.  "Contrato de locação" heads a lease.
 * **A title only counts as a title.**  "Contrato de locação" heading a page names the
   document.  The same words in the middle of a sentence are a mention, and "How to read your
-  electricity bill" heads an article.
+  electricity bill" heads an article.  No list has every contract there is, so "Piano Hire
+  Agreement" is a title for how it ends, and "Contrato de ..." for how it begins.
 * **Close calls are not calls.**  When a second category has half the evidence of the first,
   neither gets the file.  A second category that has ordinary words and nothing else counts
   for half: a long lease says "valor", "data" and "multa" without being a bill.
 * **Some documents belong nowhere.**  A quote looks like a bill and a payslip looks like a
   receipt.  The phrases for those are weighed like a category of their own, one that has no
-  folder.
+  folder.  So is the shape of a page: fields left blank make a form, articles a law, and a
+  list of questions a leaflet, whatever contract or account they are about.
 * **Money needs an amount.**  A bill or a statement with no amount on it is a letter about
   one.
 * **A receipt stays in triage.**  An unpaid bill filed as a receipt is a forgotten bill, and
@@ -45,6 +49,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import cache
+from itertools import islice
 from typing import Final
 
 from ordo.classify.vocabulary import CATEGORIES, NEITHER, NOT_YET, ORDERS, PROOFS, SCHEDULED, Words
@@ -77,6 +82,10 @@ _ENOUGH: Final = 6
 _SIGNS: Final = 3
 _SIGNS_WITH_NAME: Final = 2
 _PLENTY: Final = 10
+#: Under a full title, this many times the runner-up and what has no folder is as good as a
+#: phrase more.
+_CLEAR_OF_RIVALS: Final = 4
+_CLEAR_OF_NOWHERE: Final = 10
 #: How many times the runner-up the first must be.
 _MARGIN: Final = 2
 #: Titles are looked for in this many characters, about the top half of a page.
@@ -102,6 +111,12 @@ _SHOWN: Final = 5
 #: How many dated amounts make a page a list of movements, and how many orders a manual.
 _ROWS: Final = 4
 _STEPS: Final = 3
+#: How many ordinary words of a manual those orders need, when it has no phrase of its own.
+_STEPS_BACKED_BY: Final = 7
+#: How many articles, each on a line of its own, make a page a law.
+_ARTICLES: Final = 3
+#: How many questions make it a leaflet, a questionnaire or an exam.
+_QUESTIONS: Final = 4
 #: How many fields left blank make a page a form.  A contract leaves its signatures.
 _BLANKS: Final = 5
 
@@ -232,27 +247,56 @@ _DAY: Final = (
     r"|\d{1,2} [A-Za-z]{3,9}\b|[A-Z][a-z]{2} \d{1,2}\b)"
 )
 _DATED: Final = re.compile(rf"^\W*{_DAY}")
-_DATED_AMOUNT: Final = re.compile(rf"^[^\w\n]*{_DAY}.*\d[.,]\d\d\b", re.MULTILINE)
-_QUOTED: Final = re.compile(r"\s*[\"'\u201c\u201d\u2018\u00ab]")
-#: "Name ________": a form, a certificate or a worksheet that nobody has filled in.
-_BLANK: Final = re.compile(r"(?<=[\w):$€£.º])[ \t]{0,4}_{5,}")
+#: A bank writes a debit as "35,00D".
+_DATED_AMOUNT: Final = re.compile(rf"^[^\w\n]*{_DAY}.*\d[.,]\d\d[CD]?\b", re.MULTILINE)
+#: What somebody said, or a list of names between quotation marks.
+_QUOTED: Final = re.compile(r"\s*[\"'\u201c\u201d\u2018\u00ab]|(?:[^\"\n]*\"){4}")
+#: "Name ________", "Name ............" or "[Name of tenant]": a form, a certificate or a
+#: worksheet that nobody has filled in.
+_BLANK: Final = re.compile(
+    r"(?<=[\w):$€£.º])[ \t]{0,4}_{5,}|(?<=[\w):$€£º])[ \t]{0,4}\.{12,}(?![.\s]*[:\d])"
+    r"|\[[A-Za-zÀ-ÿ][^\W\d_]+(?: [^\W\d_]+){1,6}\]"
+)
+#: "Art. 579. O comodato é ...": a law, which has the words of the contracts it is about.
+_ARTICLE: Final = re.compile(r"^[^\w\n]*Art(?:igo|\.)? ?\d{1,4}\b", re.MULTILINE)
+#: A line that asks something: "What is insured?"
+_QUESTION: Final = re.compile(r"\w\?[ \t]*$", re.MULTILINE)
+#: "Understanding your electricity account", when that is how the page begins.
+_TEACHES: Final = re.compile(
+    r"\W*(?:how|why|understand\w*|tips|(?:a |your )?guide to|como|por ?que|entenda|entendendo"
+    r"|saiba|conheça|dicas)\b",
+    re.IGNORECASE,
+)
 #: A line that begins by telling the reader what to do, with or without a number before it.
 _STEP: Final = re.compile(
     r"^[^\w\n]*(?:(?:step|passo)\s*)?(?:(?:\d{1,2}|[A-H](?=[.)]))\s*[.):–-]*\s*)?(?:(?:to|para)\s+)?"  # noqa: RUF001
-    rf"(?:{'|'.join(ORDERS)})\s+\w+",
+    # Two letters come first, which saves trying every order on a page of numbers.
+    rf"(?=[^\W\d_]{{2}})(?:{'|'.join(ORDERS)})\s+\w+",
     re.IGNORECASE | re.MULTILINE,
 )
 #: Money to the cent, and not a rate.
 _AMOUNT: Final = re.compile(r"(?<![\d.,])\d{1,3}(?:[., ]?\d{3})*[.,] ?\d\d(?!\d|[.,]\d|\s?%)")
-_ROUND_AMOUNT: Final = re.compile(r"(?:R\$|[$£€]) ?\d{1,3}(?:[.,]\d{3})+\b")
+#: In whole units: "$1,500", or "1,12,408" the way India writes it.
+_ROUND_AMOUNT: Final = re.compile(
+    r"(?:R\$|[$£€]) ?\d{1,3}(?:[.,]\d{3})+\b|(?<![\d,])\d{1,2}(?:,\d\d){1,3},\d{3}\b"
+)
 #: "How to read your credit card bill": a heading that is about a document, and not its name.
 _ABOUT: Final = re.compile(
     r"\W*(?:\d+\W+)?(?:how|why|what|when|understand\w*|tips|como|por ?que|o que|quando|entenda"
     r"|entendendo|saiba|conheça|dicas|things|ways|coisas|passos)\b",
     re.IGNORECASE,
 )
+#: "Termination of the tenancy agreement", "Modelo de contrato de locação".
+_NOT_ITSELF: Final = re.compile(
+    r"\W*(?:termination|cancellation|cancelling|end(?:ing)? of|breach|sample|specimen|template"
+    r"|draft|(?:modelo|exemplo|minuta|rescisão|cancelamento|encerramento|término|fim) d[aeo]s?)\b",
+    re.IGNORECASE,
+)
 #: "P A I D", the way a heading is sometimes spaced out.
 _SPACED_OUT: Final = re.compile(r"(?<![A-Za-z])(?:[A-Z] ){2,}[A-Z](?![A-Za-z])")
+#: "DRlVER LICENCE" and "C0NTRATO": the two letters a scan of capitals gets wrong most often.
+_SMALL_L_FOR_I: Final = re.compile(r"(?<=[A-Z])l(?=[A-Z])|\bl(?=[A-Z]{3})")
+_ZERO_FOR_O: Final = re.compile(r"(?<=[A-Z])0(?=[A-Z])|\b0(?=[A-Z]{3})")
 _COLUMN_GAP: Final = re.compile(r"\s{2,}|\t")
 #: "Invoice 2041" or "Invoice no. 2041": a one-word title with its number.
 _NUMBERED: Final = re.compile(r"\W*\w+\W*(?:(?:(?:no|nº|n|#)\W*)?[\w/.-]*\d[\w/.-]*\W*)?", re.I)
@@ -263,6 +307,23 @@ _LINKS: Final = frozenset(
         "de do da dos das e para por em no na n com of for from to by and with in on your"
     )
 )
+
+#: A heading made of a kind of document and what it is about: "Contrato de ..." with anything
+#: after it, "... Agreement" with anything before.  None of these words is ever in one: a line
+#: that has them is a sentence, or tells of the document without being it.
+_TALK: Final = frozenset(
+    _TOKEN.findall(
+        "o os um uma sao foi ser tem nao que se ou seu sua pode deve este esta esse essa ao sobre"
+        " modelo minuta exemplo cancelamento rescisao encerramento termino aviso carta pedido"
+        " the is are was be has have this that these those not or if it i we you our may must will"
+        " can should about before after without sample template draft example termination ending"
+        " cancellation breach notice letter request end cancel"
+    )
+)
+#: The least and the most words of such a heading.
+_MADE_WORDS: Final = range(2, 13)
+#: What the number of a document is written after.
+_NUMBER_WORDS: Final = frozenset({"no", "n", "nr", "ref", "number", "numero"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,6 +348,7 @@ def read_words(text: str) -> Verdict | None:
     if len(unicodedata.normalize("NFKD", text)) > _UNFOLDS * len(text):
         return None
     text = _SPACED_OUT.sub(lambda match: match[0].replace(" ", ""), text)
+    text = _ZERO_FOR_O.sub("O", _SMALL_L_FOR_I.sub("I", text))
     page = _Page.of(text)
     if page.belongs_nowhere():
         return None
@@ -298,19 +360,15 @@ def read_words(text: str) -> Verdict | None:
     evidence = found.pop(best)
     total = sum(evidence.values())
     signs = [weight for weight in evidence.values() if weight > _USUAL]
-    named = _TITLE in signs or page.is_headed(CATEGORIES[best])
-    plenty = total >= _PLENTY and best != "contracts"
-    needed = _SIGNS_WITH_NAME if named or plenty else _SIGNS
     # What was paid stays in triage, and never goes to the runner-up.
-    if best == "receipts" or total < _ENOUGH or len(signs) < needed:
+    if best == "receipts" or total < _ENOUGH:
         return None
     shared = frozenset(map(_phrase, evidence))
     rival = max(_against(other, shared) for other in found.values())
     # The phrases that belong nowhere are never halved: they are there to stop a filing.
-    nowhere = sum(_unshared(page.evidence(NEITHER), shared))
-    if _at_least(_BLANKS, _BLANK.finditer(text)):
-        nowhere += _ENOUGH
-    if total < _MARGIN * max(rival, nowhere):
+    nowhere = sum(_unshared(page.evidence(NEITHER), shared)) + _unfit(best, text, page)
+    settled = total >= _MARGIN * max(rival, nowhere)
+    if not settled or len(signs) < _needed(best, evidence, page, rival, nowhere):
         return None
     if best in _REPEATED_BY_A_PROOF and _opens_as_a_proof(text, CATEGORIES[best]):
         return None
@@ -326,6 +384,42 @@ def declared_slugs(config: Config) -> Mapping[str, str]:
         for slug in (portuguese, category)
         if slug in declared
     }
+
+
+def _needed(best: str, evidence: Mapping[str, int], page: _Page, rival: float, nowhere: int) -> int:
+    """How many signs `best` needs, given how well the rest of the page agrees."""
+    total = sum(evidence.values())
+    titled = _TITLE in evidence.values()
+    named = titled or page.is_headed(CATEGORIES[best])
+    if best == "statements" and not named and "dated amounts" not in evidence:
+        # The minutes of a club and a leaflet about savings speak of balances too.
+        return _SIGNS if total >= _PLENTY else _SIGNS + 1
+    if best == "manuals" and not page.is_headed(CATEGORIES[best]):
+        # A recipe, a workout and what to do in a fire are steps with warnings as well.
+        return _SIGNS
+    plenty = total >= _PLENTY and best != "contracts"
+    needed = _SIGNS_WITH_NAME if named or plenty else _SIGNS
+    clear = total >= max(_PLENTY, _CLEAR_OF_RIVALS * rival, _CLEAR_OF_NOWHERE * nowhere)
+    # The proof that a bill was paid has its title and its fields, and a scan can lose the rest.
+    headed = any(" " in title for title in _titles_of(CATEGORIES[best]).intersection(page.titles))
+    return needed - 1 if headed and clear and best != "bills" else needed
+
+
+def _unfit(best: str, text: str, page: _Page) -> int:
+    """What the shape of the page says against filing it: a blank form, a law, a leaflet."""
+    against = _ENOUGH * (sum(1 for _ in _BLANK.finditer(text)) // _BLANKS)
+    filed = _filed_titles()
+    if not any(" " in title and title in filed for title in page.titles) and _at_least(
+        _ARTICLES, _ARTICLE.finditer(text)
+    ):
+        against += 2 * _ENOUGH
+    if best != "manuals":
+        # An article on how to read a bill repeats every word of one.
+        if _TEACHES.match(text):
+            against += 4 * _ENOUGH
+        elif _at_least(_QUESTIONS, _QUESTION.finditer(text)):
+            against += 2 * _ENOUGH
+    return against
 
 
 def _against(evidence: Mapping[str, int], shared: frozenset[str]) -> float:
@@ -363,9 +457,9 @@ def _shapes(text: str, found: dict[str, dict[str, int]]) -> None:
     if found["bills"] and _BOLETO_LINE.search(text):
         found["bills"]["payment line"] = _TITLE
     # A recipe and a list of errands give orders as well.
-    if max(found["manuals"].values(), default=0) > _USUAL and _at_least(
-        _STEPS, _STEP.finditer(text)
-    ):
+    manual = found["manuals"].values()
+    backed = max(manual, default=0) > _USUAL or sum(manual) >= _STEPS_BACKED_BY
+    if backed and _at_least(_STEPS, _STEP.finditer(text)):
         found["manuals"]["numbered steps"] = _TITLE
     if found["statements"] and _at_least(_ROWS, _DATED_AMOUNT.finditer(text)):
         found["statements"]["dated amounts"] = _STRONG
@@ -521,6 +615,9 @@ class _Page:
         if titled:
             title = max(titled, key=len)
             found[title] = _TITLE if " " in _phrase(title) else _USUAL
+        made = [title for title in words.made if title in self.titles]
+        if made and _TITLE not in found.values():
+            found = {made[0]: _TITLE}
         counted: list[range] = []
         for weight, phrases in ((_STRONG, words.strong), (_USUAL, words.usual)):
             for phrase in sorted(filter(self.says, phrases), key=len, reverse=True):
@@ -571,10 +668,11 @@ def _titles_in(line: str) -> Iterator[str]:
     if not 0 < len(written) <= _TITLE_WORDS:
         return
     folded = [_repair(_fold(word)) for word in written]
-    known = _filed_titles() | _titles_of(NEITHER)
+    known = _known_titles()
     covered = 0
+    named = False
     for start, word in enumerate(written):
-        if start and _ABOUT.match(line):
+        if start and (_ABOUT.match(line) or _NOT_ITSELF.match(line)):
             return
         if word[0].islower():
             continue
@@ -586,8 +684,32 @@ def _titles_in(line: str) -> Iterator[str]:
                 if end < len(written) and written[end].islower() and folded[end] not in _LINKS:
                     break
                 covered = end
+                named = named or " " in title
                 yield title
                 break
+    if not named and len(written) in _MADE_WORDS and _TALK.isdisjoint(folded):
+        yield from _made_from(written, folded)
+
+
+def _made_from(written: list[str], folded: list[str]) -> Iterator[str]:
+    """The kinds of heading in `Words.made` that this one is."""
+    # "Equipment Hire Agreement No. 4417"
+    last = len(folded)
+    while last and (folded[last - 1] in _NUMBER_WORDS or not folded[last - 1].isalpha()):
+        last -= 1
+    if last < _MADE_WORDS.start:
+        return
+    begins, ends = _made_titles()
+    # "Any other hire agreement" is a piece of a sentence, "Equipment Hire Agreement" is not.
+    if all(word[0].isupper() for word in written[:last] if _fold(word) not in _LINKS):
+        yield from _kind_of(ends, (" ".join(folded[at:last]) for at in range(1, last)))
+    if written[0][0].isupper():
+        yield from _kind_of(begins, (" ".join(folded[:at]) for at in range(last - 1, 0, -1)))
+
+
+def _kind_of(kinds: Mapping[str, str], phrases: Iterable[str]) -> Iterator[str]:
+    """The first of `phrases` that is a kind of title, as it is written in `Words.made`."""
+    yield from islice((kinds[phrase] for phrase in phrases if phrase in kinds), 1)
 
 
 @cache
@@ -596,7 +718,20 @@ def _folded(phrases: tuple[str, ...]) -> frozenset[str]:
 
 
 def _titles_of(words: Words) -> frozenset[str]:
-    return _folded(words.titles)
+    return _folded(words.titles).union(words.made)
+
+
+@cache
+def _made_titles() -> tuple[dict[str, str], dict[str, str]]:
+    """The kinds of heading of `Words.made`, by how they begin and by how they end."""
+    made = [title for words in (*CATEGORIES.values(), NEITHER) for title in words.made]
+    begins = {_phrase(title): title for title in made if title.endswith("…")}
+    return begins, {_phrase(title): title for title in made if title.startswith("…")}
+
+
+@cache
+def _known_titles() -> frozenset[str]:
+    return _filed_titles() | _titles_of(NEITHER)
 
 
 def _names_a_proof(title: str) -> bool:
