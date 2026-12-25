@@ -685,6 +685,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   goes for a home folder that does not exist, as in `~nobody-here/a.json`.
   ([#69](https://github.com/Gabrielbprado/ordo/issues/69),
   [#84](https://github.com/Gabrielbprado/ordo/issues/84))
+- **`ordo export --output` says "readable only by you" only when it is true.** Some
+  disks, such as a USB stick in FAT or exFAT, accept the request for a private file
+  and do not keep it. The export is still written in full, and a warning now says
+  that other people who use the computer may be able to read it.
 - **A period that is too long is reported in a sentence.** `undo --since`,
   `history --since` and `purge --older-than` ended in a traceback for a very large
   number. Nothing is undone or erased in that case.

@@ -36,6 +36,12 @@ runner = CliRunner()
 HIDDEN_CPF = "529.982\u200b.247-25"
 HIDDEN_EMAIL = "ana\u200b@example.com"
 
+#: What an export says when the file can be read by more than its owner.
+NOT_PRIVATE = (
+    "this disk did not keep the file private, so other people who use this "
+    "computer may be able to read it."
+)
+
 
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
@@ -444,6 +450,11 @@ class TestExport:
 
         assert result.exit_code == 0
         assert stat.S_IMODE(target.stat().st_mode) == 0o600
+        assert result.stdout == (
+            f"Wrote {target} ({target.stat().st_size} bytes, readable only by you).\n"
+            "warning: this file is not redacted. "
+            "Use --redact before attaching it to a bug report.\n"
+        )
 
     @pytest.mark.parametrize(
         ("destination", "reason"),
@@ -552,6 +563,23 @@ class TestExport:
         assert stat.S_IMODE(target.stat().st_mode) == 0o644
         assert json.loads(target.read_text(encoding="utf-8"))["ordo_version"]
         assert not list(home.glob(".ordo-export-*.tmp"))
+        assert f"Wrote {target} ({target.stat().st_size} bytes).\n" in result.stdout
+        assert "readable only by you" not in result.stdout
+        assert NOT_PRIVATE in result.stdout
+
+    def test_a_disk_that_only_its_owner_can_open_keeps_the_promise(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """What counts is the mode the file has, not the kind of disk."""
+        real_fchmod = os.fchmod
+        monkeypatch.setattr(os, "fchmod", lambda fd, _mode: real_fchmod(fd, 0o700))
+        target = home / "export.json"
+
+        result = invoke(home, "export", "--output", str(target))
+
+        assert result.exit_code == 0
+        assert f"({target.stat().st_size} bytes, readable only by you)." in result.stdout
+        assert NOT_PRIVATE not in result.stdout
 
     def test_unknown_home_tilde_exits_cleanly_without_traceback(self, home: Path) -> None:
         result = invoke(home, "export", "--output", "~nosuchuser/a.json")
@@ -577,6 +605,25 @@ class TestExport:
         assert '"ordo_version"' in proc.stdout
         assert proc.stdout.count('"source_path"') == 1
         assert "invented.pdf" in proc.stdout
+        assert "Wrote /dev/stdout (" in proc.stdout
+        assert "readable only by you" not in proc.stdout
+        assert NOT_PRIVATE not in " ".join(proc.stdout.split())
+
+    def test_a_pipe_gets_no_promise_and_no_new_warning(self, home: Path) -> None:
+        pipe = home / "pipe"
+        os.mkfifo(pipe)
+        # Open for reading first, or the export waits for a reader.
+        reader = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            result = invoke(home, "export", "--output", str(pipe), "--force")
+            received = os.read(reader, 65536).decode("utf-8")
+        finally:
+            os.close(reader)
+
+        assert result.exit_code == 0
+        assert json.loads(received)["ordo_version"]
+        assert f"Wrote {pipe} ({len(received)} bytes).\n" in result.stdout
+        assert NOT_PRIVATE not in result.stdout
 
     def test_export_through_symlink_updates_target_without_replacing_link(self, home: Path) -> None:
         real_target = home / "real-export.json"

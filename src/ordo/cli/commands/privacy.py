@@ -199,18 +199,29 @@ def export_command(
             error(f"{output} already exists. Pass --force to replace it.")
             raise typer.Exit(code=1)
 
-        _write_export_file(output, rendered)
+        mode = _write_export_file(output, rendered)
     except OSError as exc:
         error(f"Could not write {output}: {exc.strerror or exc}")
         raise typer.Exit(code=1) from exc
 
-    console.print(f"Wrote {one_line(str(output))} ({len(rendered)} bytes, readable only by you).")
+    private = mode is not None and not mode & (stat.S_IRWXG | stat.S_IRWXO)
+    promise = ", readable only by you" if private else ""
+    console.print(f"Wrote {one_line(str(output))} ({len(rendered)} bytes{promise}).")
+    if mode is not None and not private:
+        warn(
+            "this disk did not keep the file private, so other people who use this "
+            "computer may be able to read it."
+        )
     if not redact:
         warn("this file is not redacted. Use --redact before attaching it to a bug report.")
 
 
-def _write_export_file(output: Path, rendered: str) -> None:
-    """Write the export atomically with mode 0600, preserving symlinks and special files."""
+def _write_export_file(output: Path, rendered: str) -> int | None:
+    """Write the export atomically with mode 0600, preserving symlinks and special files.
+
+    Returns the mode the file really has, or `None` for a special file.  FAT and
+    others accept `fchmod` without an error and without doing it.
+    """
     # Check output.stat() first so the kernel resolves magic links like /dev/stdout
     # (which can point to /proc/PID/fd/pipe:[...] that Path.resolve() breaks).
     try:
@@ -226,7 +237,7 @@ def _write_export_file(output: Path, rendered: str) -> None:
         descriptor = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             handle.write(rendered)
-        return
+        return None
 
     # Follow an existing symlink to a regular (or not-yet-created) file so we replace
     # the target rather than replacing the symlink itself.
@@ -243,6 +254,7 @@ def _write_export_file(output: Path, rendered: str) -> None:
     try:
         if hasattr(os, "fchmod"):
             os.fchmod(fd, 0o600)
+        mode = os.fstat(fd).st_mode
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             fd = -1
             handle.write(rendered)
@@ -254,6 +266,7 @@ def _write_export_file(output: Path, rendered: str) -> None:
             os.close(fd)
         tmp_path.unlink(missing_ok=True)
         raise
+    return mode
 
 
 def _show_consent(context: AppContext) -> None:
