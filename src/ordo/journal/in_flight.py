@@ -38,6 +38,7 @@ class OperationLocks:
         # names for one journal would mean two sets of locks.
         self._path = Path(os.path.realpath(journal_path) + ".lock")
         self._fd: int | None = None
+        self._held: set[int] = set()
 
     def take(self, operation_id: int) -> bool:
         """Claim an operation; `False` if another process is working on it."""
@@ -48,9 +49,20 @@ class OperationLocks:
                 return False
             msg = f"cannot lock {self._path}: {exc.strerror}"
             raise JournalError(msg) from exc
+        self._held.add(operation_id)
         return True
 
+    def held_elsewhere(self, operation_id: int) -> bool:
+        """Whether another process is working on an operation right now."""
+        if operation_id in self._held:
+            return False
+        if not self.take(operation_id):
+            return True
+        self.release(operation_id)
+        return False
+
     def release(self, operation_id: int) -> None:
+        self._held.discard(operation_id)
         if self._fd is not None:
             fcntl.lockf(self._fd, fcntl.LOCK_UN, 1, operation_id)
 
@@ -58,6 +70,7 @@ class OperationLocks:
         if self._fd is not None:
             os.close(self._fd)
             self._fd = None
+            self._held.clear()
 
     def _open(self) -> int:
         if self._fd is None:

@@ -471,6 +471,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `retention_days`, and a negative number erased every finished operation, even
   one from a moment ago. Both now erase nothing and point to `ordo purge --all`.
   ([#64](https://github.com/Gabrielbprado/ordo/issues/64))
+- **Two scans at once no longer give one file two names.** With two `ordo scan
+  --apply` on the same folder, some files ended up as `same.jpg` and also
+  `same-2.jpg`, and undo left one of them behind. A name that is taken at the
+  last moment is now looked at again before the next one is tried. The scan that
+  comes second leaves such a file alone, and says how many another run already
+  took care of instead of counting them as failed. `ordo run` does the same.
+  ([#70](https://github.com/Gabrielbprado/ordo/issues/70))
+- **`ordo undo` does not say it undid a move whose file still has the other
+  name.** If the file is already back where it came from and also still at the
+  destination, under a second name, undo now says where that one is, counts the
+  operation as not undone and exits with 1. That is what the scans above left in
+  older histories. It does not remove the second name itself; once you have
+  removed one of the two, the same command finishes the undo.
+  ([#70](https://github.com/Gabrielbprado/ordo/issues/70))
 - **`ordo doctor` tells its own file from an identical one.** If a move is
   interrupted and the same document is then saved under the destination's name
   by you or another program, `ordo doctor` leaves both files where they are,

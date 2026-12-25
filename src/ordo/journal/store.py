@@ -15,6 +15,7 @@ that happens one instruction later.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 import time
@@ -27,7 +28,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Literal, Self
 
-from ordo.errors import JournalError
+from ordo.errors import HandledElsewhereError, JournalError
 from ordo.journal.in_flight import OperationLocks
 from ordo.journal.schema import MIGRATIONS, SCHEMA_VERSION
 from ordo.state import prepare_database, prepare_state_dir
@@ -199,6 +200,7 @@ class Journal:
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        self._opened_at = _now()
         self._lock = threading.RLock()
         self._in_flight = OperationLocks(path)
         try:
@@ -318,10 +320,17 @@ class Journal:
         Called with `state="pending"` this is the write-ahead half of the
         two-phase protocol: it must be committed before the filesystem is
         touched, or a crash would leave a move with no record of it.
+
+        Raises `HandledElsewhereError` for a `pending` operation if another
+        process got to the file first.
         """
         row_uuid = str(uuid_module.uuid4())
         created = _now()
         with self.transaction() as cursor:
+            # Under the write lock, so that of two processes that get here with
+            # the same file, the second one sees the row of the first.
+            if state == "pending":
+                self.ensure_not_handled_elsewhere(operation.source_path)
             cursor.execute(
                 """
                 INSERT INTO operations (
@@ -653,6 +662,37 @@ class Journal:
                 parameters,
             ).fetchall()
         return [_to_record(row) for row in rows]
+
+    def ensure_not_handled_elsewhere(self, source: Path) -> None:
+        """Raise `HandledElsewhereError` if another ordo has `source` in hand.
+
+        It is moving the file right now, or has done so since this journal was
+        opened.  The second only counts if the file is gone: one that is there
+        is a new file, or one the other move had to leave.  A move that was
+        interrupted has nobody behind it, so it does not count either.
+        """
+        try:
+            path = str(source).encode().decode()
+        except UnicodeEncodeError:
+            return  # no operation can have a name that is not valid UTF-8
+        with self._lock:
+            rows = self._connection.execute(
+                """
+                SELECT * FROM operations
+                 WHERE source_path = ?
+                   AND (state = 'pending' OR (state = 'applied' AND applied_at >= ?))
+                 ORDER BY id DESC
+                """,
+                (path, self._opened_at),
+            ).fetchall()
+        for found in map(_to_record, rows):
+            in_hand = found.state == "pending" and self._in_flight.held_elsewhere(found.id)
+            # Read again, because it may have finished in the meantime.
+            latest = found if in_hand else self.get(found.id)
+            moved = latest is not None and latest.state == "applied"
+            if in_hand or (moved and not os.path.lexists(source)):
+                msg = f"another ordo run is taking care of {source}"
+                raise HandledElsewhereError(msg)
 
     def last_applied(self) -> OperationRecord | None:
         """The move finished last and not undone, in the order of `applied_since`."""

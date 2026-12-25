@@ -90,6 +90,11 @@ _CHUNK = 1024 * 1024
 #: the braces.
 SourceDisposal = Literal["unlink", "trash"]
 
+#: How often a move may lose the same name before it tries the next one.  A name
+#: is only tried again if it has become free since, so this ends the wait for a
+#: program that keeps taking it and giving it back.
+_LOSSES_PER_NAME = 3
+
 
 class _Hasher(Protocol):
     #: `update` returns `object` rather than `None` on purpose.  `hashlib`
@@ -518,6 +523,10 @@ def safe_move(
     name that could be removed without losing the content, but somebody chose to
     have both, and the file is already where it was going.
 
+    A path that is taken at the last moment is looked at again in the same way,
+    so that two moves of one file at the same time do not leave it with two
+    names.
+
     If another program changes or replaces the source meanwhile, what is there
     now is left alone.  A move that already placed the file still succeeds,
     with `source_left` set; a de-duplication, which places nothing, raises
@@ -551,73 +560,40 @@ def safe_move(
             for attempt, candidate in enumerate(
                 numbered_variants(destination.name, limit=max_collisions)
             ):
-                existing = _existing_entry(candidate, dir_fd)
-                if existing is not None:
-                    # Identity is settled before content, because any file has
-                    # the same content as itself.
-                    if os.path.samestat(existing, source_info):
-                        return MoveOutcome(
-                            source=source,
-                            destination=destination.parent / candidate,
-                            content_hash=digest,
-                            hash_algorithm=HASH_ALGORITHM,
-                            size_bytes=size,
-                            mtime_ns=source_info.st_mtime_ns,
-                            cross_filesystem=False,
-                            deduplicated=False,
-                            renamed_to_avoid_collision=False,
-                            already_in_place=True,
-                        )
-                    if (
-                        stat_module.S_ISREG(existing.st_mode)
-                        and existing.st_size == size
-                        and _hash_existing(candidate, dir_fd) == digest
-                    ):
-                        final = destination.parent / candidate
-                        trashed = _dispose(
-                            source,
-                            on_duplicate_disposal,
-                            MoveClaim(final, deduplicated=True),
-                            on_claim,
-                            partial(
-                                confirm_removable,
-                                source,
-                                source_info,
-                                final,
-                                existing,
-                                source_fd=source_fd,
-                                in_use=in_use,
-                                dir_fd=dir_fd,
-                            ),
-                        )
-                        return MoveOutcome(
-                            source=source,
-                            destination=final,
-                            content_hash=digest,
-                            hash_algorithm=HASH_ALGORITHM,
-                            size_bytes=size,
-                            mtime_ns=source_info.st_mtime_ns,
-                            cross_filesystem=not same_device,
-                            deduplicated=True,
-                            renamed_to_avoid_collision=False,
-                            trash_path=trashed,
-                        )
-                    continue
-
                 final = destination.parent / candidate
-                placement = _place(
-                    source=source,
-                    source_fd=source_fd,
-                    candidate=candidate,
-                    dir_fd=dir_fd,
-                    same_device=same_device,
-                    source_info=source_info,
-                    in_use=in_use,
-                    copy_if_in_use=copy_if_in_use,
-                    announce=partial(_announce, on_claim, final),
+                placement = _claim_name(
+                    candidate,
+                    dir_fd,
+                    settle=partial(
+                        _settle_on_existing,
+                        source=source,
+                        source_fd=source_fd,
+                        source_info=source_info,
+                        digest=digest,
+                        size=size,
+                        final=final,
+                        dir_fd=dir_fd,
+                        disposal=on_duplicate_disposal,
+                        in_use=in_use,
+                        on_claim=on_claim,
+                    ),
+                    place=partial(
+                        _place,
+                        source=source,
+                        source_fd=source_fd,
+                        candidate=candidate,
+                        dir_fd=dir_fd,
+                        same_device=same_device,
+                        source_info=source_info,
+                        in_use=in_use,
+                        copy_if_in_use=copy_if_in_use,
+                        announce=partial(_announce, on_claim, final),
+                    ),
                 )
                 if placement is None:
-                    continue  # lost the race for this name; try the next one
+                    continue  # the name belongs to another file; try the next one
+                if isinstance(placement, MoveOutcome):
+                    return placement
                 created = placement.info
 
                 # Asked of the files rather than of `same_device`: two mounts of
@@ -686,6 +662,121 @@ def safe_move(
         os.close(source_fd)
 
 
+def _claim_name(
+    name: str,
+    dir_fd: int,
+    *,
+    settle: Callable[[os.stat_result, bool], MoveOutcome | None],
+    place: Callable[[], _Placement | None],
+) -> MoveOutcome | _Placement | None:
+    """Look who has `name`, and take it if nobody does.
+
+    The name can be taken between the two, by another ordo with this very file
+    too.  So after losing it `settle` looks at it again, or two moves of one
+    file at the same time would leave it with two names.
+
+    Returns `None` if the file needs another name.
+    """
+    for losses in range(_LOSSES_PER_NAME + 1):
+        existing = _existing_entry(name, dir_fd)
+        if existing is not None:
+            return settle(existing, losses > 0)
+        # The last round only looks, so that no loss goes without one.
+        placement = place() if losses < _LOSSES_PER_NAME else None
+        if placement is not None:
+            return placement
+    return None
+
+
+def _settle_on_existing(
+    existing: os.stat_result,
+    just_placed: bool,
+    *,
+    source: Path,
+    source_fd: int,
+    source_info: os.stat_result,
+    digest: str,
+    size: int,
+    final: Path,
+    dir_fd: int,
+    disposal: SourceDisposal,
+    in_use: SourceInUseError | None,
+    on_claim: Callable[[MoveClaim], None] | None,
+) -> MoveOutcome | None:
+    """End the move at `final`, where `existing` is, if that is the same file.
+
+    Also if it is another file with the same content.  The source is a
+    duplicate then, and is disposed of.  Returns `None` if it is neither, and
+    the source needs another name.
+
+    `just_placed` says that the name was free a moment ago.
+    """
+    outcome = MoveOutcome(
+        source=source,
+        destination=final,
+        content_hash=digest,
+        hash_algorithm=HASH_ALGORITHM,
+        size_bytes=size,
+        mtime_ns=source_info.st_mtime_ns,
+        cross_filesystem=False,
+        deduplicated=False,
+        renamed_to_avoid_collision=False,
+    )
+    # Identity is settled before content, because any file has the same content
+    # as itself.
+    if os.path.samestat(existing, source_info):
+        return replace(outcome, already_in_place=True)
+    if (
+        not stat_module.S_ISREG(existing.st_mode)
+        or existing.st_size != size
+        or _hash_existing(final.name, dir_fd) != digest
+    ):
+        return None
+    if just_placed and disposal == "unlink":
+        _flush_existing(final, dir_fd)
+    trashed = _dispose(
+        source,
+        disposal,
+        MoveClaim(final, deduplicated=True),
+        on_claim,
+        partial(
+            confirm_removable,
+            source,
+            source_info,
+            final,
+            existing,
+            source_fd=source_fd,
+            in_use=in_use,
+            dir_fd=dir_fd,
+        ),
+    )
+    return replace(
+        outcome,
+        cross_filesystem=source_info.st_dev != os.fstat(dir_fd).st_dev,
+        deduplicated=True,
+        trash_path=trashed,
+    )
+
+
+def _flush_existing(final: Path, dir_fd: int) -> None:
+    """Make a file somebody else has just put at `final` durable, name included.
+
+    It is about to be the only copy, and whoever put it there may not have got
+    that far yet.
+    """
+    try:
+        fd = os.open(final.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        # Whether it got its name from a rename is not known here.
+        flush_name(dir_fd, renamed=True)
+    except OSError as exc:
+        msg = f"cannot flush the destination disk: {exc.strerror}"
+        raise FileSystemError(msg) from exc
+
+
 def _in_use(source_fd: int, source: Path) -> SourceInUseError | None:
     """Why the source cannot be replaced by a copy of what it holds now, if so."""
     try:
@@ -728,7 +819,7 @@ def _place(
     """Put the source's content at `dir_fd/candidate`, and return the file used.
 
     Returns `None` if the name was taken between the check and the attempt,
-    which means the caller should try the next candidate.  Raises on anything
+    which means the caller should look again at who has it.  Raises on anything
     else, and raises `in_use`, if given, when a link is not possible and
     `copy_if_in_use` does not allow for a copy.
 

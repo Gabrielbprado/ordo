@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
 import typer
@@ -24,7 +25,7 @@ from ordo.cli.render import (
     warn_unfinished,
 )
 from ordo.config.models import Config, WatchFolder
-from ordo.errors import OrdoError
+from ordo.errors import HandledElsewhereError, OrdoError
 from ordo.pipeline.decision import FileCandidate
 from ordo.pipeline.executor import execute
 from ordo.pipeline.planner import plan_operation, preview_operation
@@ -41,6 +42,7 @@ class _ScanCounts:
     queued: int = 0
     declined: int = 0
     in_place: int = 0
+    elsewhere: int = 0
     left: list[Path] = field(default_factory=list)
     unfinished: list[str] = field(default_factory=list)
 
@@ -52,6 +54,13 @@ def _shadowed(config: Config) -> Config:
 
 def run_command(context: AppContext, path: Path, *, dry_run: bool, force: bool = False) -> None:
     """Show — and in a non-shadow mode, carry out — the decision for one file."""
+    try:
+        _run(context, path, dry_run=dry_run, force=force)
+    except HandledElsewhereError as exc:
+        console.print(styled((f"{printable(str(exc))}; nothing was done here.", "dim")))
+
+
+def _run(context: AppContext, path: Path, *, dry_run: bool, force: bool) -> None:
     # The directory is resolved, the final component is not.  A plain
     # `resolve()` follows a symlink to its target, which both defeats the
     # symlink guard below and leaves the user's link dangling after the target
@@ -73,6 +82,7 @@ def run_command(context: AppContext, path: Path, *, dry_run: bool, force: bool =
     if not force:
         skip = should_consider(path, _folder_for(config, path.parent))
         if skip is not None:
+            context.journal.ensure_not_handled_elsewhere(path)
             warn(f"skipped {shorten(path)}: {skip.detail}")
             console.print(
                 Text("Pass --force to organize it anyway.", style="dim"),
@@ -91,6 +101,7 @@ def run_command(context: AppContext, path: Path, *, dry_run: bool, force: bool =
         # `OrdoError` rather than `SafetyError`: planning hashes the file, so an
         # unreadable source raises `FileSystemError`, which is not a
         # `SafetyError` and used to escape to `main()` instead of exiting here.
+        context.journal.ensure_not_handled_elsewhere(path)
         error(str(exc))
         raise typer.Exit(code=1) from exc
 
@@ -174,16 +185,20 @@ def scan_command(
     counts = _ScanCounts()
 
     for path in sorted(directory.iterdir()):
-        row = _scan_file(
-            path,
-            context=context,
-            config=config,
-            folder=folder,
-            content=content,
-            planned_targets=planned_targets,
-            skipped=skipped,
-            counts=counts,
-        )
+        try:
+            row = _scan_file(
+                path,
+                context=context,
+                config=config,
+                folder=folder,
+                content=content,
+                planned_targets=planned_targets,
+                skipped=skipped,
+                counts=counts,
+            )
+        except HandledElsewhereError:
+            counts.elsewhere += 1
+            continue
         if row is None:
             continue
         rows.append(row)
@@ -195,6 +210,7 @@ def scan_command(
         directory=directory,
         applied=counts.applied,
         in_place=counts.in_place,
+        elsewhere=counts.elsewhere,
         failures=counts.failures,
         skipped=skipped,
         left=counts.left,
@@ -223,11 +239,21 @@ def _scan_file(
     skipped: dict[str, int],
     counts: _ScanCounts,
 ) -> tuple[str, str, Text, str] | None:
+    """Process one file, and return its row in the table if it gets one.
+
+    Another scan that is moving the file makes it look changed, and then gone.
+    So whatever keeps a file from being moved here, `HandledElsewhereError` goes
+    first.
+    """
+    not_handled_elsewhere = partial(context.journal.ensure_not_handled_elsewhere, path)
+
     skip = should_consider(path, folder)
     if skip is not None:
+        not_handled_elsewhere()
         skipped[skip.code] = skipped.get(skip.code, 0) + 1
         return None
     if may_still_change(path, folder):
+        not_handled_elsewhere()
         counts.unfinished.append(path.name)
         return None
 
@@ -240,9 +266,11 @@ def _scan_file(
         decision = outcome.decision
         operation = plan_operation(candidate, decision, config, content_hash=outcome.content_hash)
     except FileNotFoundError:
+        not_handled_elsewhere()
         skipped["vanished"] = skipped.get("vanished", 0) + 1
         return None
     except (OrdoError, OSError) as exc:
+        not_handled_elsewhere()
         counts.failures += 1
         return (printable(path.name), "—", Text("error", style="red"), str(exc))
 
@@ -269,6 +297,7 @@ def _scan_file(
             try:
                 preview = preview_operation(operation, occupied=planned_targets)
             except OrdoError as exc:
+                not_handled_elsewhere()
                 counts.failures += 1
                 return (path.name, decision.category, Text("error", style="red"), str(exc))
             destination = preview.final_path
@@ -382,13 +411,14 @@ def _print_scan(
     directory: Path,
     applied: int,
     in_place: int,
+    elsewhere: int,
     failures: int,
     skipped: dict[str, int],
     left: list[Path],
     unfinished: list[str],
 ) -> None:
     """The plan, one row per file."""
-    if not rows and not unfinished:
+    if not rows and not unfinished and not elsewhere:
         warn(f"no eligible files in {shorten(directory)}")
     if rows:
         table = Table(title=f"{shorten(directory)} — {len(rows)} file(s)", header_style="bold")
@@ -407,6 +437,8 @@ def _print_scan(
         console.print(styled((f"{applied} moved", "green")))
     if in_place:
         console.print(styled((f"{in_place} already in place", "dim")))
+    if elsewhere:
+        console.print(styled((f"{elsewhere} already taken care of by another run", "dim")))
     if failures:
         console.print(styled((f"{failures} failed", "red")))
     for path in left:
