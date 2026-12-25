@@ -114,13 +114,15 @@ linha, tabulação, pontos ou dois espaços ali. Um IBAN não é achado com híf
 com uma letra maiúscula colada antes ou uma maiúscula ou um dígito colado depois. Ao
 lado de outro número, um cartão só é achado se os grupos são os impressos nos
 cartões (4-4-4-4, 4-4-4-4-3, 4-6-5 ou 4-6-4), se começa como os cartões começam
-hoje e se não está dentro de uma fila longa de grupos de quatro dígitos, como a
-chave de acesso de uma nota fiscal. Ao lado de uma palavra em maiúsculas ou de
+hoje e se não está dentro de uma fila longa de grupos de quatro dígitos. Por isso,
+três ou mais cartões na mesma linha, cada um seguido de quatro dígitos, costumam
+deixar um ou mais à vista. Ao lado de uma palavra em maiúsculas ou de
 outro número, um IBAN só é achado se o país está no registro da ISO 13616.
 
 **Alguns números que não são cartões saem.** Um em cada dez números do tamanho
 certo fecha com Luhn por acaso, então uma tabela de números de quatro dígitos com
-um espaço entre eles pode perder alguns para `[CARD]`.
+um espaço entre eles, ou a chave de acesso de uma nota fiscal, pode perder alguns
+para `[CARD]`.
 
 **Datas, valores e endereços.** Costumam ser exatamente o que torna um documento
 classificável.

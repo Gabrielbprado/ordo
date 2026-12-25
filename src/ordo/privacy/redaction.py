@@ -138,10 +138,11 @@ _SEAM_MARK = "\u200b"
 #: Makes no difference to `clean_text`, except to how long it takes.
 _LONG_BLANK = re.compile(r"(?<=  ) +|(?<=\n\n)\n+")
 
-#: Five more groups of four digits, before or after four that could be a card: a
-#: table, or the access key of an invoice, which has eleven.
-_CROWD_BEFORE = r"(?<!(?:\d{4}[ \u00a0-]){5})"
-_CROWD_AFTER = r"(?!(?:[ \u00a0-]\d{4}){5})"
+#: Six more groups of four digits, before or after four that could be a card: a
+#: table, or the access key of an invoice, which has eleven.  Not five: two cards
+#: on one line, each with four digits after it, have five before the second.
+_CROWD_BEFORE = r"(?<!(?:\d{4}[ \u00a0-]){6})"
+_CROWD_AFTER = r"(?!(?:[ \u00a0-]\d{4}){6})"
 
 #: What a pattern asks of what comes after it, and of what comes before it.
 _BORDER_AFTER = re.compile(rf"{re.escape(_CROWD_AFTER)}|\(\?!(?:\\d|\[[^\]]*\])\)")
