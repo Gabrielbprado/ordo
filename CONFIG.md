@@ -105,9 +105,18 @@ stalled, for longer than that. ordo treats the file as finished:
   such a file as `in_use`, except when the stick or card holds both folders: then
   it shows `planned`, and `--apply` says why the file stayed. In `assisted` mode,
   `--apply` shows where the file would go and that the move waits for approval.
-  ordo cannot recognise a download that was paused and closed its file, nor, on a
-  folder mounted with `sshfs`, a program running on another computer. A program
+  ordo cannot recognise a download that was paused and closed its file. A program
   that opens the file in the instant ordo removes it is not noticed either.
+- **On a folder mounted with `sshfs`** ordo cannot see a program that is writing
+  on the other computer. So `ordo run` and `ordo scan --apply` never move a file
+  from there to another disk, not even a finished one, and never remove it as a
+  duplicate. The output says why, the exit code is 1, and `ordo scan` shows
+  `in_use`. Copy such a file yourself once you know that it is complete. Moves
+  inside the mounted folder, and moves into it from this computer, work as usual.
+  `ordo undo` of a move into it brings the file back and leaves a copy in the
+  mounted folder, and says so. On other network folders, such as NFS, SMB or the
+  ones a file manager connects to, ordo may not notice a program on another
+  computer: do not organize a folder there while one may be writing to it.
 
 Do not run `ordo scan --apply` over a folder while any of these applies.
 

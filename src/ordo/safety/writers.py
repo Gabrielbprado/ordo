@@ -15,26 +15,36 @@ What it does not see:
   which no call on Linux can rule out;
 * a program that will open the file again later, such as a download that was
   paused and closed its file;
-* on a FUSE mount such as sshfs, a program on another computer;
 * a program writing to the copy that is being kept.
 
 A lease is refused for reasons other than a writer: the file belongs to another
 user, or the filesystem has no leases, which some network ones do not.  Whether
 somebody is writing is then unknown, and unknown counts as yes.
+
+The kernel knows only the programs on this computer.  On a folder mounted with
+sshfs it grants the lease while a program on the other computer is writing, so
+there the answer is always unknown.  `_SHARED_TYPES` lists the filesystems that
+is known of.  On any other network filesystem such a program may not be seen.
 """
 
 from __future__ import annotations
 
 import errno
 import fcntl
+import os
 import signal
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from ordo.errors import SourceInUseError
+from ordo.safety.mounts import filesystem_type
 
 __all__ = ["no_writers"]
+
+#: Filesystems where a lease says nothing about programs on another computer.
+#: A type is added once that has been tried, or is documented.
+_SHARED_TYPES = frozenset({"fuse.sshfs"})
 
 
 @contextmanager
@@ -45,13 +55,30 @@ def no_writers(fd: int, path: Path) -> Iterator[None]:
     meanwhile waits until the block ends, so keep it short.  It is noticed at
     the end, and that raises too.
     """
+    # First, because it has the more precise answer about programs on this one.
     _take_lease(fd, path)
     try:
+        _refuse_if_shared(fd, path)
         yield
         _take_lease(fd, path)
     finally:
         with suppress(OSError):
             fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+
+
+def _refuse_if_shared(fd: int, path: Path) -> None:
+    """Raise `SourceInUseError` if a program on another computer would go unnoticed."""
+    try:
+        if filesystem_type(os.fstat(fd)) not in _SHARED_TYPES:
+            return
+        why = ""
+    except OSError as exc:
+        why = f" ({exc.strerror})"
+    msg = (
+        f"cannot tell whether a program on another computer is still writing to {path}{why}, "
+        "so it was left in place"
+    )
+    raise SourceInUseError(msg)
 
 
 def _take_lease(fd: int, path: Path) -> None:

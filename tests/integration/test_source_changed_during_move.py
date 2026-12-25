@@ -485,4 +485,7 @@ class TestCommands:
         assert source.read_bytes() == OLD
         assert filed.read_bytes() == NEW
         assert "restored to ~/Downloads/foto.png" in output
-        assert f"~/{filed.relative_to(home)} was changed by another program" in output
+        assert (
+            f"there is still a file at ~/{filed.relative_to(home)}: "
+            "it was changed by another program"
+        ) in output

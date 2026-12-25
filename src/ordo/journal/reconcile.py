@@ -33,6 +33,7 @@ from ordo.safety.fsops import (
     hash_file,
     open_regular_file,
 )
+from ordo.safety.mounts import filesystem_type
 from ordo.safety.naming import flush_name
 from ordo.safety.paths import numbered_variants
 from ordo.safety.writers import no_writers
@@ -279,16 +280,10 @@ def _is_moved_source(record: OperationRecord, found: os.stat_result) -> bool:
 
 def _is_on_fat(info: os.stat_result) -> bool:
     """Whether the file is on a disk that does not keep its inode numbers."""
-    device = f"{os.major(info.st_dev)}:{os.minor(info.st_dev)}"
     try:
-        mounts = Path("/proc/self/mountinfo").read_text(encoding="utf-8", errors="replace")
+        return filesystem_type(info) in _FAT_TYPES
     except OSError:  # pragma: no cover — /proc missing
         return False
-    for line in mounts.splitlines():
-        mount, _, filesystem = line.partition(" - ")
-        if mount.split()[2] == device:
-            return filesystem.split()[0] in _FAT_TYPES
-    return False
 
 
 def _unnamed_copy(record: OperationRecord, directory: Path) -> Path | None:
