@@ -43,7 +43,8 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(root / ".config"))
     monkeypatch.setenv("XDG_DATA_HOME", str(root / ".local" / "share"))
     monkeypatch.setenv("ORDO_STATE_DIR", str(root / "state"))
-    monkeypatch.setenv("COLUMNS", "200")
+    # Wide enough for any path, as in `test_cli.py`.
+    monkeypatch.setenv("COLUMNS", "10000")
     ordo("init", "--yes")
     return root
 
