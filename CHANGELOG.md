@@ -534,6 +534,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ordo as it stands: the cage forbids `fork`, so there is never a helper. It is
   fixed because the group kill is the layer meant to hold on the day that one
   does not.
+- **Documents with many unclosed tags are read in reasonable time.** So are
+  those with very long runs of blanks, control characters or accents.
 - **The project's links lead to the repository.** Eight of them named a GitHub
   organisation that was never created: the
   package metadata, `NOTICE`, the issue tracker in `PRIVACY.md` and

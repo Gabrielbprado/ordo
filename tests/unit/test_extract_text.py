@@ -9,7 +9,9 @@ a document rather than the document.
 
 from __future__ import annotations
 
+import time
 import unicodedata
+from collections.abc import Callable
 
 import pytest
 
@@ -147,6 +149,11 @@ class TestNormalizing:
     def test_composes_an_accent_the_removed_character_kept_apart(self, char: str, why: str) -> None:
         assert normalize_text(f"relato{char}\u0301rio") == "relat\u00f3rio", why
 
+    @pytest.mark.parametrize("marks", ["\u0301\u0316", "\u0f73\u0327", "\u0344\u2500\u0316"])
+    def test_a_long_run_of_accents_composes_as_a_short_one_does(self, marks: str) -> None:
+        text = f"nota e{marks * 40}a\u0301"
+        assert normalize_text(text) == unicodedata.normalize("NFC", text)
+
     def test_is_idempotent(self) -> None:
         messy = "  a\u202eb\r\n\r\n\r\nc   d\t\u200b\n\n\n\ne  "
         once = normalize_text(messy)
@@ -229,6 +236,60 @@ class TestStrippingTags:
 
     def test_markup_with_no_tags_is_returned_as_is(self) -> None:
         assert strip_tags("sem marcacao") == "sem marcacao"
+
+    @pytest.mark.parametrize(
+        ("markup", "text"),
+        [
+            ("a<f>b<script>c</SCRIPT >d", "ab d"),
+            ("a<f b<f c</f>d", "ad"),
+            ("a<style>b</f>c<f>d</f>e</style>f", "a f"),
+            ("a<style><f>b</f>c", "a c"),
+            ("<!--a--><!--b", "<!--b"),
+            ("<?a?><?b>c", "c"),
+            ("a<w:tab / >b<w:tab  c", "a\tb<w:tab  c"),
+        ],
+    )
+    def test_what_is_never_closed_hides_nothing_else(self, markup: str, text: str) -> None:
+        assert strip_tags(markup) == text
+
+
+def _growth(work: Callable[[str], object], unit: str, end: str) -> float:
+    """How many times longer four times the text takes."""
+
+    def best(count: int) -> float:
+        spent = []
+        for _ in range(3):
+            start = time.process_time()
+            work(unit * count + end)
+            spent.append(time.process_time() - start)
+        return min(spent)
+
+    return best(12_000) / best(3_000)
+
+
+class TestTimeGrowsWithTheLength:
+    """Four times the text takes four times as long, and not sixteen."""
+
+    @pytest.mark.parametrize("unfinished", [False, True])
+    @pytest.mark.parametrize("end", ["", "/>", "</f>"])
+    @pytest.mark.parametrize(
+        "unit",
+        [
+            *("<", "<!", "<!--", "<?", "<script", "<style", "<f", "<f>", "<w:tab", "<w:p"),
+            "<!--<?<script<style<f<w:tab<w:p<!<",
+            "<script><style><f><!--<?",
+        ],
+    )
+    def test_marks_that_are_never_closed(self, unit: str, end: str, unfinished: bool) -> None:
+        assert _growth(lambda text: strip_tags(text, unfinished=unfinished), unit, end) < 9
+
+    @pytest.mark.parametrize("start", ["<w:tab", "<w:p", "<"])
+    def test_blanks_inside_a_tag(self, start: str) -> None:
+        assert _growth(lambda text: strip_tags(start + text), " ", "") < 9
+
+    @pytest.mark.parametrize("unit", ["\x01", "\u0600", "\u0301\u0316", "\u0f73"])
+    def test_characters_that_are_deleted_or_put_in_order(self, unit: str) -> None:
+        assert _growth(clean_text, unit, "a") < 9
 
 
 class TestTruncating:
