@@ -282,6 +282,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is still `ordo`, the import is still `ordo`, and extractors still register
   under `ordo.extractors`. Nothing is published yet, so both READMEs now give
   the command that works today, which installs from the repository.
+- **The README says how to let ordo move files.** It starts by only taking notes, so
+  `--apply` moved nothing for somebody following the README. The promise about
+  deleted files is now exact too.
 
 ### Fixed
 
