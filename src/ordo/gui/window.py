@@ -32,20 +32,15 @@ from typing import Any
 from PySide6.QtCore import (
     QLibraryInfo,
     QModelIndex,
+    QSettings,
     QSocketNotifier,
     Qt,
     QThread,
     Signal,
 )
-from PySide6.QtGui import (
-    QAccessible,
-    QAccessibleAnnouncementEvent,
-    QCloseEvent,
-    QResizeEvent,
-)
+from PySide6.QtGui import QCloseEvent, QResizeEvent
 from PySide6.QtWidgets import (
     QApplication,
-    QFileDialog,
     QHBoxLayout,
     QLineEdit,
     QMessageBox,
@@ -64,7 +59,16 @@ from ordo.gui.menu import APP_ID, is_in_menu
 from ordo.gui.plan import PlanRow, PlanSummary, in_use, plain, plan_folder, words
 from ordo.gui.platform import choose_platform
 from ordo.gui.settle import Settled, settle
-from ordo.gui.widgets import RowModel, details_box, hint_label, list_of, message_label
+from ordo.gui.setup_view import SetupWindow
+from ordo.gui.widgets import (
+    RowModel,
+    announce,
+    choose_folder,
+    details_box,
+    hint_label,
+    list_of,
+    message_label,
+)
 from ordo.visible import printable
 
 __all__ = ["PlanWindow", "create_application", "run_window", "show_problem"]
@@ -306,25 +310,12 @@ class PlanWindow(QWidget):
     # Choosing the folder -----------------------------------------------------
 
     def _pick(self) -> None:
-        dialog = QFileDialog(self, "Choose a folder", str(self._start_folder()))
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        dialog.setFileMode(QFileDialog.FileMode.Directory)
-        dialog.setOption(QFileDialog.Option.ShowDirsOnly)
-        dialog.filesSelected.connect(lambda names: self._picked(names, _typed(dialog)))
-        dialog.open()
+        choose_folder(self, "Choose a folder", self._start_folder(), self.show_plan)
 
     def _start_folder(self) -> Path:
         watched = [folder.path for folder in self._context.config.watch]
         # `Path.is_dir` raises for a folder it may not look at, before Python 3.14.
         return next((path for path in watched if os.path.isdir(path)), Path.home())  # noqa: PTH112
-
-    def _picked(self, names: list[str], typed: str) -> None:
-        # While a path is typed, the dialog selects the folders on the way to it, and
-        # may not have dropped them yet.  The one that was meant is the one in the
-        # field, or else the longest.
-        paths = [os.path.realpath(name) for name in names]
-        if paths:
-            self.show_plan(Path(typed if typed in paths else max(paths, key=len)))
 
     # Working out the plan ----------------------------------------------------
 
@@ -627,7 +618,7 @@ class PlanWindow(QWidget):
     def _say(self, message: str) -> None:
         """Show a message, and have a screen reader say it."""
         self.status.setText(message)
-        QAccessible.updateAccessibility(QAccessibleAnnouncementEvent(self.status, message))
+        announce(self.status, message)
 
     def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802
         super().resizeEvent(event)
@@ -638,14 +629,6 @@ class PlanWindow(QWidget):
         if self._thread is not None:
             self._thread.requestInterruption()
         event.accept()
-
-
-def _typed(dialog: QFileDialog) -> str:
-    """The folder in the text field of the dialog, if it has one."""
-    field = dialog.findChild(QLineEdit)
-    text = field.text() if isinstance(field, QLineEdit) else ""
-    folder = Path(dialog.directory().absolutePath())
-    return os.path.realpath(folder / os.path.expanduser(text))  # noqa: PTH111
 
 
 def _outcome(summary: PlanSummary) -> str:
@@ -747,11 +730,33 @@ def show_problem(what: str, advice: str) -> None:
     del box, app  # in this order
 
 
-def run_window(context: AppContext) -> int:
-    """Open the window, and return the exit code once it is closed."""
+def run_window(context: AppContext, *, set_up: bool = False) -> int:
+    """Open the window, and return the exit code once it is closed.
+
+    With `set_up`, the configuration is made in a window that comes before it.
+    Nothing else opens, and nothing was created, if the person leaves that one.
+    """
     app = create_application(_platform())
+    look_at = None
+    if set_up:
+        # Qt's own folder dialog writes the folders it was in to a file of Qt's when it
+        # is left, and leaving creates nothing here.  Without a place, it does not.
+        QSettings.setPath(QSettings.Format.NativeFormat, QSettings.Scope.UserScope, os.devnull)
+        setup = SetupWindow(context.config_path)
+        setup.show()
+        with _closing_on_interrupt(app):
+            app.exec()
+        if setup.made is None:
+            return 0
+        _ = context.config  # may be somebody else's, and not valid
+        if setup.made.notice is not None:
+            show_problem(*setup.made.notice)
+        if setup.made.ours:
+            look_at = setup.folders.look_at
     window = PlanWindow(context)
     window.show()
+    if look_at is not None:
+        window.show_plan(look_at)
     with _closing_on_interrupt(app):
         code = int(app.exec())
         # From here on Ctrl+C ends the process.  An exception instead would leave

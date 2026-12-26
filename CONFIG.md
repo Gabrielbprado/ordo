@@ -2,6 +2,7 @@
 
 ordo reads `~/.config/ordo/config.toml` (or `$XDG_CONFIG_HOME/ordo/config.toml`).
 Run `ordo init` to generate a commented one, and `ordo doctor` to validate it.
+Without one, `ordo gui` offers to create the same file.
 
 Unknown keys are **errors**, not warnings. A misspelled `ignore_globs` that
 quietly stopped ignoring `.part` files would be the kind of bug that eats a

@@ -171,12 +171,28 @@ class TestWithoutQt:
 
         assert "version `GLIBC_9.9' not found\\x1b[31m" in refused(monkeypatch, capsys)
 
+    @pytest.mark.parametrize("qt", [False, True])
     def test_a_missing_configuration_comes_first(
-        self, home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+        self,
+        home: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        qt: bool,
     ) -> None:
+        """The window that would create one needs Qt and a screen, and here is no screen."""
         (home / ".config" / "ordo" / "config.toml").unlink()
+        before = sorted(home.rglob("*"))
+        if not qt:
+            error = ModuleNotFoundError("No module named 'PySide6'", name="PySide6")
+            without_qt(monkeypatch, error)
 
-        assert "ordo init" in refused(monkeypatch, capsys)
+        output = refused(monkeypatch, capsys)
+
+        assert f"no configuration at {home}/.config/ordo/config.toml" in output
+        assert "Run `ordo init` to create one" in output
+        assert "PySide6" not in output
+        assert "screen" not in output
+        assert sorted(home.rglob("*")) == before
 
 
 @pytest.fixture

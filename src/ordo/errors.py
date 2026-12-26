@@ -48,6 +48,14 @@ class ConfigError(OrdoError):
     """The configuration file is missing, malformed or semantically invalid."""
 
 
+class NoConfigError(ConfigError):
+    """There is no configuration file yet."""
+
+
+class ConfigExistsError(ConfigError):
+    """There is a configuration file already, and it was left as it is."""
+
+
 class NoWindowError(OrdoError):
     """`ordo gui` cannot open a window, for a reason the person can act on."""
 

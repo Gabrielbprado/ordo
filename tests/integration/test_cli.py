@@ -390,6 +390,40 @@ class TestInit:
 
         assert_config_is(home, before)
 
+    @pytest.mark.parametrize("disk", ["with hard links", "without them"])
+    def test_a_configuration_that_appears_during_the_questions_is_not_replaced(
+        self,
+        home: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        request: pytest.FixtureRequest,
+        disk: str,
+    ) -> None:
+        if disk == "without them":
+            request.getfixturevalue("no_hard_links")
+
+        def meanwhile(_descriptor: int) -> None:
+            config_file(home).write_text("mine = true\n", encoding="utf-8")
+
+        monkeypatch.setattr("ordo.cli.commands.setup.os.fsync", meanwhile)
+
+        output = invoke_failing("init", "--yes")
+
+        assert f"{config_file(home)} already exists. Use --force to overwrite it." in output
+        assert "configuration written to" not in output
+        assert_config_is(home, "mine = true\n")
+        assert not (home / "Documents").exists()
+
+    def test_a_disk_without_hard_links_gets_the_same_file(
+        self, home: Path, no_hard_links: None
+    ) -> None:
+        invoke("init", "--yes")
+        without = config_file(home).read_text(encoding="utf-8")
+        assert_config_is(home, without)
+
+        invoke("init", "--yes", "--force")
+
+        assert_config_is(home, without)
+
     def test_force_keeps_the_permissions_and_a_link(self, home: Path) -> None:
         config = config_file(home)
         real = home / "dotfiles" / "ordo.toml"

@@ -2,14 +2,33 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any, Generic, TypeVar
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QPersistentModelIndex, Qt
-from PySide6.QtGui import QTextOption
-from PySide6.QtWidgets import QLabel, QPlainTextEdit, QSizePolicy, QTableView, QWidget
+from PySide6.QtGui import QAccessible, QAccessibleAnnouncementEvent, QTextOption
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QSizePolicy,
+    QTableView,
+    QWidget,
+)
 
-__all__ = ["RowModel", "details_box", "hint_label", "list_of", "message_label"]
+__all__ = [
+    "RowModel",
+    "TextBox",
+    "announce",
+    "choose_folder",
+    "details_box",
+    "hint_label",
+    "list_of",
+    "message_label",
+]
 
 _DETAIL_LINES = 8
 _HINT_LINES = 2
@@ -110,13 +129,60 @@ def hint_label() -> QLabel:
     return hint
 
 
-def details_box() -> QPlainTextEdit:
-    """For the names of one file in full, however long they are."""
-    details = QPlainTextEdit()
-    details.setReadOnly(True)
-    details.setTabChangesFocus(True)
-    details.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+def announce(shown_in: QWidget, message: str) -> None:
+    """Have a screen reader say it."""
+    QAccessible.updateAccessibility(QAccessibleAnnouncementEvent(shown_in, message))
+
+
+class TextBox(QPlainTextEdit):
+    """For names and paths in full, however long they are.  `name` is for a screen reader."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__()
+        self.setReadOnly(True)
+        self.setTabChangesFocus(True)
+        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.setAccessibleName(name)
+
+
+def details_box() -> TextBox:
+    details = TextBox("Details of the selected file")
     details.setPlaceholderText("Select a file to see its names in full.")
-    details.setAccessibleName("Details of the selected file")
     details.setFixedHeight(details.fontMetrics().lineSpacing() * _DETAIL_LINES)
     return details
+
+
+def choose_folder(
+    parent: QWidget,
+    title: str,
+    start: Path,
+    chosen: Callable[[Path], None],
+    *,
+    may_create: bool = True,
+) -> None:
+    """Ask for a folder that exists, and hand it over if the person chooses one."""
+
+    def picked(names: list[str]) -> None:
+        # While a path is typed, the dialog selects the folders on the way to it, and
+        # may not have dropped them yet.  The one that was meant is the one in the
+        # field, or else the longest.
+        paths = [os.path.realpath(name) for name in names]
+        typed = _typed(dialog)
+        if paths:
+            chosen(Path(typed if typed in paths else max(paths, key=len)))
+
+    dialog = QFileDialog(parent, title, str(start))
+    dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+    dialog.setFileMode(QFileDialog.FileMode.Directory)
+    dialog.setOption(QFileDialog.Option.ShowDirsOnly)
+    dialog.setOption(QFileDialog.Option.ReadOnly, not may_create)
+    dialog.filesSelected.connect(picked)
+    dialog.open()
+
+
+def _typed(dialog: QFileDialog) -> str:
+    """The folder in the text field of the dialog, if it has one."""
+    field = dialog.findChild(QLineEdit)
+    text = field.text() if isinstance(field, QLineEdit) else ""
+    folder = Path(dialog.directory().absolutePath())
+    return os.path.realpath(folder / os.path.expanduser(text))  # noqa: PTH111
