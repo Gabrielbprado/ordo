@@ -41,6 +41,7 @@ from PySide6.QtGui import (
     QAccessible,
     QAccessibleAnnouncementEvent,
     QCloseEvent,
+    QResizeEvent,
     QTextOption,
 )
 from PySide6.QtWidgets import (
@@ -73,6 +74,9 @@ _WIDTHS = (220, 280, 200, 90)
 
 _DETAIL_LINES = 8
 _HINT_LINES = 2
+
+#: How narrow the warning about deleting may get, so that it stays a few lines high.
+_WARNING_CHARACTERS = 40
 
 #: How often the thread hands over what it has.  A signal per file would keep the
 #: window busy drawing in a folder with thousands of them.
@@ -258,6 +262,9 @@ class PlanWindow(QWidget):
         self.model = _PlanModel(self)
         self.table = _list_of_files(self.model)
         self.table.selectionModel().currentRowChanged.connect(self._show_details)
+        #: That Approve may delete the selected file for good.
+        self.warning = _message()
+        self.warning.hide()
         self.approve = self._answer("&Approve", approve=True)
         self.reject = self._answer("&Reject", approve=False)
         #: What the two buttons would do, or why they are off.
@@ -273,6 +280,7 @@ class PlanWindow(QWidget):
         layout.addLayout(top)
         layout.addWidget(self.status)
         layout.addWidget(self.table, stretch=1)
+        layout.addWidget(self.warning)
         answers = QHBoxLayout()
         answers.addWidget(self.approve)
         answers.addWidget(self.reject)
@@ -389,6 +397,12 @@ class PlanWindow(QWidget):
 
         def aim() -> None:
             self._aimed[button] = self.table.currentIndex().row()
+            if approve and not self._warning_is_readable():
+                del self._aimed[button]
+                self._say(
+                    "Nothing was moved: the window is too small to show the whole warning about "
+                    "Approve. Make it larger and try again."
+                )
 
         def settle_it() -> None:
             self._settle(self._aimed.pop(button, -1), approve=approve)
@@ -440,8 +454,45 @@ class PlanWindow(QWidget):
         else:
             hint = "Approve and Reject are off because there is no plan."
         self.hint.setText(hint)
+        warning = row.warning if row is not None else ""
+        self.warning.setText(warning)
+        if warning:
+            self.warning.show()
+            self._make_room()
+        elif not self.warning.isHidden():
+            self.setMinimumSize(0, 0)  # leaves it to the layout again
+            self.warning.hide()
         for button in (self.approve, self.reject):
-            button.setAccessibleDescription(hint)
+            button.setAccessibleDescription(f"{warning} {hint}".lstrip())
+
+    def _make_room(self) -> None:
+        """Keep the window large enough for the whole warning, if there is one.
+
+        In a window that is too small, Qt takes the height from the tallest rows.
+        So the warning is whole when every row could be as high as it is.
+        """
+        layout = self.layout()
+        if layout is None or not self.warning.text():
+            return
+        narrowest = self.warning.fontMetrics().averageCharWidth() * _WARNING_CHARACTERS
+        self.warning.setMinimumWidth(narrowest)
+        margins = layout.contentsMargins()
+        width = max(self.width() - margins.left() - margins.right(), narrowest)
+        row = self.warning.heightForWidth(width) + layout.spacing()
+        height = row * layout.count() + margins.top() + margins.bottom()
+        self.setMinimumHeight(max(height, layout.minimumSize().height()))
+
+    def _warning_is_readable(self) -> bool:
+        """Whether all of the warning is in the window, or there is none.
+
+        A full screen or a desktop with tiles can make the window smaller than it
+        asks for.
+        """
+        warning = self.warning
+        return not warning.text() or (
+            warning.height() >= warning.heightForWidth(warning.width())
+            and warning.visibleRegion().boundingRect() == warning.rect()
+        )
 
     # Showing it --------------------------------------------------------------
 
@@ -468,6 +519,10 @@ class PlanWindow(QWidget):
         """Show a message, and have a screen reader say it."""
         self.status.setText(message)
         QAccessible.updateAccessibility(QAccessibleAnnouncementEvent(self.status, message))
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._make_room()
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
         """Close at once.  `run_window` waits for the thread, without a window."""

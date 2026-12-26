@@ -22,7 +22,8 @@ from typer.testing import CliRunner
 
 pytest.importorskip("PySide6.QtWidgets", exc_type=ModuleNotFoundError)
 
-from PySide6.QtCore import QEventLoop, Qt, QTimer
+from PySide6.QtCore import QEventLoop, QModelIndex, Qt, QTimer
+from PySide6.QtGui import QFont
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QPushButton, QWidget
 
@@ -583,7 +584,9 @@ class TestApprovingAndRejecting:
         shown(window, downloads)
         answer(window, "a (1).png", Qt.Key.Key_A)
         shown(window, downloads)
-        assert "Approve deletes this one for good" in window.hint.text()
+        assert window.warning.text() == (
+            "The same file is already there, so Approve deletes this one for good."
+        )
 
         answer(window, "a 1.png", Qt.Key.Key_A)
 
@@ -687,7 +690,7 @@ class TestDeletingForGood:
         assert "Choose the folder again" in window.hint.text()
 
         shown(window, downloads)
-        assert self.WARNING in window.hint.text()
+        assert window.warning.text().endswith(self.WARNING)
         answer(window, "a.png", Qt.Key.Key_A)
         assert not (downloads / "a.png").exists()
         assert there.read_text(encoding="utf-8") == "same"
@@ -715,10 +718,10 @@ class TestDeletingForGood:
 
         select(window, "a (1).png")
         assert window.hint.text().startswith("Approve moves this file to ")
-        assert self.WARNING in window.hint.text()
+        assert window.warning.text().endswith(self.WARNING)
         assert answer(window, "a 1.png", Qt.Key.Key_A)[3] == "moved"
         select(window, "a (1).png")
-        assert self.WARNING in window.hint.text()
+        assert window.warning.text().endswith(self.WARNING)
         assert (downloads / "a (1).png").exists()
 
         row = answer(window, "a (1).png", Qt.Key.Key_A)
@@ -735,7 +738,7 @@ class TestDeletingForGood:
         there = self.put_a_copy_there(home, planned, "setup.deb")
         select(window, "setup.deb")
         assert planned[3] == "planned"
-        assert self.WARNING in window.hint.text()
+        assert window.warning.text().endswith(self.WARNING)
 
         answer(window, "setup.deb", Qt.Key.Key_A)
 
@@ -763,7 +766,7 @@ class TestDeletingForGood:
         else:
             row = answer(window, "setup.deb", Qt.Key.Key_R)
         assert row[3] == ("rejected" if why == "rejected" else "not moved")
-        assert self.WARNING in window.hint.text()
+        assert window.warning.text().endswith(self.WARNING)
         assert (downloads / "setup.deb").exists()
 
         answer(window, "setup.deb", Qt.Key.Key_A)
@@ -781,11 +784,111 @@ class TestDeletingForGood:
         self.put_a_copy_there(home, planned, "setup.deb")
         select(window, "setup.deb")
         assert "for good" not in window.hint.text()
+        assert window.warning.isHidden()
         assert "trash" not in window.hint.text()
 
         answer(window, "setup.deb", Qt.Key.Key_A)
 
         assert "went to the trash. To put it back, run ordo undo 1 " in window.status.text()
+
+    LONG = (
+        "Comprovante de pagamento da fatura do cartao de credito de dezembro de 2026 - "
+        "via do cliente"
+    )
+
+    @pytest.fixture
+    def points(self, qt: QApplication, request: pytest.FixtureRequest) -> Iterator[int]:
+        """The size of the letters, as somebody can set it for the desktop."""
+        before = qt.font()
+        font = QFont(before)
+        font.setPointSize(request.param)
+        qt.setFont(font)
+        yield request.param
+        qt.setFont(before)
+
+    @staticmethod
+    def is_seen(window: PlanWindow) -> bool:
+        """Whether the warning is on the screen up to its last word."""
+        (label,) = (
+            label
+            for label in window.findChildren(QLabel)
+            if label.isVisible() and "for good." in label.text()
+        )
+        words = QLabel(label.text().partition("for good.")[0] + "for good.")
+        words.setFont(label.font())
+        words.setWordWrap(True)
+        seen = label.visibleRegion().boundingRect()
+        needed = words.heightForWidth(label.width())
+        return seen.topLeft().isNull() and seen.width() == label.width() and seen.height() >= needed
+
+    @pytest.mark.parametrize("points", [10, 16, 20], indirect=True)
+    def test_the_warning_is_whole_in_every_size(
+        self, points: int, window: PlanWindow, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        edit_config(home, self.TO_UNLINK)
+        downloads = home / "Downloads"
+        for name in ("planned", "there", "again"):
+            (downloads / f"{name} {self.LONG}.pdf").write_text(name, encoding="utf-8")
+        rows = {row[0].split()[0]: row for row in shown(window, downloads)}
+        self.put_a_copy_there(home, rows["there"], "there")
+        rows = {row[0].split()[0]: row for row in shown(window, downloads)}
+        assert rows["there"][3] == "duplicate"
+        with monkeypatch.context() as now:
+            now.setattr("ordo.pipeline.router.time_ns", time.time_ns)
+            assert answer(window, rows["again"][0], Qt.Key.Key_A)[3] == "not moved"
+
+        cut = []
+        for row in rows.values():
+            for width in (1, 400, 640, 1040, 1366):
+                for height in (1, 400, 540, 768):
+                    # As small as the window accepts with nothing to say, and then the row.
+                    window.table.setCurrentIndex(QModelIndex())
+                    QApplication.processEvents()
+                    window.resize(width, height)
+                    QApplication.processEvents()
+                    select(window, row[0])
+                    QApplication.processEvents()
+                    if not self.is_seen(window):
+                        cut.append((row[0].split()[0], window.width(), window.height()))
+                    assert window.width() <= 1366
+                    assert window.height() <= 768
+        assert cut == []
+
+        # Without a warning, the window takes the size it always took.
+        window.table.setCurrentIndex(QModelIndex())
+        window.resize(1, 1)
+        QApplication.processEvents()
+        layout = window.layout()
+        assert layout is not None
+        assert window.height() == window.minimumHeight() == layout.minimumSize().height() > 1
+
+    def test_nothing_is_deleted_while_the_warning_does_not_fit(
+        self, window: PlanWindow, home: Path
+    ) -> None:
+        """A full screen or a desktop with tiles decides the size, not the window."""
+        edit_config(home, self.TO_UNLINK)
+        downloads = home / "Downloads"
+        (downloads / f"{self.LONG}.pdf").write_text("same", encoding="utf-8")
+        planned = shown(window, downloads)[0]
+        self.put_a_copy_there(home, planned, "same")
+        handle = window.windowHandle()
+        handle.resize(400, 120)
+        QApplication.processEvents()
+        assert window.height() == 120
+        assert not self.is_seen(window)
+
+        assert answer(window, planned[0], Qt.Key.Key_A)[3] == "planned"
+
+        assert "the window is too small to show the whole warning" in window.status.text()
+        assert (downloads / planned[0]).exists()
+        assert history() == {}
+
+        until(lambda: not window.approve.isDown())
+        handle.resize(1040, 620)
+        QApplication.processEvents()
+        assert self.is_seen(window)
+        answer(window, planned[0], Qt.Key.Key_A)
+        assert not (downloads / planned[0]).exists()
 
 
 class TestTheHistoryIsInUse:

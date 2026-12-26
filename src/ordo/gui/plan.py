@@ -83,8 +83,8 @@ class PlanRow:
     hint: str = ""
     #: The move the person can approve or reject, if there is one.
     operation: PlannedOperation | None = None
-    #: Whether `hint` says that Approve may delete this file for good.
-    warned: bool = False
+    #: That Approve may delete this file for good, if it may.
+    warning: str = ""
 
     def rejected(self) -> PlanRow:
         """This row once the person has said no to its move."""
@@ -219,8 +219,21 @@ def _row(
         decided_by=source_label(decision.decided_by),
         hint=_hint(preview, destination, new_name, config),
         operation=None if preview.state == "in_place" else operation,
-        warned=preview.state != "in_place" and config.safety.duplicate_disposal == "unlink",
+        warning=_warning(preview, config),
     )
+
+
+def _warning(preview: PreviewOutcome, config: Config) -> str:
+    if preview.state == "in_place" or config.safety.duplicate_disposal != "unlink":
+        return ""
+    if _already_there(preview):
+        return "The same file is already there, so Approve deletes this one for good."
+    return DELETED_FOR_GOOD
+
+
+def _already_there(preview: PreviewOutcome) -> bool:
+    """The same file may also be in this plan, and not have been approved."""
+    return preview.state == "duplicate" and os.path.lexists(preview.final_path)
 
 
 def _hint(preview: PreviewOutcome, destination: str, new_name: str, config: Config) -> str:
@@ -230,12 +243,10 @@ def _hint(preview: PreviewOutcome, destination: str, new_name: str, config: Conf
     approve = f"Approve moves this file to {destination} as {new_name}."
     if preview.state == "collision":
         approve += " If the name is free by then, it gets no number."
-    if preview.state == "duplicate" and os.path.lexists(preview.final_path):
-        gone = "deletes this one for good" if for_good else "puts this one in the trash"
-        approve = f"The same file is already there, so Approve {gone}."
-    elif for_good:
-        approve += f" {DELETED_FOR_GOOD}"
-    elif preview.state == "duplicate":
-        # The same file is in this plan, and may not have been approved.
+    if _already_there(preview):
+        if for_good:
+            return _REJECT  # `_warning` says the rest
+        approve = "The same file is already there, so Approve puts this one in the trash."
+    elif preview.state == "duplicate" and not for_good:
         approve += " If the same file is there by then, Approve puts this one in the trash."
     return f"{approve} {_REJECT}"

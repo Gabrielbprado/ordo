@@ -41,7 +41,7 @@ def settle(row: PlanRow, *, approve: bool, config_path: Path, journal_path: Path
     if operation is None:
         return Settled(row, row.hint)
     config = load_config(config_path)
-    if approve and config.safety.duplicate_disposal == "unlink" and not row.warned:
+    if approve and config.safety.duplicate_disposal == "unlink" and not row.warning:
         return _not_warned(row)
     with Journal(journal_path) as journal:
         if not approve:
@@ -78,6 +78,7 @@ def _settled(
         new_name=plain(result.final_path.name),
         destination=plain(shorten(result.final_path.parent)),
         operation=None,
+        warning="",
     )
     if result.outcome == "in_place":
         hint = "It was already where it belongs, so nothing was moved."
@@ -124,13 +125,13 @@ def _not_warned(row: PlanRow) -> Settled:
 
 def _not_moved(row: PlanRow, reason: str) -> Settled:
     """The move did not happen.  It can be tried again, with the same checks."""
-    warning = f"{DELETED_FOR_GOOD} " if row.warned else ""
     return Settled(
         replace(
             row,
             state="not moved",
             reason=reason,
-            hint=f"Approve tries again. {warning}For a new plan, choose the folder again.",
+            hint="Approve tries again. For a new plan, choose the folder again.",
+            warning=DELETED_FOR_GOOD if row.warning else "",
         ),
         f"{row.name} was not moved: {reason}",
     )
