@@ -188,7 +188,35 @@ class TestExtractionInDoctor:
         assert "extractors" in output
         assert "pdf, ocr, office, image, archive, plain" in output
         assert "pdftotext" in output
+        assert "tesseract" in output
         assert "procfs" in output
+
+    def test_a_missing_ocr_tool_is_reported_with_what_to_install(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "ordo.cli.commands.setup.tool_available",
+            lambda tool: None if tool == "tesseract" else f"/usr/bin/{tool}",
+        )
+        initialized(home)
+
+        output = invoke("doctor")
+
+        assert "scanned PDFs cannot be read" in output
+        assert "tesseract-ocr-por" in output
+        assert "tesseract-langpack-por" in output
+
+    def test_the_ocr_tool_does_not_matter_with_ocr_turned_off(self, home: Path) -> None:
+        initialized(home)
+        config = home / ".config" / "ordo" / "config.toml"
+        config.write_text(
+            config.read_text(encoding="utf-8").replace(
+                "[extract]", '[extract]\ndisabled_extractors = ["ocr"]'
+            ),
+            encoding="utf-8",
+        )
+
+        assert "tesseract" not in invoke("doctor")
 
     def test_reports_that_no_plugins_are_installed(self, home: Path) -> None:
         initialized(home)
@@ -232,12 +260,16 @@ class TestExtractionInDoctor:
 
     def test_extraction_can_be_turned_off_entirely(self, home: Path) -> None:
         initialized(home)
+        assert "ordo extract --redact" in invoke("doctor")
         config = home / ".config" / "ordo" / "config.toml"
         config.write_text(
             config.read_text(encoding="utf-8").replace("[extract]", "[extract]\nenabled = false"),
             encoding="utf-8",
         )
-        assert "disabled in [extract]" in invoke("doctor")
+        output = invoke("doctor")
+        assert "disabled in [extract]" in output
+        assert "personal data is removed" in output
+        assert "ordo extract" not in output, "it refuses to read anything now"
         assert "extraction is disabled" in invoke_failing(
             "extract", str(downloads(home, "a.txt", b"oi"))
         )

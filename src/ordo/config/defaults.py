@@ -71,6 +71,12 @@ SUGGESTED_CATEGORIES: tuple[tuple[str, str, str, str], ...] = (
     ("contratos", "Contratos", "juridico/contratos", "Contratos, termos e propostas assinadas"),
     ("documentos", "Documentos pessoais", "pessoal", "Documentos de identificação e certidões"),
     ("manuais", "Manuais", "referencia/manuais", "Manuais, guias e documentação de produtos"),
+    (
+        "leitura",
+        "Leitura",
+        "leitura",
+        "Texto longo para ler: livro, artigo, trabalho acadêmico, relatório, revista",
+    ),
     ("imagens", "Imagens", "imagens", "Fotos, capturas de tela e imagens em geral"),
     ("instaladores", "Instaladores", "software", "Pacotes e instaladores de programas"),
 )

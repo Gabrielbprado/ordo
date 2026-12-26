@@ -130,7 +130,13 @@ class Engine:
             )
             raise ConsentError(msg)
 
-    def classify(self, path: Path, *, content_hash: str | None = None) -> ClassificationOutcome:
+    def classify(
+        self,
+        path: Path,
+        *,
+        content_hash: str | None = None,
+        extraction: ExtractionOutcome | None = None,
+    ) -> ClassificationOutcome:
         """Decide where `path` belongs, or say why it goes to triage.
 
         Never raises for an ordinary failure.  `SafetyError` from below is the
@@ -139,7 +145,8 @@ class Engine:
         """
         started = time.monotonic()
 
-        extraction = extract_text(path, registry=self.registry, limits=self.limits)
+        if extraction is None:
+            extraction = extract_text(path, registry=self.registry, limits=self.limits)
         if extraction.text is None:
             reason = extraction.failure or "nothing could be read from the file"
             return self._triage(reason, extraction=extraction, started=started)

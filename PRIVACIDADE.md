@@ -10,8 +10,14 @@ comando está escrito.
 
 ## O que sai desta máquina
 
-**Por padrão: nada.** A classificação fica desligada até você ligar, e com ela
-desligada o ordo não abre socket nenhum.
+**Por padrão: nada.** O ordo lê o documento nesta máquina para separá-lo pelas
+palavras que estão nele. Nenhum modelo é consultado até você ligar o `[classify]`, e
+com ele desligado o ordo não abre socket nenhum.
+
+Para o ordo não ler os seus documentos de jeito nenhum, ponha `enabled = false` em
+`[extract]`. Os arquivos passam a ser separados só pelas suas regras, por nome, tipo e
+tamanho, e o resto espera na triagem. O ordo ainda calcula o SHA-256 de um arquivo que
+planeja mover, e não guarda nada do que o arquivo diz.
 
 | Configuração | O que sai |
 |---|---|
@@ -25,7 +31,8 @@ pode repassar o texto para outro, e o ordo não tem como saber: ele só enxerga 
 primeiro. O `ordo consent` e o `ordo doctor` avisam quando o endereço é deste
 computador.
 
-Para um provedor remoto, uma requisição por arquivo que nenhuma regra casou:
+Para um provedor remoto, uma requisição por arquivo que nem uma regra nem as
+palavras dele decidiram:
 
 | Enviado | Não enviado |
 |---|---|
@@ -147,7 +154,7 @@ sua e o ordo não mexe nelas; os arquivos são `0600` ali também.
 |---|---|
 | `source_path`, `source_name`, `planned_path`, `applied_path`, `trash_path` | Caminhos completos e nomes de arquivo |
 | `reasoning` | A frase do modelo sobre o documento. Desliga com `[privacy] keep_reasoning = false` |
-| `decision_detail`, `error` | Por que uma camada decidiu, e mensagens de falha, que podem embutir caminhos |
+| `decision_detail`, `error` | Por que uma camada decidiu, com as palavras que ela conhecia no documento ("Passaporte", "Total a pagar"). Elas vêm de listas que acompanham o ordo, feitas sem nomes de pessoas, e mensagens de falha, que podem embutir caminhos |
 | `content_hash`, `size_bytes`, `mtime_ns` | Impressões digitais do conteúdo |
 
 **`classifications`** — respostas lembradas, para que o mesmo conteúdo nunca

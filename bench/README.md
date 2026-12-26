@@ -8,8 +8,9 @@ number, how well a given classifier does that, and in particular how well it doe
 It is development tooling. It is not part of the `ordo` wheel (`pyproject.toml` ships
 `src/ordo` only) and nothing in `src/` imports it.
 
-There are two parts: the **corpus**, which is the documents and their labels, and the
-**scorer**, one command that scores any classifier against them. The scores are about
+There are three parts: the **corpus**, which is the documents and their labels, the
+**scorer**, one command that scores any classifier against them, and
+[**`learned/`**](#where-ordos-weights-come-from), which makes the weights ordo ships. The scores are about
 synthetic documents. **They are not real-world accuracy**, and
 [the last section](#what-this-benchmark-cannot-tell-you) says why.
 
@@ -42,11 +43,16 @@ What keeps the figures honest:
   keyword or a threshold by looking at their score. Tune on the others. The command scores
   them only when asked, with `--held-out`: ask once the classifier is finished. A held-out
   template that somebody read to fix an error moves to the tuning modules, and a new one
-  replaces it.
+  replaces it. The first set, `held_out_pt` and `held_out_en`, has been read: ordo's
+  keywords were tuned on it, so its score is not one to quote any more.
 - **There are two held-out sets, and a set wears out.** Whoever sees a score and then
   changes the classifier has learned something from that set. The second one,
-  `held_out_2_*`, was written after the first had been used. `--held-out held_out_2` scores
-  it alone; what the classifier learns from stays the same. Say which sets a figure is from.
+  `held_out_2_*`, was written after the first had been scored several times.
+  `--held-out held_out_2` scores it alone; what the classifier learns from stays the same.
+  ordo's keywords have been changed because of its first score too: their author was told
+  what kind of document went to the wrong folder, not its text. So a later score on it is a
+  check, and the proof is a set nobody has used.
+  Say which sets a figure is from.
 - **No classifier is scored on a template it learned from.** The held-out templates are
   scored by a classifier built from all the tuning ones; the tuning ones are scored in two
   halves, each by a classifier built from the other half.
@@ -60,8 +66,8 @@ What keeps the figures honest:
 - **Read each language, not only the total.** A classifier that files everything in one
   language and almost nothing in the other still has a fair total.
 
-Where ordo starts from, without a language model (`python -m bench.score --held-out`, seed
-0, five documents per template, held-out templates only):
+Where ordo started from, before it filed documents by their words (held-out templates,
+seed 0, five documents per template):
 
 | | documents | correct | wrong | triage | distractors | distractors filed |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -69,8 +75,18 @@ Where ordo starts from, without a language model (`python -m bench.score --held-
 | English | 140 | 0 (0.0%) | 0 (0.0%) | 140 (100.0%) | 60 | 0 (0.0%) |
 | **total** | 280 | 0 (0.0%) | 0 (0.0%) | 280 (100.0%) | 120 | 0 (0.0%) |
 
-That is the default configuration doing what it says: its rules look at the file's type,
-and no document type has a rule, so every document waits in triage.
+Its rules look at the file's type, and no document type has a rule, so every document
+waited in triage.
+
+The default classifier, `ordo_today`, is the code `ordo run` goes through, with the
+configuration `ordo init` writes and no model: the rules, then the words.
+`src/ordo/classify/vocabulary.py` has the phrases and `src/ordo/classify/keywords.py`
+weighs them. They were chosen by reading official forms and laws, the tuning templates and
+the first held-out set. What the phrases do not settle goes to the weights that
+`src/ordo/classify/learned.py` reads, and how sure those must be was set by looking at the
+scores on every set in this directory. So a score on any of them is optimistic and is not
+one to quote. `receipts` always scores zero there: the words leave every receipt in triage, because an unpaid
+bill filed as a receipt is a forgotten bill.
 
 ## What is in the corpus
 
@@ -98,11 +114,35 @@ bench/
     noise.py              OCR damage, and the cut ordo makes before it classifies
     templates/            one module per writer, found automatically
       pt.py, en.py        the tuning templates
-      held_out_pt.py, held_out_en.py   the held-out ones: for scoring alone
-      held_out_2_pt.py, held_out_2_en.py   the second held-out set, newer
+      held_out_pt.py, held_out_en.py   the first held-out set, since read for tuning
+      held_out_2_pt.py, held_out_2_en.py   the second held-out set: for scoring alone
       _example.py         two worked templates; not part of the corpus
     __main__.py           check, build, show
+  learned/
+    pages.py              writes the pages the weights are learned from
+    kinds_*.txt           what each kind of document is called, asks for and says
+    sentences_*.txt       what any page may say
+    __main__.py           learns the weights, and compares them with the package or replaces them
 ```
+
+## Where ordo's weights come from
+
+`src/ordo/classify/learned.bin.gz` is made by one command, in under a minute:
+
+```sh
+uv run --with scikit-learn==1.10.0 python -m bench.learned           # are they the ones in the package?
+uv run --with scikit-learn==1.10.0 python -m bench.learned --write   # replace them
+```
+
+scikit-learn is needed only to learn. ordo reads the weights with Python alone, and
+scikit-learn is not a dependency of the project, not even for development.
+
+They are learned from about 12,400 pages that a program makes up from the descriptions in
+`kinds_*.txt`. No page is a real document, and no template of the corpus is among them.
+The two are still by the same kind of author, so
+[the limits below](#what-this-benchmark-cannot-tell-you) hold here too. With another
+version of scikit-learn or on another processor the last digit of a weight may differ, and
+the command then says that they are not the same.
 
 ## Running it
 

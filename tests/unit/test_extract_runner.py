@@ -196,6 +196,16 @@ class TestFallingThrough:
         assert outcome.failure == "no extractor handles text/plain"
 
 
+def test_each_extractor_is_named_before_it_starts(sample: Path) -> None:
+    named: list[str] = []
+    first = Fake(name="first", raises=ExtractionError("no"))
+    second = Fake(name="second")
+
+    extract_text(sample, registry=registry_of(first, second), limits=LIMITS, on_try=named.append)
+
+    assert named == ["first", "second"]
+
+
 class TestSafetyIsNeverSwallowed:
     def test_a_symlink_propagates_rather_than_becoming_a_failure(self, tmp_path: Path) -> None:
         """A safety violation is never retried, downgraded or fallen back from."""

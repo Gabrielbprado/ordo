@@ -235,6 +235,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   own. Two thirds of them are held out, so a classifier is not tuned on what it is scored
   on. Synthetic scores are not real-world accuracy. Development tooling: it is not part
   of the installed package. ([#3](https://github.com/Gabrielbprado/ordo/issues/3))
+- **Common documents are filed by the words in them, with no model.** Bills,
+  statements, contracts, identity documents, manuals, and books and articles, in
+  Portuguese and English, right after `ordo init`. Your rules still come first, and
+  what the words do not settle goes to triage, or to the model if you turned one on.
+  ordo looks for phrases it knows, and when they settle nothing it weighs every word on
+  the page, with weights that come in the package, unless the page has fewer than 20
+  words. The same weights can leave in triage what only looks like a bill, an identity
+  document or a manual. Receipts are not filed by their words: they wait in triage, because an unpaid bill filed as a receipt is a forgotten
+  bill. A rule of yours or the model can still file them.
+  `ordo explain` names the words that decided. `ordo init` now suggests a category for
+  books and articles, `leitura`; an earlier configuration needs it added by hand, see
+  [CONFIG.md](CONFIG.md#which-categories-work-without-a-model). In `auto` mode, files
+  that used to wait in triage now go to their category folder. ordo now also reads documents while
+  `[classify] enabled = false`, on this machine only, and a scanned PDF goes
+  through OCR, which can take up to `[extract] timeout_seconds`. Set
+  `[extract] enabled = false` to go by rules alone. At a terminal, `ordo scan`
+  shows which file it is reading and says when it is a scanned one; the window
+  says so too. `ordo doctor` tells you when `tesseract` is missing.
+  ([#4](https://github.com/Gabrielbprado/ordo/issues/4))
 - **`ordo gui` shows the plan in a window.** Pick a folder and see what `ordo
   scan` would do with each file: its new name, where it would go and why. It
   needs Qt, which comes only with the optional `gui` extra; without it, the
@@ -295,6 +314,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `ordo doctor` no longer suggests `ordo extract --redact` while
+  `[extract] enabled = false`, where that command refuses to run, and it names the
+  right package for `pdftotext` on Fedora: `poppler-utils`.
 - **The only copy of a file no longer goes to the trash as a duplicate of itself.**
   If the destination was the folder of the file itself, seen through an overlay
   or an `sshfs` mount, ordo said `moved` or `de-duplicated` and the trash held

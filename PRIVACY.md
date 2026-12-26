@@ -10,8 +10,14 @@ command is given.
 
 ## What leaves this machine
 
-**By default: nothing.** Classification is off until you turn it on, and with
-it off ordo never opens a socket.
+**By default: nothing.** ordo reads a document on this machine to file it by the
+words in it. No model is asked until you turn `[classify]` on, and with it off ordo
+never opens a socket.
+
+To keep ordo from reading your documents at all, set `enabled = false` under
+`[extract]`. Files are then sorted by your rules alone, by name, type and size, and
+everything else waits in triage. ordo still computes the SHA-256 of a file it plans to
+move, and keeps nothing of what the file says.
 
 | Configuration | What leaves |
 |---|---|
@@ -34,7 +40,8 @@ barrier on Ollama's side, start it with `OLLAMA_NO_CLOUD=1`.
 on to another one, and ordo cannot tell: it sees the first server only. `ordo
 consent` and `ordo doctor` say so when the address is on this computer.
 
-For a remote provider, one request per file that no rule matched:
+For a remote provider, one request per file that neither a rule nor the words
+in it settled:
 
 | Sent | Not sent |
 |---|---|
@@ -154,7 +161,7 @@ and ordo leaves them alone; the files are `0600` there too.
 |---|---|
 | `source_path`, `source_name`, `planned_path`, `applied_path`, `trash_path` | Full paths and filenames |
 | `reasoning` | The model's sentence about the document. Off with `[privacy] keep_reasoning = false` |
-| `decision_detail`, `error` | Why a layer decided, and failure messages, which can embed paths |
+| `decision_detail`, `error` | Why a layer decided, with the words it knew in the document ("Passport", "Total due"). They come from lists that ship with ordo, made without names of people, and failure messages, which can embed paths |
 | `content_hash`, `size_bytes`, `mtime_ns` | Fingerprints of the content |
 
 **`classifications`** — remembered answers, so the same content is never paid

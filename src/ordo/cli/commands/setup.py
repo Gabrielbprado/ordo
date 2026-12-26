@@ -26,6 +26,7 @@ from ordo.config.defaults import SUGGESTED_CATEGORIES, SUGGESTED_RULES
 from ordo.config.loader import parse_config
 from ordo.config.models import Config, is_loopback
 from ordo.errors import ConfigError, ConsentError, JournalError, OrdoError
+from ordo.extract.builtins.ocr import OCR_NAME, OCR_TOOL, TESSERACT_HINT
 from ordo.extract.builtins.pdf import PDF_TOOL, POPPLER_HINT
 from ordo.extract.registry import Registry, build_registry
 from ordo.extract.sandbox import tool_available
@@ -242,8 +243,9 @@ def _report_classifier_availability() -> None:
         console.print(
             styled(
                 ("•", "yellow"),
-                " Ollama not found. The deterministic rules already work, "
-                "and anything they cannot place goes to triage. Install Ollama and set ",
+                " Ollama not found, and not needed: ordo files by your rules and by the words "
+                "in common documents, and what they do not settle goes to triage. "
+                "Install Ollama and set ",
                 ("enabled = true", "bold"),
                 " under ",
                 ("[classify]", "bold"),
@@ -388,6 +390,9 @@ def _check_extraction(config: Config) -> list[Check]:
         )
     )
 
+    if OCR_NAME in registry.names():
+        checks.append(_check_ocr())
+
     checks.extend(_check_plugins(config, registry))
 
     # A name here that matches nothing is almost always a typo, and a typo in
@@ -405,13 +410,32 @@ def _check_extraction(config: Config) -> list[Check]:
     return checks
 
 
+def _check_ocr() -> Check:
+    """Whether scanned PDFs can be read.  Without it they wait in triage."""
+    found = tool_available(OCR_TOOL)
+    return Check(
+        OCR_TOOL,
+        ok=found is not None,
+        detail=(
+            found
+            if found is not None
+            else f"not installed; scanned PDFs cannot be read. To fix: {TESSERACT_HINT}."
+        ),
+        fatal=False,
+    )
+
+
+#: Where files go while the model that was turned on cannot be asked.
+_WITHOUT_THE_MODEL = "what neither a rule nor the words in a file settle goes to triage"
+
+
 def _check_classification(config: Config) -> list[Check]:
     """Report whether a model is configured, and whether it can be reached.
 
-    Never fatal.  With classification off, ordo works exactly as it did before
-    it existed; with it on and the daemon down, every file goes to triage with
-    a reason recorded.  Neither is a broken installation, and `doctor` should
-    not say a thing is wrong when the answer is "then rules do the work".
+    Never fatal.  With it off, ordo files by rule and by the words in the
+    document; with it on and the daemon down, what those leave goes to triage
+    with a reason recorded.  Neither is a broken installation, and `doctor`
+    should not say a thing is wrong when the rest of the cascade does the work.
     """
     section = config.classify
     if not section.enabled:
@@ -420,8 +444,11 @@ def _check_classification(config: Config) -> list[Check]:
                 "classification",
                 ok=True,
                 detail=(
-                    "off; files are routed by rule, then triage. "
-                    "Set enabled = true under [classify] to have a local model read them."
+                    "off; files are routed by rule, then by the words in the document, "
+                    "then triage. Set enabled = true under [classify] to have a local "
+                    "model read the rest."
+                    if config.extract.enabled
+                    else "off, and so is reading documents: files are routed by rule, then triage"
                 ),
                 fatal=False,
             )
@@ -471,14 +498,14 @@ def _check_classification(config: Config) -> list[Check]:
             "model",
             ok=reachable and refusal is None,
             detail=(
-                f"{refusal}. As it stands, every file goes to triage."
+                f"{refusal}. As it stands, {_WITHOUT_THE_MODEL}."
                 if refusal is not None
                 else "reachable, and the model is pulled"
                 if reachable
                 else (
                     f"{section.host} did not answer, or does not have {section.model}. "
                     f"Start Ollama and run: ollama pull {section.model}. "
-                    "Until then every file goes to triage."
+                    f"Until then, {_WITHOUT_THE_MODEL}."
                 )
             ),
             fatal=False,
@@ -516,8 +543,13 @@ def _check_privacy(context: AppContext, config: Config) -> list[Check]:
             "redaction",
             ok=True,
             detail=(
-                f"personal data is removed from {redacting}. "
-                "Run `ordo extract --redact <file>` to see it for yourself."
+                f"personal data is removed from {redacting}."
+                # The command refuses to read anything while [extract] is off.
+                + (
+                    " Run `ordo extract --redact <file>` to see it for yourself."
+                    if config.extract.enabled
+                    else ""
+                )
             ),
             fatal=False,
         )
@@ -715,7 +747,7 @@ def _check_neighbours(context: AppContext, config: Config) -> list[Check]:
             detail = str(refusal)
             # After any other failure the classifier is still asked.
             if isinstance(refusal, CloudModelError):
-                detail += ". As it stands, every file goes to triage."
+                detail += f". As it stands, {_WITHOUT_THE_MODEL}."
             return [Check("resemblance", ok=False, detail=detail, fatal=False)]
 
     detail = f"{model} on this machine — {usable} filed document(s) to compare against"

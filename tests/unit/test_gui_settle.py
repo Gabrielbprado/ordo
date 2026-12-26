@@ -68,6 +68,7 @@ class Folder:
             journal_path=self.home / "journal.sqlite3",
             on_row=rows.append,
             on_progress=lambda *_: None,
+            on_scan=lambda *_: None,
             cancelled=lambda: len(rows) == stop_after,
         )
         return rows, summary
