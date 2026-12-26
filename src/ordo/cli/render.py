@@ -25,6 +25,7 @@ from rich.text import Text
 from ordo.extract.runner import ExtractionOutcome
 from ordo.journal.store import OperationRecord
 from ordo.pipeline.decision import Decision
+from ordo.pipeline.planner import PreviewOutcome
 from ordo.privacy.outbound import Outbound
 from ordo.visible import one_line, printable
 
@@ -118,6 +119,12 @@ _SOURCE_LABELS = {
     "llm_local": "local model",
     "llm_remote": "remote model",
     "fallback": "nothing was confident",
+}
+
+_PREVIEW_NOTES = {
+    "collision": "another file already has the planned name",
+    "duplicate": "identical content is already at the destination",
+    "in_place": "already at its destination",
 }
 
 
@@ -248,7 +255,13 @@ def decision_label(decision: Decision) -> str:
     return source_label(decision.decided_by)
 
 
-def decision_panel(source: Path, decision: Decision, destination: Path | None) -> Table:
+def decision_panel(
+    source: Path,
+    decision: Decision,
+    destination: Path | None,
+    *,
+    preview: PreviewOutcome | None = None,
+) -> Table:
     """A two-column explanation of one decision, used by `run` and `explain`."""
     table = Table(show_header=False, box=None, pad_edge=False)
     table.add_column(style="dim", justify="right", no_wrap=True)
@@ -264,6 +277,13 @@ def decision_panel(source: Path, decision: Decision, destination: Path | None) -
         table.add_row("reasoning", one_line(decision.reasoning))
     if destination is not None:
         table.add_row("destination", Text(shorten(destination), style="bold"))
+    if preview is not None and preview.state != "planned":
+        note = (
+            one_line(preview.reason)
+            if preview.reason is not None
+            else _PREVIEW_NOTES.get(preview.state, preview.state)
+        )
+        table.add_row(preview.state, Text(note, style=state_style(preview.state)))
     return table
 
 
