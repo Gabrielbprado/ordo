@@ -173,6 +173,7 @@ def _run(context: AppContext, path: Path, *, dry_run: bool, force: bool) -> None
             outcome = route(candidate, config, content=content)
         decision = outcome.decision
         operation = plan_operation(candidate, decision, config, content_hash=outcome.content_hash)
+        preview = preview_operation(operation) if config.mode != "auto" else None
     except OrdoError as exc:
         # `OrdoError` rather than `SafetyError`: both steps read the file, so an
         # unreadable source raises `FileSystemError`, which is not a
@@ -181,7 +182,8 @@ def _run(context: AppContext, path: Path, *, dry_run: bool, force: bool) -> None
         error(str(exc))
         raise typer.Exit(code=1) from exc
 
-    console.print(decision_panel(path, decision, operation.planned_path))
+    destination = preview.final_path if preview is not None else operation.planned_path
+    console.print(decision_panel(path, decision, destination, preview=preview))
 
     result = execute(operation, journal=context.journal, config=config)
 

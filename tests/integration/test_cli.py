@@ -987,6 +987,78 @@ class TestScanPlanOutcomes:
         assert "already in place" not in output
 
 
+class TestRunDryRunPreview:
+    """`ordo run --dry-run` predicts the same outcome as the real run (#22)."""
+
+    def test_dry_run_shows_suffixed_name_matching_real_run(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        target = home / "Downloads" / "foto.png"
+        target.write_text("antiga", encoding="utf-8")
+        invoke("run", str(target))
+        existing = next((home / "Documents" / "imagens").iterdir())
+        expected = existing.with_name(f"{existing.stem}-2{existing.suffix}")
+
+        target.write_text("nova", encoding="utf-8")
+        preview = invoke("run", "--dry-run", str(target))
+
+        assert expected.name in preview
+        assert "collision" in preview
+        assert "duplicate" not in preview
+        assert target.exists()
+
+        real = invoke("run", str(target))
+
+        assert f"moved → ~/Documents/imagens/{expected.name}" in real
+        assert expected.read_text(encoding="utf-8") == "nova"
+        assert existing.read_text(encoding="utf-8") == "antiga"
+        assert not target.exists()
+
+    def test_dry_run_announces_identical_content_as_duplicate_matching_real_run(
+        self, home: Path
+    ) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        target = home / "Downloads" / "foto.png"
+        target.write_text("igual", encoding="utf-8")
+        invoke("run", str(target))
+        existing = next((home / "Documents" / "imagens").iterdir())
+        suffixed = existing.with_name(f"{existing.stem}-2{existing.suffix}")
+
+        target.write_text("igual", encoding="utf-8")
+        preview = invoke("run", "--dry-run", str(target))
+
+        assert existing.name in preview
+        assert suffixed.name not in preview
+        assert "duplicate" in preview
+        assert "collision" not in preview
+        assert target.exists()
+
+        real = invoke("run", str(target))
+
+        assert f"de-duplicated → ~/Documents/imagens/{existing.name}" in real
+        assert not suffixed.exists()
+        assert not target.exists()
+
+    def test_dry_run_reports_preview_error_cleanly(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        target = home / "Downloads" / "foto.png"
+        target.write_text("imagem", encoding="utf-8")
+
+        def failing_preview(operation: PlannedOperation) -> PreviewOutcome:
+            raise FileSystemError("no free name")
+
+        monkeypatch.setattr("ordo.cli.commands.organize.preview_operation", failing_preview)
+
+        output = invoke_failing("run", "--dry-run", str(target))
+
+        assert "no free name" in output
+        assert target.exists()
+
+
 class TestHistoryExplainUndo:
     def test_history_is_empty_before_anything_happens(self, home: Path) -> None:
         initialized(home)
