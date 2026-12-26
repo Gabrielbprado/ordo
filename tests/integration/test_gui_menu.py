@@ -355,7 +355,7 @@ class TestOpenedFromTheMenu:
     def shown(self, data: Path, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
         messages: list[tuple[str, str]] = []
 
-        def crash(context: AppContext) -> int:
+        def crash(context: AppContext, *, set_up: bool = False) -> int:
             raise RuntimeError("inside")
 
         window = SimpleNamespace(run_window=crash, show_problem=lambda *said: messages.append(said))
@@ -373,22 +373,21 @@ class TestOpenedFromTheMenu:
         captured = capsys.readouterr()
         return captured.out + captured.err
 
-    def test_a_missing_configuration(
-        self,
-        data: Path,
-        shown: list[tuple[str, str]],
-        monkeypatch: pytest.MonkeyPatch,
-        capsys: pytest.CaptureFixture[str],
+    def test_a_missing_configuration_is_asked_for(
+        self, data: Path, shown: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        in_terminal = self.terminal(monkeypatch, capsys)
-        assert not shown  # there is a terminal to read it in
+        asked: list[bool] = []
 
-        assert self.terminal(monkeypatch, capsys, "--from-menu") == in_terminal
+        def run_window(context: AppContext, *, set_up: bool = False) -> int:
+            asked.append(set_up)
+            return 0
 
-        ((what, advice),) = shown
-        assert what == "ordo did not open, and no file was moved."
-        assert "ordo init" in advice
-        assert "typed in a terminal" in advice
+        monkeypatch.setattr(gui._load_window(), "run_window", run_window)
+
+        assert CliRunner().invoke(app, ["gui", "--from-menu"]).exit_code == 0
+
+        assert asked == [True]
+        assert not shown
 
     def test_a_configuration_with_many_errors_fits_the_screen(
         self,
@@ -401,10 +400,15 @@ class TestOpenedFromTheMenu:
         config.parent.mkdir(parents=True)
         config.write_text("".join(f"nope{n} = 1\n" for n in range(60)), encoding="utf-8")
 
-        in_terminal = self.terminal(monkeypatch, capsys, "--from-menu")
+        in_terminal = self.terminal(monkeypatch, capsys)
+        assert not shown  # there is a terminal to read it in
+
+        assert self.terminal(monkeypatch, capsys, "--from-menu") == in_terminal
 
         assert "nope59" in in_terminal
-        ((_, advice),) = shown
+        ((what, advice),) = shown
+        assert what == "ordo did not open, and no file was moved."
+        assert "typed in a terminal" in advice
         assert "nope0" in advice
         assert "nope59" not in advice
         assert "ordo doctor" in advice

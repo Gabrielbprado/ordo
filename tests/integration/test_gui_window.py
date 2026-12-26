@@ -60,6 +60,10 @@ PATIENCE = 30.0
 
 @pytest.fixture(scope="session")
 def qt() -> QApplication:
+    # There can be one in a process, and another file with this fixture may have made it.
+    already = QApplication.instance()
+    if isinstance(already, QApplication):
+        return already
     # Whatever the environment says: no test may open a real window.
     return create_application("offscreen")
 
