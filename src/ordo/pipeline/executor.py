@@ -38,7 +38,7 @@ from pathlib import Path
 from ordo.config.models import Config
 from ordo.errors import OrdoError, SafetyError
 from ordo.journal.store import Journal, OperationRecord, OperationState, PlannedOperation
-from ordo.safety.fsops import MoveClaim, ensure_directory, safe_move
+from ordo.safety.fsops import MoveClaim, confirm_can_leave, ensure_directory, safe_move
 
 __all__ = ["ExecutionResult", "apply_operation", "execute"]
 
@@ -168,6 +168,10 @@ def _carry_out(record: OperationRecord, *, journal: Journal, config: Config) -> 
         )
 
     try:
+        # Before the folder is created for nothing.  In one that exists the file
+        # may already be where it belongs, and then it does not have to leave.
+        if not record.planned_path.parent.exists():
+            confirm_can_leave(record.source_path)
         ensure_directory(record.planned_path.parent, allowed_roots=config.allowed_roots)
         outcome = safe_move(
             record.source_path,
