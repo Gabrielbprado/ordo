@@ -681,7 +681,8 @@ class TestDeletingForGood:
 
         assert window.status.text() == (
             "a.png was not moved: your configuration now deletes a file for good if the same "
-            "file is already at its destination, and this plan did not say so. "
+            "file is already at its destination, on the same device, and this plan did not "
+            "say so. "
             "Choose the folder again for a new plan."
         )
         assert (downloads / "a.png").exists()

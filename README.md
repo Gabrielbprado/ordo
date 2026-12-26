@@ -32,9 +32,9 @@ time. The daemon that watches folders continuously is what remains of phase 5.
 - **Nothing is removed before its content is found at the destination.** A
   duplicate goes to the XDG trash, so your file manager can restore it. When a
   file moves to another disk, the original is removed only after the copy is
-  verified. If you set `duplicate_disposal = "unlink"`, duplicates are deleted
-  for good and `ordo undo` cannot bring them back. Do not use it if one folder is
-  a mirror or network view of another.
+  verified. If you set `duplicate_disposal = "unlink"`, a duplicate on the same
+  device as the other file is deleted for good and `ordo undo` cannot bring it
+  back. On another device it still goes to the trash.
 - **Every write goes through one allow-list.** Paths outside the configured
   roots, and a hard-coded list of forbidden zones, are rejected before any
   syscall touches them.

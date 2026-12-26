@@ -15,6 +15,7 @@ from ordo.cli.render import (
     console,
     decision_panel,
     error,
+    say_trashed_instead,
     shorten,
     state_style,
     styled,
@@ -65,6 +66,7 @@ class _ScanCounts:
     in_place: int = 0
     elsewhere: int = 0
     left: list[Path] = field(default_factory=list)
+    trashed_instead: list[str] = field(default_factory=list)
     unfinished: list[str] = field(default_factory=list)
 
 
@@ -139,6 +141,8 @@ def _run(context: AppContext, path: Path, *, dry_run: bool, force: bool) -> None
         console.print(styled(("✓", "green"), f" {verb} → {shorten(result.record.final_path)}"))
         if result.source_left:
             warn_source_left(result.record.source_path)
+        if result.trashed_instead:
+            say_trashed_instead()
     elif result.already_in_place:
         console.print(
             styled(
@@ -236,6 +240,7 @@ def scan_command(
         failures=counts.failures,
         skipped=skipped,
         left=counts.left,
+        trashed_instead=counts.trashed_instead,
         unfinished=counts.unfinished,
     )
     if rows:
@@ -345,6 +350,7 @@ def _scan_file(
     elif result.moved:
         counts.applied += 1
         counts.left += [path] if result.source_left else []
+        counts.trashed_instead += [path.name] if result.trashed_instead else []
         state = "moved"
     else:
         # The state the journal actually holds, rather than a hardcoded
@@ -486,6 +492,7 @@ def _print_scan(
     failures: int,
     skipped: dict[str, int],
     left: list[Path],
+    trashed_instead: list[str],
     unfinished: list[str],
 ) -> None:
     """The plan, one row per file."""
@@ -514,6 +521,8 @@ def _print_scan(
         console.print(styled((f"{failures} failed", "red")))
     for path in left:
         warn_source_left(path)
+    if trashed_instead:
+        say_trashed_instead(trashed_instead)
     if unfinished:
         warn_unfinished(unfinished)
 

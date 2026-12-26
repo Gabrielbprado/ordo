@@ -246,8 +246,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written stays, and the window says why. Moves appear in `ordo history` and are
   taken back with `ordo undo`, and a rejection is remembered. With
   `duplicate_disposal = "unlink"`, every move says first that the file is deleted
-  for good if the same file is already there, on a line of its own that is never
-  cut off.
+  for good if the same file is already there, on the same device, on a line of
+  its own that is never cut off.
 
 ### Changed
 
@@ -295,6 +295,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`duplicate_disposal = "unlink"` no longer deletes the only copy of a file.**
+  If the destination was the folder of the file itself, seen through an overlay
+  or an `sshfs` mount, ordo took the file for its own duplicate and deleted it,
+  and `ordo undo` could not help. Now `"unlink"` deletes a duplicate only if both
+  files are on the same device. On two devices it goes to the trash, ordo says
+  so, and `ordo undo` brings it back. That includes the source that an
+  interrupted move between two disks left behind. If the trash cannot take the
+  file, it stays where it is and ordo says why. Tried with an overlay and with
+  `sshfs`; other network disks were not tried.
+  ([#96](https://github.com/Gabrielbprado/ordo/issues/96))
+- **A trash that cannot be used no longer ends a scan with a traceback.** The file
+  stays where it is, the reason is shown, and the scan goes on.
+- **`ordo undo` no longer brings back another file from the trash.** If the trash
+  had been emptied and another file with the same name was in it, undo restored
+  that one. Now it compares the content with what was recorded, and if they
+  differ it changes nothing and says where that file is.
 - Commands no longer fail when a legacy output encoding cannot represent a
   character. JSON preserves the original data; `extract --raw` warns on stderr
   if characters were replaced. Non-strict output handlers chosen with

@@ -117,8 +117,8 @@ class TestTheNameIsTakenAtTheLastMoment:
         assert names(documents) == ["same.jpg"]
         assert (documents / "same.jpg").read_bytes() == CONTENT
         assert not far.exists()
-        kept = [path.read_bytes() for path in trash.glob("files/*")]
-        assert kept == ([CONTENT] if disposal == "trash" else [])
+        # Whatever was asked for, because it is on another device.
+        assert [path.read_bytes() for path in trash.glob("files/*")] == [CONTENT]
 
     def test_by_a_finished_move_from_another_disk(
         self, far: Path, documents: Path, monkeypatch: pytest.MonkeyPatch
@@ -209,18 +209,18 @@ class TestTheNameIsTakenAtTheLastMoment:
         assert (documents / "same.jpg").read_bytes() == CONTENT
 
     def test_the_source_stays_if_the_other_copy_may_not_be_on_the_disk(
-        self, far: Path, documents: Path, monkeypatch: pytest.MonkeyPatch
+        self, near: Path, documents: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         def fail(*_: object, **__: object) -> None:
             raise OSError(errno.EIO, os.strerror(errno.EIO))
 
         monkeypatch.setattr(fsops, "flush_name", fail)
-        before_placing(monkeypatch, lambda: shutil.copy2(far, documents / "same.jpg"))
+        before_placing(monkeypatch, lambda: shutil.copy2(near, documents / "same.jpg"))
 
         with pytest.raises(FileSystemError, match="cannot flush"):
-            self.move(far, documents, "unlink")
+            self.move(near, documents, "unlink")
 
-        assert far.read_bytes() == CONTENT
+        assert near.read_bytes() == CONTENT
         assert (documents / "same.jpg").read_bytes() == CONTENT
 
     @pytest.mark.parametrize("disk", ["near", "far"])

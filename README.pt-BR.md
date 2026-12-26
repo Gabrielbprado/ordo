@@ -33,9 +33,10 @@ falta da fase 5.
 - **Nada é removido antes de o conteúdo ser encontrado no destino.** Uma cópia
   repetida vai para a lixeira XDG, então o seu gerenciador de arquivos consegue
   restaurar. Quando um arquivo vai para outro disco, o original só sai depois de a
-  cópia ser conferida. Se você configurar `duplicate_disposal = "unlink"`, as
-  cópias repetidas são apagadas de vez e o `ordo undo` não consegue trazê-las de
-  volta. Não use isso se uma pasta for espelho ou vista de rede de outra.
+  cópia ser conferida. Se você configurar `duplicate_disposal = "unlink"`, uma
+  cópia repetida no mesmo dispositivo do outro arquivo é apagada de vez e o `ordo
+  undo` não consegue trazê-la de volta. Em outro dispositivo ela ainda vai para a
+  lixeira.
 - **Toda escrita passa por uma whitelist.** Caminhos fora das raízes
   configuradas, e uma lista de zonas proibidas hard-coded, são rejeitados antes
   de qualquer syscall tocar neles.

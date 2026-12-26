@@ -32,6 +32,7 @@ from ordo.pipeline.planner import PreviewOutcome
 from ordo.pipeline.router import SkipReason
 from ordo.privacy.retention import enforce_retention
 from ordo.safety.firefox import listed_once
+from ordo.safety.fsops import may_delete_duplicate
 from ordo.visible import one_line
 
 __all__ = ["DELETED_FOR_GOOD", "PlanRow", "PlanSummary", "plain", "plan_folder", "words"]
@@ -45,7 +46,8 @@ _REJECT = "Reject leaves it where it is, and ordo remembers that."
 #: Said about every move when `duplicate_disposal` is "unlink", because the same
 #: file can get there between the plan and the click.  `ordo undo` cannot help then.
 DELETED_FOR_GOOD = (
-    "If the same file is already at the destination by then, Approve deletes this one for good."
+    "If the same file is already at the destination by then, on the same device, "
+    "Approve deletes this one for good."
 )
 
 #: What a state means, for the ones whose name does not say why.
@@ -217,16 +219,16 @@ def _row(
         reason=plain(" ".join(part for part in parts if part)),
         category=plain(decision.category),
         decided_by=source_label(decision.decided_by),
-        hint=_hint(preview, destination, new_name, config),
+        hint=_hint(preview, operation, destination, new_name, config),
         operation=None if preview.state == "in_place" else operation,
-        warning=_warning(preview, config),
+        warning=_warning(preview, operation, config),
     )
 
 
-def _warning(preview: PreviewOutcome, config: Config) -> str:
+def _warning(preview: PreviewOutcome, operation: PlannedOperation, config: Config) -> str:
     if preview.state == "in_place" or config.safety.duplicate_disposal != "unlink":
         return ""
-    if _already_there(preview):
+    if _already_there(preview) and not _on_another_device(preview, operation):
         return "The same file is already there, so Approve deletes this one for good."
     return DELETED_FOR_GOOD
 
@@ -236,7 +238,22 @@ def _already_there(preview: PreviewOutcome) -> bool:
     return preview.state == "duplicate" and os.path.lexists(preview.final_path)
 
 
-def _hint(preview: PreviewOutcome, destination: str, new_name: str, config: Config) -> str:
+def _on_another_device(preview: PreviewOutcome, operation: PlannedOperation) -> bool:
+    """Whether `duplicate_disposal = "unlink"` would not delete this file now."""
+    try:
+        source, kept = operation.source_path.lstat(), preview.final_path.lstat()
+    except OSError:
+        return False
+    return not may_delete_duplicate(source, kept)
+
+
+def _hint(
+    preview: PreviewOutcome,
+    operation: PlannedOperation,
+    destination: str,
+    new_name: str,
+    config: Config,
+) -> str:
     if preview.state == "in_place":
         return "There is no move to approve or reject: it is already where it belongs."
     for_good = config.safety.duplicate_disposal == "unlink"
@@ -244,9 +261,12 @@ def _hint(preview: PreviewOutcome, destination: str, new_name: str, config: Conf
     if preview.state == "collision":
         approve += " If the name is free by then, it gets no number."
     if _already_there(preview):
+        where = "already there"
         if for_good:
-            return _REJECT  # `_warning` says the rest
-        approve = "The same file is already there, so Approve puts this one in the trash."
+            if not _on_another_device(preview, operation):
+                return _REJECT  # `_warning` says the rest
+            where = "already there, on another device"
+        approve = f"The same file is {where}, so Approve puts this one in the trash."
     elif preview.state == "duplicate" and not for_good:
         approve += " If the same file is there by then, Approve puts this one in the trash."
     return f"{approve} {_REJECT}"

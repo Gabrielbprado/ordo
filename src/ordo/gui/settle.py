@@ -88,6 +88,12 @@ def _settled(
     if not result.deduplicated:
         message = f"Moved {row.name} to {row.destination} as {row.new_name}. {undo}"
         hint = f"This file was moved. {undo}"
+    elif result.trashed_instead:
+        hint = (
+            "The same file was already there, on another device, so this one went to the "
+            f"trash. {undo}"
+        )
+        message = f"{row.name}: {hint}"
     elif config.safety.duplicate_disposal == "trash":
         hint = f"The same file was already there, so this one went to the trash. {undo}"
         message = f"{row.name}: {hint}"
@@ -108,7 +114,7 @@ def _not_warned(row: PlanRow) -> Settled:
     """Approve could delete this file for good, and the plan did not say so."""
     reason = (
         "your configuration now deletes a file for good if the same file is already "
-        "at its destination, and this plan did not say so."
+        "at its destination, on the same device, and this plan did not say so."
     )
     return Settled(
         replace(

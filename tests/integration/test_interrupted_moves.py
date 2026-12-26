@@ -289,6 +289,7 @@ def test_doctor_follows_the_configured_disposal(
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     monkeypatch.setenv("ORDO_STATE_DIR", str(state))
+    monkeypatch.setenv("COLUMNS", "10000")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     runner = CliRunner()
     assert runner.invoke(app, ["init", "--yes"]).exit_code == 0
@@ -315,5 +316,7 @@ def test_doctor_follows_the_configured_disposal(
     assert not source.exists()
     assert (documents / "nota.pdf").read_bytes() == CONTENT
     trash = other_fs / f".Trash-{os.getuid()}" / "files"
-    kept = [path.read_bytes() for path in trash.glob("scan*.pdf")]
-    assert kept == ([CONTENT] if disposal == "trash" else [])
+    # With "unlink" too: the journal does not say on which device the copy is, so
+    # it could be this very file, shown by another mount.
+    assert [path.read_bytes() for path in trash.glob("scan*.pdf")] == [CONTENT]
+    assert ("instead of being deleted" in result.output) is (disposal == "unlink")

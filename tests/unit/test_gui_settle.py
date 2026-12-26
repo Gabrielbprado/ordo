@@ -15,6 +15,7 @@ from ordo.gui.plan import DELETED_FOR_GOOD, PlanRow, PlanSummary, plan_folder
 from ordo.gui.settle import Settled, settle
 from ordo.journal.store import Journal
 from ordo.pipeline.approval import ApprovalResult
+from ordo.safety.forbidden import FORBIDDEN_PREFIXES
 
 CONFIG = """
 version = 1
@@ -262,6 +263,31 @@ class TestTheSameFileIsThere:
             "as your configuration says."
         )
         assert settled.row.warning == ""
+        assert not folder.source.exists()
+        assert there.exists()
+
+    def test_on_another_device_it_goes_to_the_trash(
+        self, folder: Folder, other_fs: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # That device is under /dev, where ordo refuses to put anything.
+        allowed = tuple(prefix for prefix in FORBIDDEN_PREFIXES if str(prefix) != "/dev")
+        monkeypatch.setattr("ordo.safety.forbidden.FORBIDDEN_PREFIXES", allowed)
+        folder.configure("shadow", "unlink")
+        (folder.home / "Images").symlink_to(other_fs)
+        there = folder.put_there("invented")
+        row = folder.row()
+        assert row.hint == (
+            "The same file is already there, on another device, so Approve puts this one in "
+            f"the trash. {REJECT}"
+        )
+        assert row.warning == DELETED_FOR_GOOD, "the other file can still change devices"
+
+        settled = folder.settle(row)
+
+        assert settled.message == (
+            "photo.png: The same file was already there, on another device, so this one went "
+            "to the trash. To put it back, run ordo undo 1 in the terminal."
+        )
         assert not folder.source.exists()
         assert there.exists()
 
