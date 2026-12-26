@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0.dev7] - 2026-12-26
+
 ### Added
 
 - **Open the window from the applications menu.** `ordo gui --add-to-menu` creates
@@ -27,10 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   being read left `pdftotext`, `pdftoppm` or `tesseract` running by itself
   until it was done. The program ordo started now goes away with it.
   ([#113](https://github.com/Gabrielbprado/ordo/issues/113))
-- If ordo was killed while it read a scanned PDF, the image of the page could
-  stay in the temporary folder, readable only by the owner of the account. This
-  no longer happens. Old folders called `ordo-ocr-*` in the temporary folder can
-  be deleted.
+- If ordo was killed, or its terminal was closed, while it read a scanned PDF, the
+  image of the page could stay in the temporary folder, readable only by the owner
+  of the account. This no longer happens. Old folders called `ordo-ocr-*` in the
+  temporary folder can be deleted.
 
 ## [0.1.0.dev6] - 2026-12-26
 
