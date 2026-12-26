@@ -8,8 +8,9 @@ number, how well a given classifier does that, and in particular how well it doe
 It is development tooling. It is not part of the `ordo` wheel (`pyproject.toml` ships
 `src/ordo` only) and nothing in `src/` imports it.
 
-There are two parts: the **corpus**, which is the documents and their labels, and the
-**scorer**, one command that scores any classifier against them. The scores are about
+There are three parts: the **corpus**, which is the documents and their labels, the
+**scorer**, one command that scores any classifier against them, and
+[**`learned/`**](#where-ordos-weights-come-from), which makes the weights ordo ships. The scores are about
 synthetic documents. **They are not real-world accuracy**, and
 [the last section](#what-this-benchmark-cannot-tell-you) says why.
 
@@ -78,12 +79,13 @@ Its rules look at the file's type, and no document type has a rule, so every doc
 waited in triage.
 
 The default classifier, `ordo_today`, is the code `ordo run` goes through, with the
-configuration `ordo init` writes and no model: the rules, then the keywords.
-`src/ordo/classify/vocabulary.py` has the words and `src/ordo/classify/keywords.py` weighs
-them. They were chosen by reading official forms and laws, the tuning templates and the
-first held-out set, so a score on those templates is optimistic and is not one to quote.
-`reading` always scores zero there, because `ordo init` suggests no category for it.
-`receipts` scores zero as well: the words leave every receipt in triage, because an unpaid
+configuration `ordo init` writes and no model: the rules, then the words.
+`src/ordo/classify/vocabulary.py` has the phrases and `src/ordo/classify/keywords.py`
+weighs them. They were chosen by reading official forms and laws, the tuning templates and
+the first held-out set. What the phrases do not settle goes to the weights that
+`src/ordo/classify/learned.py` reads, and how sure those must be was set by looking at the
+scores on every set in this directory. So a score on any of them is optimistic and is not
+one to quote. `receipts` always scores zero there: the words leave every receipt in triage, because an unpaid
 bill filed as a receipt is a forgotten bill.
 
 ## What is in the corpus
@@ -116,7 +118,31 @@ bench/
       held_out_2_pt.py, held_out_2_en.py   the second held-out set: for scoring alone
       _example.py         two worked templates; not part of the corpus
     __main__.py           check, build, show
+  learned/
+    pages.py              writes the pages the weights are learned from
+    kinds_*.txt           what each kind of document is called, asks for and says
+    sentences_*.txt       what any page may say
+    __main__.py           learns the weights, and compares them with the package or replaces them
 ```
+
+## Where ordo's weights come from
+
+`src/ordo/classify/learned.bin.gz` is made by one command, in under a minute:
+
+```sh
+uv run --with scikit-learn==1.10.0 python -m bench.learned           # are they the ones in the package?
+uv run --with scikit-learn==1.10.0 python -m bench.learned --write   # replace them
+```
+
+scikit-learn is needed only to learn. ordo reads the weights with Python alone, and
+scikit-learn is not a dependency of the project, not even for development.
+
+They are learned from about 9,300 pages that a program makes up from the descriptions in
+`kinds_*.txt`. No page is a real document, and no template of the corpus is among them.
+The two are still by the same kind of author, so
+[the limits below](#what-this-benchmark-cannot-tell-you) hold here too. With another
+version of scikit-learn or on another processor the last digit of a weight may differ, and
+the command then says that they are not the same.
 
 ## Running it
 

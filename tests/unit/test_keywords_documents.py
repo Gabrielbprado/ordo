@@ -367,6 +367,7 @@ def test_a_longer_heading_needs_more_than_one_ordinary_word(text: str) -> None:
     assert verdict is None, f"filed as {verdict.category}: {verdict.detail}"
 
 
+@pytest.mark.usefixtures("phrases_alone")
 @pytest.mark.parametrize("category", CATEGORIES)
 def test_no_title_of_one_word_files_with_any_one_phrase(category: str) -> None:
     """Every such title ordo knows, in both languages, with every phrase of its category."""

@@ -154,7 +154,7 @@ sua e o ordo não mexe nelas; os arquivos são `0600` ali também.
 |---|---|
 | `source_path`, `source_name`, `planned_path`, `applied_path`, `trash_path` | Caminhos completos e nomes de arquivo |
 | `reasoning` | A frase do modelo sobre o documento. Desliga com `[privacy] keep_reasoning = false` |
-| `decision_detail`, `error` | Por que uma camada decidiu, com as palavras que ela conhecia no documento ("Passaporte", "Total a pagar"), e mensagens de falha, que podem embutir caminhos |
+| `decision_detail`, `error` | Por que uma camada decidiu, com as palavras que ela conhecia no documento ("Passaporte", "Total a pagar"). Elas vêm de listas que acompanham o ordo, feitas sem nomes de pessoas, e mensagens de falha, que podem embutir caminhos |
 | `content_hash`, `size_bytes`, `mtime_ns` | Impressões digitais do conteúdo |
 
 **`classifications`** — respostas lembradas, para que o mesmo conteúdo nunca

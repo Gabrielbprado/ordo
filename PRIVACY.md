@@ -161,7 +161,7 @@ and ordo leaves them alone; the files are `0600` there too.
 |---|---|
 | `source_path`, `source_name`, `planned_path`, `applied_path`, `trash_path` | Full paths and filenames |
 | `reasoning` | The model's sentence about the document. Off with `[privacy] keep_reasoning = false` |
-| `decision_detail`, `error` | Why a layer decided, with the words it knew in the document ("Passport", "Total due"), and failure messages, which can embed paths |
+| `decision_detail`, `error` | Why a layer decided, with the words it knew in the document ("Passport", "Total due"). They come from lists that ship with ordo, made without names of people, and failure messages, which can embed paths |
 | `content_hash`, `size_bytes`, `mtime_ns` | Fingerprints of the content |
 
 **`classifications`** — remembered answers, so the same content is never paid

@@ -319,4 +319,6 @@ def test_doctor_says_that_the_model_is_not_used(
     assert "the model is not used: enabled = false under [extract]" in output
     assert "resemblance" not in output
     assert "Excerpts leave this machine" not in output
+    assert "personal data is removed from" in output
+    assert "ordo extract --redact" not in output, "that command refuses to read a file now"
     assert server.received == []

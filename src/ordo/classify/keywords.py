@@ -5,7 +5,7 @@ locação" and "Locatário".  For documents like these the words settle the ques
 milliseconds, on this machine, with nothing to install.
 
 A wrong folder costs a person more than a file waiting in triage, so everything here leans
-towards saying nothing:
+towards saying nothing.  The phrases ordo knows are asked first, and what they say stands:
 
 * **One word never decides.**  A category needs signs that hardly appear anywhere else: its
   title and one phrase of its own, or three such phrases.  Two are enough under a heading of
@@ -36,7 +36,12 @@ Some documents are known by their shape as much as by their words, and the shape
 bad scan better: the code line of a passport, the digits of a boleto, a page of dated
 amounts, a list of steps that each begin with an order.  `_shapes` looks for those.
 
-The words are in `vocabulary.py`.  The categories are the seven in bench/TAXONOMY.md.  A
+What the phrases do not settle is weighed as a whole, by `learned.py`.  Its answer counts
+only when it is sure and the page does not say otherwise: no blank form, no law, no bill
+that says it was paid, and never a receipt.  It can also take back a manual, because a
+recipe is written like one.
+
+The phrases are in `vocabulary.py`.  The categories are the seven in bench/TAXONOMY.md.  A
 category that wins but that the configuration does not have still wins: its document goes to
 triage, not to the runner-up.
 """
@@ -52,6 +57,7 @@ from functools import cache
 from itertools import islice
 from typing import Final
 
+from ordo.classify.learned import read_likeness
 from ordo.classify.vocabulary import CATEGORIES, NEITHER, NOT_YET, ORDERS, PROOFS, SCHEDULED, Words
 from ordo.config.models import Config
 
@@ -334,24 +340,64 @@ class Verdict:
     category: str
     #: ordo's own phrases, heaviest first, and never text copied out of the document.
     phrases: tuple[str, ...]
+    #: Whether no phrase settled it, and the whole page was weighed.
+    weighed: bool = False
 
     @property
     def detail(self) -> str:
         """What `ordo explain` prints."""
+        if self.weighed and not self.phrases:
+            return "weighed the whole page, and no single word stood out"
         shown = ", ".join(f'"{phrase}"' for phrase in self.phrases[:_SHOWN])
         more = len(self.phrases) - _SHOWN
+        if self.weighed:
+            return f"weighed the whole page, and these words counted most: {shown}"
         return f"found the words {shown}" + (f" and {more} more" if more > 0 else "")
 
 
 def read_words(text: str) -> Verdict | None:
-    """The category `text` belongs to, or `None` when its words do not settle it."""
+    """The category `text` belongs to, or `None` when its words do not settle it.
+
+    The phrases ordo knows are asked first, and what they say stands.  What they leave is
+    weighed as a whole, and that answer needs more: see `ordo.classify.learned`.
+    """
     if len(unicodedata.normalize("NFKD", text)) > _UNFOLDS * len(text):
         return None
-    text = _SPACED_OUT.sub(lambda match: match[0].replace(" ", ""), text)
-    text = _ZERO_FOR_O.sub("O", _SMALL_L_FOR_I.sub("I", text))
-    page = _Page.of(text)
+    repaired = _SPACED_OUT.sub(lambda match: match[0].replace(" ", ""), text)
+    repaired = _ZERO_FOR_O.sub("O", _SMALL_L_FOR_I.sub("I", repaired))
+    page = _Page.of(repaired)
     if page.belongs_nowhere():
         return None
+    verdict = _by_phrases(repaired, page)
+    if verdict is not None and verdict.category != "manuals":
+        return verdict
+    likeness = read_likeness(text)
+    if verdict is not None:
+        # A recipe, a workout and an emergency plan are written like a manual.
+        return None if likeness.is_nothing else verdict
+    if likeness.is_sure and not _denies(likeness.category, repaired, page):
+        return Verdict(likeness.category, likeness.words(), weighed=True)
+    return None
+
+
+def _denies(category: str, text: str, page: _Page) -> bool:
+    """Whether the page says outright that it is not of a category it resembles."""
+    if _unfit(category, text, page):
+        return True
+    if category == "statements":
+        return not (_AMOUNT.search(text) or _ROUND_AMOUNT.search(text))
+    if category != "bills":
+        return False
+    # With no amount on it, or with a word that it was paid, it does not stay a bill.
+    found: dict[str, dict[str, int]] = {one: {} for one in CATEGORIES}
+    found["receipts"], found["bills"] = {"resembles": _USUAL}, {"resembles": _USUAL}
+    _shapes(text, found)
+    _settle(text, page, found)
+    return not found["bills"] or _opens_as_a_proof(text, CATEGORIES["bills"])
+
+
+def _by_phrases(text: str, page: _Page) -> Verdict | None:
+    """What the phrases found on the page settle, if they do."""
     found = {category: page.evidence(words) for category, words in CATEGORIES.items()}
     _shapes(text, found)
     _settle(text, page, found)

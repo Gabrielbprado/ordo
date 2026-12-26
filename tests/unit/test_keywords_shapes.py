@@ -60,6 +60,7 @@ def test_a_line_of_a_table_is_not_a_heading() -> None:
     assert _category(f"05/03/2024 {lease}Governed by the laws of Ohio\n") is None
 
 
+@pytest.mark.usefixtures("phrases_alone")
 def test_the_beginning_of_a_sentence_is_not_a_heading() -> None:
     heading = "Tax invoice\nAmount due 49.00\nDue date 14 April\n"
     sentence = heading.replace("invoice\n", "invoice means the paper a shop gives\n")
@@ -75,6 +76,7 @@ def test_ordinary_words_of_a_second_category_count_for_half() -> None:
     assert _category(lease) == "contracts"
 
 
+@pytest.mark.usefixtures("phrases_alone")
 @pytest.mark.parametrize("line", [_BOLETO, _UTILITY], ids=["bank", "utility"])
 def test_the_digits_of_a_boleto_are_evidence(line: str) -> None:
     assert _category(BILL) is None
@@ -101,6 +103,7 @@ def test_the_numbered_fields_of_a_licence_are_evidence() -> None:
     assert "licence fields" in _phrases(f"DRIVING LICENCE\n{text}")
 
 
+@pytest.mark.usefixtures("phrases_alone")
 def test_lines_that_give_orders_are_evidence_of_a_manual() -> None:
     steps = "1. Remove the lid.\n2. Turn the handle.\n3. Press the red button.\n"
     text = f"Quick start guide\n{steps}"

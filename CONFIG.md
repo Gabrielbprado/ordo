@@ -185,7 +185,7 @@ download or configure, and it goes by the slug. Either name works:
 | `contratos` | `contracts` | Contracts, terms and signed proposals |
 | `documentos` | `identity` | Identity documents and certificates |
 | `manuais` | `manuals` | Manuals, guides and product documentation |
-| `leitura` | `reading` | Books, articles and papers. `ordo init` does not suggest it |
+| `leitura` | `reading` | Books, articles, papers, reports and magazines |
 
 `nf`, or `receipts`, is left out on purpose. A document that reads like a receipt waits
 in triage, or for the model if you turned one on, and a rule of yours can still file it.
@@ -193,8 +193,16 @@ in triage, or for the model if you turned one on, and a rule of yours can still 
 A category under any other slug is filled by your rules, or by a model. A document
 whose words point two ways, or not clearly enough, goes to triage, or to the model if
 you turned one on. A heading of one everyday word, such as "Invoice" or "Contrato",
-counts for little: the rest of the page has to say the same. `ordo explain <id>` names
-the words that decided.
+counts for little: the rest of the page has to say the same.
+
+It goes in two steps. First ordo looks for phrases it knows, such as "Total a pagar" or
+"Tax invoice". When they settle nothing, it weighs the whole page: every word, and how
+the page is laid out. That step learned from invented documents, needs nothing but the
+installed package, and files only when it is quite sure. `ordo explain <id>` names the
+words that decided or that counted most.
+
+A configuration written by an earlier version has no `leitura`. To file books and
+articles, add that category and run `ordo doctor`, which creates its folder.
 
 The words are looked for in the first `[extract] max_chars` characters. A scanned PDF
 has none until it goes through OCR, which can take up to `[extract] timeout_seconds`

@@ -324,6 +324,15 @@ LEASE = (
     "RESIDENTIAL LEASE AGREEMENT\nThis agreement is made between the Landlord and\n"
     "the Tenant. IN WITNESS WHEREOF the parties have signed.\n"
 )
+ARTICLE = (
+    "Bees and city gardens: a field study\n\nAbstract\n"
+    "This paper studies how bees use small gardens in three cities. We counted visits over "
+    "two summers and compared them with the kind of flowers found there.\n\n"
+    "1. Introduction\nEarlier studies suggest that gardens matter, but the evidence is weak.\n"
+    "2. Methods\nWe visited each garden on ten days and recorded what we saw.\n"
+    "3. Results\nThe results show more visits where flowers were mixed.\n"
+    "References\nIbid., chapter 2.\n"
+)
 LETTER = "Oi, tudo bem? A gente se fala na semana que vem.\nAbraco\n"
 
 
@@ -476,6 +485,21 @@ class TestTheWordsInTheDocument:
 
         outcome = route(a_file(tmp_path, "a.txt", lease), config, content=words_layer(config))
         assert outcome.decision.category == TRIAGE_SLUG
+
+    def test_a_page_no_phrase_settles_is_weighed_as_a_whole(self, tmp_path: Path) -> None:
+        reading = (
+            '\n[[categories]]\nslug = "leitura"\nlabel = "Leitura"\n'
+            f'destination = "{tmp_path}/Documentos/leitura"\n'
+        )
+        config = build_config(tmp_path, extra=reading)
+        article = a_file(tmp_path, "a.txt", ARTICLE)
+        decision = route(article, config, content=words_layer(config)).decision
+        assert (decision.category, decision.decided_by) == ("leitura", "keywords")
+        assert decision.detail.startswith("weighed the whole page")
+
+        config = build_config(tmp_path)
+        outcome = route(article, config, content=words_layer(config))
+        assert outcome.decision.category == TRIAGE_SLUG, "there is no folder for it"
 
     def test_english_slugs_work_as_well(self, tmp_path: Path) -> None:
         extra = (

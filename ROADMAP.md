@@ -16,7 +16,7 @@ ordo installs from this repository, and the tests pass on Python 3.11 to 3.14.
 
 A fresh install should file common PDFs by reading them, with no model download.
 Today it sorts images and installers by their type, and common documents by the words
-in them.
+in them, with weights that come in the package.
 
 - Measure first: a benchmark that scores any classifier
   ([#3](https://github.com/Gabrielbprado/ordo/issues/3))

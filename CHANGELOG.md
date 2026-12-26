@@ -236,13 +236,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on. Synthetic scores are not real-world accuracy. Development tooling: it is not part
   of the installed package. ([#3](https://github.com/Gabrielbprado/ordo/issues/3))
 - **Common documents are filed by the words in them, with no model.** Bills,
-  statements, contracts, identity documents and manuals, in Portuguese and
-  English, right after `ordo init`. Your rules still come first, and what the
-  words do not settle goes to triage, or to the model if you turned one on. Receipts
-  are not filed by their words: they wait in triage, because an unpaid bill filed as a
-  receipt is a forgotten bill. A rule of yours or the model can still file them.
-  `ordo explain` names the words that decided. In `auto` mode, files that used to
-  wait in triage now go to their category folder. ordo now also reads documents while
+  statements, contracts, identity documents, manuals, and books and articles, in
+  Portuguese and English, right after `ordo init`. Your rules still come first, and
+  what the words do not settle goes to triage, or to the model if you turned one on.
+  ordo looks for phrases it knows, and when they settle nothing it weighs every word on
+  the page, with weights that come in the package. Receipts are not filed by their
+  words: they wait in triage, because an unpaid bill filed as a receipt is a forgotten
+  bill. A rule of yours or the model can still file them.
+  `ordo explain` names the words that decided. `ordo init` now suggests a category for
+  books and articles, `leitura`; an earlier configuration needs it added by hand, see
+  [CONFIG.md](CONFIG.md#which-categories-work-without-a-model). In `auto` mode, files
+  that used to wait in triage now go to their category folder. ordo now also reads documents while
   `[classify] enabled = false`, on this machine only, and a scanned PDF goes
   through OCR, which can take up to `[extract] timeout_seconds`. Set
   `[extract] enabled = false` to go by rules alone. At a terminal, `ordo scan`
