@@ -29,14 +29,17 @@ time. The daemon that watches folders continuously is what remains of phase 5.
 
 - **Nothing is ever overwritten.** Name collisions get an incremental suffix;
   identical content is de-duplicated instead of copied.
-- **A repeated file goes to the trash.** Your file manager or `ordo undo` can
-  restore it. ordo deletes it for good only if you ask for that in the
-  configuration, and only if both files are on the same device.
+- **Nothing is removed before its content is found at the destination.** A
+  duplicate goes to the XDG trash, so your file manager can restore it. When a
+  file moves to another disk, the original is removed only after the copy is
+  verified. If you set `duplicate_disposal = "unlink"`, a duplicate on the same
+  device as the other file is deleted for good and `ordo undo` cannot bring it
+  back. On another device it still goes to the trash.
 - **Every write goes through one allow-list.** Paths outside the configured
   roots, and a hard-coded list of forbidden zones, are rejected before any
   syscall touches them.
-- **Every operation is journaled and reversible.** `ordo undo` verifies the
-  file's hash before reverting.
+- **Every operation is journaled and reversible**, except a duplicate deleted with
+  `"unlink"`. `ordo undo` verifies the file's hash before reverting.
 - **Shadow mode by default.** On first run ordo only records what it *would*
   do. It has to earn autonomy.
 - **It can ask before it moves.** Assisted mode queues every move; `ordo review`
@@ -90,11 +93,18 @@ ordo extract ~/Downloads/nota.pdf   # exactly what a classifier would ever see
 
 Then, once you trust it:
 
+Change `mode = "shadow"` to `mode = "assisted"` in `~/.config/ordo/config.toml`.
+ordo starts by only taking notes, and until you change this, even `--apply` moves
+nothing. In assisted mode, `--apply` puts every move in a queue and `ordo review`
+asks you about each one. With `"auto"`, ordo moves without asking.
+
 ```bash
-ordo scan ~/Downloads --apply
+ordo scan ~/Downloads --apply   # puts the moves in the queue
+ordo review               # asks file by file: [a]pprove [r]eject [s]kip [q]uit
 ordo history              # every decision, newest first
 ordo explain 3            # which layer decided, on what input, and why
-ordo undo --last          # verifies the hash before reversing anything
+ordo undo --last          # puts back only the last file moved
+ordo undo --since 1h      # puts back everything moved in the last hour
 ordo stats                # which layer is doing the work
 ```
 
@@ -115,11 +125,10 @@ ordo gui
 
 On X11 only, the window also needs `libxcb-cursor0`: `sudo apt install libxcb-cursor0`.
 
-Or, if you would rather be asked first — set `mode = "assisted"`:
+`ordo review` can also show the queue, or bring a file back to it:
 
 ```bash
 ordo review --list        # what is waiting for you, and what is still current
-ordo review               # walk it: [a]pprove [r]eject [s]kip [q]uit
 ordo review --requeue 3   # put one you rejected back in the queue
 ```
 

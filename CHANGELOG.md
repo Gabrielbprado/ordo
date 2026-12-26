@@ -289,6 +289,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is still `ordo`, the import is still `ordo`, and extractors still register
   under `ordo.extractors`. Nothing is published yet, so both READMEs now give
   the command that works today, which installs from the repository.
+- **The README says how to let ordo move files.** It starts by only taking notes, so
+  `--apply` moved nothing for somebody following the README. It also says
+  when a file is removed for good, and what `ordo undo` cannot bring back.
 
 ### Fixed
 
@@ -704,6 +707,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   goes for a home folder that does not exist, as in `~nobody-here/a.json`.
   ([#69](https://github.com/Gabrielbprado/ordo/issues/69),
   [#84](https://github.com/Gabrielbprado/ordo/issues/84))
+- **`ordo export --output` says "readable only by you" only when it is true.** Some
+  disks, such as a USB stick in FAT or exFAT, accept the request for a private file
+  and do not keep it. The export is still written in full, and a warning now says
+  that other people who use the computer may be able to read it.
 - **A period that is too long is reported in a sentence.** `undo --since`,
   `history --since` and `purge --older-than` ended in a traceback for a very large
   number. Nothing is undone or erased in that case.

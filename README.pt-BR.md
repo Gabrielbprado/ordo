@@ -30,13 +30,18 @@ falta da fase 5.
 
 - **Nada é sobrescrito.** Colisão de nome ganha sufixo incremental; conteúdo
   idêntico é deduplicado em vez de copiado.
-- **Nada é apagado de verdade.** Toda remoção vai para a lixeira XDG, então o
-  seu gerenciador de arquivos consegue restaurar.
+- **Nada é removido antes de o conteúdo ser encontrado no destino.** Uma cópia
+  repetida vai para a lixeira XDG, então o seu gerenciador de arquivos consegue
+  restaurar. Quando um arquivo vai para outro disco, o original só sai depois de a
+  cópia ser conferida. Se você configurar `duplicate_disposal = "unlink"`, uma
+  cópia repetida no mesmo dispositivo do outro arquivo é apagada de vez e o `ordo
+  undo` não consegue trazê-la de volta. Em outro dispositivo ela ainda vai para a
+  lixeira.
 - **Toda escrita passa por uma whitelist.** Caminhos fora das raízes
   configuradas, e uma lista de zonas proibidas hard-coded, são rejeitados antes
   de qualquer syscall tocar neles.
-- **Toda operação é registrada e reversível.** O `ordo undo` confere o hash do
-  arquivo antes de reverter.
+- **Toda operação é registrada e reversível**, menos a cópia repetida apagada com
+  `"unlink"`. O `ordo undo` confere o hash do arquivo antes de reverter.
 - **Modo shadow por padrão.** Na primeira execução o ordo só registra o que
   *faria*. Ele precisa merecer autonomia.
 - **Ele consegue perguntar antes de mover.** O modo assistido enfileira cada
@@ -76,8 +81,8 @@ Depois, abra um terminal novo, onde o `ordo` é encontrado.
 Se você já tem o `uv`, use isto no lugar do `pipx`:
 `uv tool install git+https://github.com/Gabrielbprado/ordo`.
 
-**`ordo: command not found`?** Abra outro terminal. Se não bastar, saia da sessão
-e entre de novo.
+**`ordo: command not found`, ou "comando não encontrado"?** Abra outro terminal. Se
+não bastar, saia da sessão e entre de novo.
 
 Este projeto ainda não está no PyPI: o nome dele lá será `ordo-files`, porque
 o `ordo` que você encontraria hoje é um projeto sem relação com este.
@@ -91,11 +96,18 @@ ordo extract ~/Downloads/nota.pdf   # exatamente o que um classificador veria
 
 Depois, quando você confiar:
 
+Troque `mode = "shadow"` por `mode = "assisted"` em `~/.config/ordo/config.toml`.
+O ordo começa só anotando e, enquanto você não trocar, nem o `--apply` move nada.
+No modo assistido, o `--apply` põe cada movimentação numa fila e o `ordo review`
+pergunta uma por uma. Com `"auto"`, o ordo move sem perguntar.
+
 ```bash
-ordo scan ~/Downloads --apply
+ordo scan ~/Downloads --apply   # põe as movimentações na fila
+ordo review               # pergunta arquivo por arquivo: [a]provar [r]ecusar [s]pular [q]sair
 ordo history              # cada decisão, da mais recente para a mais antiga
 ordo explain 3            # qual camada decidiu, com que entrada e por quê
-ordo undo --last          # confere o hash antes de reverter
+ordo undo --last          # devolve só o último arquivo movido
+ordo undo --since 1h      # devolve tudo que foi movido na última hora
 ordo stats                # qual camada está fazendo o trabalho
 ```
 
@@ -116,11 +128,10 @@ ordo gui
 
 Só em X11, a janela também precisa do `libxcb-cursor0`: `sudo apt install libxcb-cursor0`.
 
-Ou, se você preferir ser consultado antes — configure `mode = "assisted"`:
+O `ordo review` também mostra a fila, ou devolve um arquivo a ela:
 
 ```bash
 ordo review --list        # o que está esperando por você, e o que ainda vale
-ordo review               # percorra a fila: [a]provar [r]ecusar [s]pular [q]sair
 ordo review --requeue 3   # devolve à fila uma que você recusou
 ```
 
