@@ -15,9 +15,9 @@ import os
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from ordo.errors import OrdoError, SafetyError
+from ordo.errors import HashUnavailableError, OrdoError, SafetyError
 from ordo.journal.store import Journal, OperationRecord
-from ordo.safety.fsops import HASH_ALGORITHM, ensure_directory, hash_file, safe_move
+from ordo.safety.fsops import ensure_directory, hash_file, safe_move
 from ordo.trash import restore_from_trash
 
 __all__ = ["UndoResult", "undo_operation"]
@@ -127,8 +127,7 @@ def _undo_move(record: OperationRecord) -> UndoResult:
             refusal=f"{current} is no longer there; something moved it after ordo did",
         )
 
-    digest, _ = hash_file(current)
-    if digest != record.content_hash:
+    if not _is_what_ordo_moved(record, current):
         return UndoResult(
             record.id,
             reversed_=False,
@@ -187,10 +186,16 @@ def _is_back(record: OperationRecord) -> bool:
     """
     original = record.source_path
     return (
-        original.is_file()
-        and not original.is_symlink()
-        and hash_file(original)[0] == record.content_hash
+        original.is_file() and not original.is_symlink() and _is_what_ordo_moved(record, original)
     )
+
+
+def _is_what_ordo_moved(record: OperationRecord, path: Path) -> bool:
+    try:
+        return hash_file(path, record.hash_algorithm)[0] == record.content_hash
+    except HashUnavailableError as exc:
+        msg = f"ordo cannot tell whether {path} is the file it moved: {exc}. Nothing was changed"
+        raise HashUnavailableError(msg) from exc
 
 
 def _have_two_names(filed: Path, original: Path) -> bool:
@@ -256,13 +261,8 @@ def _not_what_ordo_trashed(record: OperationRecord, trashed: Path) -> str | None
     Once the trash is emptied, the next file with that name takes the same path.
     """
     unsure = f"ordo cannot tell whether {trashed} is the file it sent to the trash"
-    if record.hash_algorithm != HASH_ALGORITHM:
-        return (
-            f"{unsure}: that was recorded with {record.hash_algorithm}, "
-            f"and this installation uses {HASH_ALGORITHM}. Nothing was changed"
-        )
     try:
-        same = hash_file(trashed)[0] == record.content_hash
+        same = hash_file(trashed, record.hash_algorithm)[0] == record.content_hash
     except SafetyError:  # A link or a folder, and ordo only files regular files.
         same = False
     except OrdoError as exc:

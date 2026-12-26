@@ -34,7 +34,7 @@ CHILD = textwrap.dedent("""
     from pathlib import Path
 
     from ordo.journal.store import Journal, PlannedOperation
-    from ordo.safety.fsops import hash_file, safe_move
+    from ordo.safety.fsops import HASH_ALGORITHM, hash_file, safe_move
 
     crash_at, journal_path, source, destination = sys.argv[1:5]
     source, destination = Path(source), Path(destination)
@@ -46,7 +46,7 @@ CHILD = textwrap.dedent("""
             source_path=source,
             planned_path=destination,
             content_hash=digest,
-            hash_algorithm="x",
+            hash_algorithm=HASH_ALGORITHM,
             size_bytes=size,
             mtime_ns=source.stat().st_mtime_ns,
             category="nf",

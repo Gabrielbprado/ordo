@@ -49,8 +49,10 @@ from functools import partial
 from pathlib import Path
 from typing import Literal, Protocol
 
+from ordo import SOURCE
 from ordo.errors import (
     FileSystemError,
+    HashUnavailableError,
     PathEscapeError,
     SafetyError,
     SourceChangedError,
@@ -118,16 +120,27 @@ try:
 except ImportError:  # pragma: no cover — depends on the optional extra
     _blake3 = None
 
-#: Chosen once at import.  Recorded alongside every hash in the journal, so a
-#: machine without the optional blake3 wheel can still read entries written by
-#: one that had it.
+#: What new hashes are made with, chosen once at import.  Recorded alongside
+#: every hash in the journal, because the optional blake3 wheel can be installed
+#: or removed later.  A recorded hash is only ever compared with one made by the
+#: algorithm recorded with it.
 HASH_ALGORITHM: str = "blake3" if _blake3 is not None else "sha256"
 
 
-def _new_hasher() -> _Hasher:
-    if _blake3 is not None:
-        return _blake3()
-    return hashlib.sha256()
+def _new_hasher(algorithm: str | None = None) -> _Hasher:
+    algorithm = algorithm or HASH_ALGORITHM
+    if algorithm == "sha256":
+        return hashlib.sha256()
+    if algorithm != "blake3":
+        msg = f"it was recorded with {algorithm}, which this version of ordo does not have"
+        raise HashUnavailableError(msg)
+    if _blake3 is None:
+        msg = (
+            "it was recorded with blake3, which is not installed; "
+            f"installing `ordo-files[fast-hash] @ {SOURCE}` makes it possible to compare"
+        )
+        raise HashUnavailableError(msg)
+    return _blake3()
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,15 +246,18 @@ def hash_bytes(data: bytes) -> str:
     return hasher.hexdigest()
 
 
-def hash_fd(fd: int) -> tuple[str, int]:
+def hash_fd(fd: int, algorithm: str | None = None) -> tuple[str, int]:
     """Return `(hex digest, bytes read)` for an already-open descriptor.
+
+    To compare with a recorded hash, pass the algorithm recorded with it.
+    Raises `HashUnavailableError` if that one is not installed.
 
     A read can fail for ordinary reasons — `EIO` off failing media, `ENXIO` off
     a device that went away mid-move — and those are exactly what
     `FileSystemError` exists to carry.  Letting the bare `OSError` through
     would escape every caller's `except OrdoError` and surface as a traceback.
     """
-    hasher = _new_hasher()
+    hasher = _new_hasher(algorithm)
     size = 0
     try:
         os.lseek(fd, 0, os.SEEK_SET)
@@ -255,11 +271,14 @@ def hash_fd(fd: int) -> tuple[str, int]:
     return hasher.hexdigest(), size
 
 
-def hash_file(path: Path) -> tuple[str, int]:
-    """Return `(hex digest, size)` for `path`, refusing to follow symlinks."""
+def hash_file(path: Path, algorithm: str | None = None) -> tuple[str, int]:
+    """Return `(hex digest, size)` for `path`, refusing to follow symlinks.
+
+    `algorithm` is as in `hash_fd`.
+    """
     fd = open_regular_file(path)
     try:
-        return hash_fd(fd)
+        return hash_fd(fd, algorithm)
     finally:
         os.close(fd)
 

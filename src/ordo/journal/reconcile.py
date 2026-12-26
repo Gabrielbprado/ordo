@@ -24,7 +24,7 @@ from functools import partial
 from pathlib import Path
 from typing import Literal
 
-from ordo.errors import OrdoError, SourceChangedError
+from ordo.errors import HashUnavailableError, OrdoError, SourceChangedError
 from ordo.journal.store import Journal, OperationRecord
 from ordo.safety.fsops import (
     HASH_ALGORITHM,
@@ -140,6 +140,14 @@ def reconcile(
             if record is not None and record.state == "pending":
                 interrupted.setdefault(record.planned_path.parent, []).append(record)
                 _resolve_one(journal, record, report, duplicate_disposal=duplicate_disposal)
+        except HashUnavailableError as exc:
+            # Whatever is there was not compared, so nothing was done.  The row
+            # stays `pending`, and a pass that has the algorithm settles it.
+            message = (
+                f"ordo cannot tell whether {listed.source_path} was moved: {exc}. "
+                "Nothing was changed"
+            )
+            report.unresolved.append(ReconcileResult(listed.id, "unresolved", message))
         finally:
             journal.release(listed.id)
 
@@ -326,7 +334,10 @@ def _original_copy(record: OperationRecord) -> Path | None:
 
 
 def _holds_content(record: OperationRecord, path: Path) -> os.stat_result | None:
-    """The file at `path`, if it is one with the recorded content."""
+    """The file at `path`, if it is one with the recorded content.
+
+    Raises `HashUnavailableError` if it may be, but cannot be compared.
+    """
     if not path.is_file() or path.is_symlink():
         return None
     try:
@@ -335,8 +346,12 @@ def _holds_content(record: OperationRecord, path: Path) -> os.stat_result | None
         return None
     try:
         info = os.fstat(fd)
-        if info.st_size == record.size_bytes and hash_fd(fd)[0] == record.content_hash:
+        if info.st_size != record.size_bytes:
+            return None
+        if hash_fd(fd, record.hash_algorithm)[0] == record.content_hash:
             return info
+    except HashUnavailableError:
+        raise
     except OrdoError:  # pragma: no cover — unreadable entry, treat as absent
         return None
     finally:
@@ -371,7 +386,7 @@ def _dispose_leftover_source(
         if not linked:
             with no_writers(fd, source):
                 pass
-        digest, _ = hash_fd(fd)
+        digest, _ = hash_fd(fd, record.hash_algorithm)
         if digest != record.content_hash:
             msg = f"left {source} in place: its content changed since the move began"
             raise SourceChangedError(msg)
@@ -466,7 +481,7 @@ def _what_it_holds(
     """What the journal says about `temporary`, and whether another file has the same.
 
     A copy that was cut short holds nothing the journal knows.  One that cannot
-    be read might be the only one.
+    be read, or not be compared, might be the only one.
     """
     if temporary.is_symlink():
         return "unknown"
@@ -474,16 +489,39 @@ def _what_it_holds(
         digest, size = hash_file(temporary)
     except OrdoError:
         return "only copy"
-    records = journal.with_content(digest, size=size, algorithm=HASH_ALGORITHM)
-    if not records:
-        return "unknown"
-    return "spare copy" if any(map(_is_safe_elsewhere, records)) else "only copy"
+    digests: dict[str, str | None] = {HASH_ALGORITHM: digest}
+    unsure = False
+    records = []
+    for record in journal.with_content(digest, size=size, algorithm=HASH_ALGORITHM):
+        algorithm = record.hash_algorithm
+        if algorithm not in digests:
+            digests[algorithm] = _digest_or_none(temporary, algorithm)
+        if digests[algorithm] is None:
+            unsure = True
+        elif digests[algorithm] == record.content_hash:
+            records.append(record)
+    if any(map(_is_safe_elsewhere, records)):
+        return "spare copy"
+    return "only copy" if records or unsure else "unknown"
+
+
+def _digest_or_none(path: Path, algorithm: str) -> str | None:
+    """The digest, or `None` if the file or the algorithm is out of reach."""
+    try:
+        return hash_file(path, algorithm)[0]
+    except OrdoError:
+        return None
 
 
 def _is_cut_short(record: OperationRecord, temporary: Path, size: int) -> bool:
     """Whether `temporary` is the beginning of a source that is still whole."""
     source = record.source_path
-    if temporary.is_symlink() or size >= record.size_bytes or not _holds_content(record, source):
+    if temporary.is_symlink() or size >= record.size_bytes:
+        return False
+    try:
+        if not _holds_content(record, source):
+            return False
+    except HashUnavailableError:
         return False
     with source.open("rb") as whole, temporary.open("rb") as part:
         while chunk := part.read(_CHUNK):

@@ -174,19 +174,6 @@ def test_what_cannot_be_the_file_stays_in_the_trash(
     assert info_of(trashed).exists()
 
 
-def test_a_hash_of_another_kind_is_not_called_another_file(
-    source: Path, duplicate: Path, trashed: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """As after installing or removing the optional `blake3`."""
-    monkeypatch.setattr("ordo.pipeline.undo.HASH_ALGORITHM", "another")
-
-    said = ordo("undo", "--last", code=1)
-
-    assert f"cannot tell whether {trashed} is the file" in said
-    assert trashed.read_bytes() == RIGHT
-    assert not source.exists()
-
-
 @pytest.mark.parametrize("last", [("--last",), ("--since", "1h")])
 def test_undo_says_that_there_may_be_another_copy(
     source: Path, filed: Path, trashed: Path, last: tuple[str, ...]

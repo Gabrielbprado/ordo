@@ -28,9 +28,10 @@ from pathlib import Path
 from types import TracebackType
 from typing import Literal, Self
 
-from ordo.errors import HandledElsewhereError, JournalError
+from ordo.errors import HandledElsewhereError, JournalError, OrdoError
 from ordo.journal.in_flight import OperationLocks
 from ordo.journal.schema import MIGRATIONS, SCHEMA_VERSION
+from ordo.safety.fsops import hash_file
 from ordo.state import prepare_database, prepare_state_dir
 
 __all__ = [
@@ -146,6 +147,23 @@ class OperationRecord:
     def final_path(self) -> Path:
         """Where the file actually is, falling back to where it was meant to go."""
         return self.applied_path or self.planned_path
+
+
+def _same_content(record: OperationRecord, operation: PlannedOperation) -> bool:
+    """Whether both are about the same content.
+
+    If the optional `blake3` was installed or removed in between, the file is
+    read again, with the algorithm of the record.  Without that algorithm the
+    answer is no, and ordo asks again.
+    """
+    if record.hash_algorithm == operation.hash_algorithm:
+        return record.content_hash == operation.content_hash
+    if record.size_bytes != operation.size_bytes:
+        return False
+    try:
+        return hash_file(operation.source_path, record.hash_algorithm)[0] == record.content_hash
+    except OrdoError:
+        return False
 
 
 def _to_record(row: sqlite3.Row) -> OperationRecord:
@@ -394,29 +412,7 @@ class Journal:
         if state not in ("planned", "awaiting_approval"):
             msg = f"only a plan can stand; {state!r} is not one"
             raise JournalError(msg)
-        # `transaction()` is `BEGIN IMMEDIATE`, so this read takes the write
-        # lock — once per candidate, which costs nothing while ordo is one
-        # process at a time.  When the daemon makes that untrue, this is the
-        # first place to look: a lookup that only reads should not be able to
-        # block one that is trying to write.
-        with self.transaction() as cursor:
-            cursor.execute(
-                """
-                SELECT * FROM operations
-                 WHERE source_path = ? AND content_hash = ? AND planned_path = ?
-                   AND state = ?
-                 ORDER BY id DESC
-                 LIMIT 1
-                """,
-                (
-                    str(operation.source_path),
-                    operation.content_hash,
-                    str(operation.planned_path),
-                    state,
-                ),
-            )
-            row = cursor.fetchone()
-        return _to_record(row) if row else None
+        return self._standing(operation, state)
 
     def standing_rejection(self, operation: PlannedOperation) -> OperationRecord | None:
         """The rejection that still answers this exact question, if there is one.
@@ -432,23 +428,28 @@ class Journal:
         annoying, while matching too broadly means ordo silently declines to
         mention a move it now wants to make under a different name.
         """
+        return self._standing(operation, "rejected")
+
+    def _standing(
+        self, operation: PlannedOperation, state: OperationState
+    ) -> OperationRecord | None:
+        """The newest row in `state` with the same source, content and destination."""
+        # `transaction()` is `BEGIN IMMEDIATE`, so this read takes the write
+        # lock — once per candidate, which costs nothing while ordo is one
+        # process at a time.  When the daemon makes that untrue, this is the
+        # first place to look: a lookup that only reads should not be able to
+        # block one that is trying to write.
         with self.transaction() as cursor:
-            cursor.execute(
+            rows = cursor.execute(
                 """
                 SELECT * FROM operations
-                 WHERE source_path = ? AND content_hash = ? AND planned_path = ?
-                   AND state = 'rejected'
+                 WHERE source_path = ? AND planned_path = ? AND state = ?
                  ORDER BY id DESC
-                 LIMIT 1
                 """,
-                (
-                    str(operation.source_path),
-                    operation.content_hash,
-                    str(operation.planned_path),
-                ),
-            )
-            row = cursor.fetchone()
-        return _to_record(row) if row else None
+                (str(operation.source_path), str(operation.planned_path), state),
+            ).fetchall()
+        records = map(_to_record, rows)
+        return next((record for record in records if _same_content(record, operation)), None)
 
     def claim_for_approval(self, operation_id: int) -> bool:
         """Take an operation out of the queue and into the crash window.
@@ -736,8 +737,9 @@ class Journal:
     def with_content(self, digest: str, *, size: int, algorithm: str) -> list[OperationRecord]:
         """Operations on a file with this content, in any state.
 
-        One hashed with another algorithm cannot be compared.  It counts if the
-        size is the same, because it may be about this content.
+        One hashed with another algorithm cannot be compared here.  It counts if
+        the size is the same, because it may be about this content, and the
+        caller has to compare it with its own algorithm.
         """
         with self._lock:
             rows = self._connection.execute(

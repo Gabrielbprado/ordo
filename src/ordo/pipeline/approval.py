@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Literal
 
 from ordo.config.models import Config
-from ordo.errors import OrdoError, SafetyError
+from ordo.errors import HashUnavailableError, OrdoError, SafetyError
 from ordo.journal.store import Journal, OperationRecord, PlannedOperation
 from ordo.pipeline.executor import apply_operation, execute
 from ordo.safety.fsops import hash_file
@@ -138,7 +138,12 @@ def _content_reason(record: OperationRecord | PlannedOperation) -> str | None:
     bytes.
     """
     try:
-        digest, _ = hash_file(record.source_path)
+        digest, _ = hash_file(record.source_path, record.hash_algorithm)
+    except HashUnavailableError as exc:
+        return (
+            f"ordo cannot tell whether {record.source_path} is still the file it planned to move: "
+            f"{exc}"
+        )
     except (SafetyError, OrdoError, OSError) as exc:
         return f"{record.source_path} could not be read: {exc}"
 

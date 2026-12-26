@@ -65,6 +65,13 @@ class FileSystemError(OrdoError):
     """A filesystem operation failed for an ordinary reason (EIO, ENOSPC...)."""
 
 
+class HashUnavailableError(OrdoError):
+    """A recorded hash cannot be checked, because its algorithm is not installed.
+
+    Says nothing about the file, which may or may not have changed.
+    """
+
+
 class SourceChangedError(FileSystemError):
     """The file being moved is no longer the one that was opened and checked.
 
