@@ -293,6 +293,31 @@ class TestTrashOnAnotherDisk:
         assert source.read_text(encoding="utf-8") == "conteudo"
         assert [path for path in data_home.rglob("*") if not path.is_dir()] == []
 
+    @pytest.mark.parametrize("code", [errno.EACCES, errno.EIO])
+    def test_a_file_that_cannot_be_removed_leaves_no_copy_unsaid(
+        self, source: Path, data_home: Path, monkeypatch: pytest.MonkeyPatch, code: int
+    ) -> None:
+        real = Path.unlink
+
+        def unlink(path: Path, missing_ok: bool = False) -> None:
+            if path == source:
+                raise OSError(code, os.strerror(code), str(path))
+            real(path, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", unlink)
+        with pytest.raises(TrashError, match=f"cannot trash .*{os.strerror(code)}") as refused:
+            trash_file(source, data_home=data_home)
+
+        assert source.read_text(encoding="utf-8") == "conteudo"
+        copies = [path for path in data_home.rglob("*") if not path.is_dir()]
+        if code == errno.EACCES:
+            assert copies == []
+        else:
+            # The disk may be failing, so the copy may be the better one.
+            [copy] = copies
+            assert copy.read_text(encoding="utf-8") == "conteudo"
+            assert f"there is a copy of it at {copy}" in str(refused.value)
+
     def test_a_symlink_is_copied_as_a_symlink(
         self, source: Path, data_home: Path, links: bool
     ) -> None:

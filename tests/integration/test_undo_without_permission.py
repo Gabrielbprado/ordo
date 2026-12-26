@@ -228,7 +228,7 @@ class TestTheCommand:
         [filed] = files_in(home)
 
         with monkeypatch.context() as patch:
-            cannot_be_removed(patch, filed)
+            cannot_be_removed(patch, filed, errno.EIO)
             output = self.ordo("undo", "--last", exit_code=1)
 
         assert f"the file is at {source}, but it is still at {filed} too" in output
@@ -240,8 +240,27 @@ class TestTheCommand:
         assert f"the file is back at {source}, but {filed} is still there" in output
         assert files_in(home) == {source: b"imagem", filed: b"imagem"}
 
+    def test_nothing_comes_back_if_the_file_may_not_leave_after_all(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        source = home / "Downloads" / "foto.png"
+        source.write_bytes(b"imagem")
+        self.ordo("scan", str(source.parent), "--apply")
+        [filed] = files_in(home)
 
-def cannot_be_removed(monkeypatch: pytest.MonkeyPatch, stuck: Path) -> None:
+        with monkeypatch.context() as patch:
+            cannot_be_removed(patch, filed, errno.EACCES)
+            output = self.ordo("undo", "--last", exit_code=1)
+
+        assert f"{filed} could not be removed, so it was left in place" in output
+        assert files_in(home) == {filed: b"imagem"}
+
+        self.ordo("undo", "--last")
+
+        assert files_in(home) == {source: b"imagem"}
+
+
+def cannot_be_removed(monkeypatch: pytest.MonkeyPatch, stuck: Path, code: int) -> None:
     """Refuse to remove one file from a folder that says it can be changed.
 
     Some network folders do: they answer for themselves only when asked to act.
@@ -250,7 +269,7 @@ def cannot_be_removed(monkeypatch: pytest.MonkeyPatch, stuck: Path) -> None:
 
     def unlink(path: Path, missing_ok: bool = False) -> None:
         if path == stuck:
-            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+            raise OSError(code, os.strerror(code), str(path))
         real(path, missing_ok=missing_ok)
 
     monkeypatch.setattr(Path, "unlink", unlink)
@@ -315,7 +334,7 @@ class TestBetweenDisks:
     def test_both_places_are_named_when_the_file_cannot_leave_after_all(
         self, journal: Journal, moved: OperationRecord, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        cannot_be_removed(monkeypatch, moved.final_path)
+        cannot_be_removed(monkeypatch, moved.final_path, errno.EIO)
 
         refused = undo_operation(moved, journal=journal)
 

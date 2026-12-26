@@ -6,6 +6,7 @@ instead, so that the job of CI that has it cannot skip these by accident.
 
 from __future__ import annotations
 
+import errno
 import os
 import signal
 import sqlite3
@@ -2286,3 +2287,76 @@ class TestTheProgram:
         assert "Put a.png back in ~/Downloads." in out
         assert (downloads / "a.png").exists()
         assert history() == {"undone": 1}
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="no folder is closed to root")
+class TestAFolderThatDoesNotLetGo:
+    @pytest.fixture
+    def closed(self, home: Path) -> Iterator[Path]:
+        folder = pictures(home, 3)
+        yield folder
+        folder.chmod(0o700)
+
+    def test_nothing_moves_until_it_does(
+        self, window: PlanWindow, home: Path, closed: Path
+    ) -> None:
+        shown(window, closed)
+        before = tree(closed)
+        closed.chmod(0o500)
+
+        assert answer(window, "000.png", Qt.Key.Key_A)[3] == "not moved"
+
+        assert window.status.text() == (
+            f"000.png was not moved: ordo cannot take this file out of the folder {closed}, "
+            "because its permissions do not allow it"
+        )
+        assert tree(closed) == before
+        assert not [path for path in (home / "Documents").rglob("*") if path.is_file()]
+        assert "applied" not in history()
+
+        closed.chmod(0o700)
+        assert answer(window, "000.png", Qt.Key.Key_A)[3] == "moved"
+        assert past(window)[0] == ("000.png", "moved")
+        assert undo_first(window) == "Put 000.png back in ~/Downloads."
+        assert tree(closed) == before
+
+    def test_the_others_of_the_group_go_on(
+        self, window: PlanWindow, home: Path, closed: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """It closes for the second file only."""
+        shown(window, closed)
+
+        def closing_first(row: plan.PlanRow, **kwargs: Any) -> Any:
+            closed.chmod(0o500 if row.name == "001.png" else 0o700)
+            return settle(row, **kwargs)
+
+        monkeypatch.setattr(group_module, "settle", closing_first)
+        select_all(window)
+        press(window, Qt.Key.Key_A)
+        until(lambda: window.status.text().startswith("Moved 2 of 3 files. Not moved: 1."))
+
+        assert f"001.png: ordo cannot take this file out of the folder {closed}, because" in (
+            window.details.toPlainText()
+        )
+        assert [path.name for path in closed.iterdir()] == ["001.png"]
+
+    def test_a_file_in_two_places_is_told_with_both_paths(
+        self, window: PlanWindow, home: Path, closed: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        shown(window, closed)
+        source, real = closed / "000.png", Path.unlink
+
+        def unlink(path: Path, missing_ok: bool = False) -> None:
+            if path == source:
+                raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+            real(path, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", unlink)
+        answer(window, "000.png", Qt.Key.Key_A)
+
+        [there] = [path for path in (home / "Documents").rglob("*") if path.is_file()]
+        assert window.status.text() == (
+            f"000.png was not moved: the file is at {there}, but it is still at {source} too, "
+            "which could not be removed: Input/output error"
+        )
+        assert there.read_bytes() == source.read_bytes()

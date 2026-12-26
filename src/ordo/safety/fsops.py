@@ -36,6 +36,11 @@ The guarantees implemented here:
   go if the other copy turns out to be the file itself, and it comes back if
   that copy is gone once it is there.  See `refuse_last_copy` and
   `confirm_kept`.
+* **Never leave a file in two places without saying so.**  Whether the old name
+  can be removed is asked before anything is placed.  If it turns out later that
+  it cannot, the new name goes again, but only when the file is certain to be
+  whole at the old one.  Otherwise both stay, and the error names both.  See
+  `confirm_can_leave`.
 """
 
 from __future__ import annotations
@@ -82,6 +87,7 @@ __all__ = [
     "MoveClaim",
     "MoveOutcome",
     "SourceDisposal",
+    "confirm_can_leave",
     "confirm_kept",
     "confirm_removable",
     "ensure_directory",
@@ -416,6 +422,35 @@ def _leads_to(path: Path, info: os.stat_result) -> bool:
         return False
 
 
+def confirm_can_leave(source: Path) -> None:
+    """Raise `FileSystemError` if `source` may not be taken out of its folder.
+
+    To be called before anything is put at the destination.  It asks what the
+    kernel asks first when a name is removed.  A network folder can still refuse
+    later, and so can a file that the administrator locked.
+
+    A source that is not there is no concern of this one: opening it says so.
+    """
+    folder = source.parent
+    try:
+        info = folder.stat()
+        if not os.access(folder, os.W_OK | os.X_OK):
+            read_only = os.statvfs(folder).f_flag & os.ST_RDONLY
+            why = "its disk is read-only" if read_only else "its permissions do not allow it"
+        elif info.st_mode & stat_module.S_ISVTX and os.geteuid() not in (
+            0,
+            info.st_uid,
+            source.lstat().st_uid,
+        ):
+            why = "the file belongs to another user, and only its owner may take it from there"
+        else:
+            return
+    except OSError:
+        return
+    msg = f"ordo cannot take this file out of the folder {folder}, because {why}"
+    raise FileSystemError(msg)
+
+
 def confirm_removable(
     source: Path,
     source_info: os.stat_result,
@@ -659,6 +694,11 @@ def safe_move(
     Within a disk that has no hard links the file itself is renamed, once it is
     clear that no program has it open for writing.
 
+    Raises `FileSystemError`, with nothing placed, if the source may not be taken
+    out of its folder.  If that only shows once the file has been placed, the new
+    name is removed again when the source is certain to be whole.  Otherwise both
+    stay, and the error names both.
+
     `on_claim` is called with each step just before it is taken, so the caller
     can record it.  If it raises, that step is not taken.
 
@@ -738,12 +778,15 @@ def safe_move(
                 # file that was moved, so there is nothing left to remove.
                 if not placement.renamed:
                     try:
-                        trashed = _dispose(
+                        trashed = _dispose_or_take_back(
                             source,
+                            source_info,
                             "unlink" if linked else cross_fs_source_disposal,
                             MoveClaim(final, deduplicated=False, placed_inode=placed.st_ino),
-                            on_claim,
-                            partial(
+                            placed=placed,
+                            dir_fd=dir_fd,
+                            on_claim=on_claim,
+                            confirm=partial(
                                 confirm_removable,
                                 source,
                                 # Linking changed the source's own ctime.
@@ -854,6 +897,7 @@ def _settle_on_existing(
         or _hash_existing(final.name, dir_fd) != digest
     ):
         return None
+    confirm_can_leave(source)
     if not may_delete_duplicate(source_info, existing):
         disposal = "trash"
     if just_placed and disposal == "unlink":
@@ -952,6 +996,8 @@ def _place(
     does.  A copy is therefore finished first: until it exists there is nothing
     to tell it apart by, and a crash meanwhile leaves the name untouched.
     """
+    confirm_can_leave(source)
+
     # Links are refused with EXDEV between two mounts of one filesystem, and so
     # are renames; only a copy is left then.
     can_rename = False
@@ -1064,6 +1110,89 @@ def _rename_back(name: str, dir_fd: int, source: Path) -> bool:
     except (OSError, FileSystemError):
         return False
     return True
+
+
+def _dispose_or_take_back(
+    source: Path,
+    source_info: os.stat_result,
+    disposal: SourceDisposal,
+    claim: MoveClaim,
+    *,
+    placed: os.stat_result,
+    dir_fd: int,
+    on_claim: Callable[[MoveClaim], None] | None,
+    confirm: Callable[[], None],
+) -> Path | None:
+    """`_dispose` of a source that ordo has just placed at `claim.destination`.
+
+    If the source cannot be removed, the file is in both places.  `placed` then
+    goes again, but only if removing the source was not allowed, which means that
+    nothing was done to it, and if another look finds both files as they were.
+    After any other error, one from the disk for example, the copy may be the
+    better of the two.
+
+    Raises `SourceChangedError` as `_dispose` does, also when it is that second
+    look that finds another file.
+    """
+    try:
+        return _dispose(source, disposal, claim, on_claim, confirm)
+    except SourceChangedError:
+        raise
+    except OrdoError as exc:
+        failure = exc
+
+    final = claim.destination
+    whole = False
+    try:
+        confirm()
+        whole = _opens_as(source, source_info)
+    except SourceChangedError:
+        raise
+    except OrdoError:
+        pass
+    refused = isinstance(failure.__cause__, PermissionError)
+    if whole and refused:
+        with suppress(OSError):
+            os.unlink(final.name, dir_fd=dir_fd)
+
+    cause = failure.__cause__
+    why = cause.strerror if isinstance(cause, OSError) else None
+    if isinstance(failure, TrashError) or why is None:
+        why = str(failure)
+    if _may_be_there(final.name, dir_fd, placed):
+        msg = (
+            f"the file is at {final}, but it is still at {source} too, "
+            f"which could not be removed: {why}"
+        )
+        raise FileSystemError(msg) from failure
+    if not whole:
+        raise failure  # It says what became of the file at the destination.
+    confirm_can_leave(source)
+    msg = f"{source} could not be removed, so it was left in place: {why}"
+    raise FileSystemError(msg) from failure
+
+
+def _opens_as(path: Path, info: os.stat_result) -> bool:
+    """Whether opening `path` gives the file `info` describes.
+
+    Unlike a look at the name, this makes a network mount ask its server.
+    """
+    try:
+        fd = open_regular_file(path)
+    except OrdoError:
+        return False
+    try:
+        return os.path.samestat(os.fstat(fd), info)
+    finally:
+        os.close(fd)
+
+
+def _may_be_there(name: str, dir_fd: int, placed: os.stat_result) -> bool:
+    try:
+        found = _existing_entry(name, dir_fd)
+    except OSError:
+        return True
+    return found is not None and os.path.samestat(found, placed)
 
 
 def _dispose(

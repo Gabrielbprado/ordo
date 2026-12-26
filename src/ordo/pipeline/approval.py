@@ -25,15 +25,17 @@ through the same queue with the same checks, and it counts in every mode.
 from __future__ import annotations
 
 import stat
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
 from ordo.config.models import Config
-from ordo.errors import HashUnavailableError, OrdoError, SafetyError
+from ordo.errors import FileSystemError, HashUnavailableError, OrdoError, SafetyError
 from ordo.journal.store import Journal, OperationRecord, PlannedOperation
 from ordo.pipeline.executor import apply_operation, execute
-from ordo.safety.fsops import hash_file
+from ordo.pipeline.planner import preview_operation
+from ordo.safety.fsops import confirm_can_leave, hash_file
 from ordo.safety.paths import resolve_safe_destination
 
 __all__ = [
@@ -98,9 +100,26 @@ def stale_reason(
     in full would turn looking at a backlog into minutes of disk.  Those
     callers say so in what they print.  Approval never uses it.
     """
-    return _source_reason(record, verify_content=verify_content) or _destination_reason(
-        record, config=config
+    return (
+        _source_reason(record, verify_content=verify_content)
+        or _destination_reason(record, config=config)
+        or _stuck_reason(record)
     )
+
+
+def _stuck_reason(record: OperationRecord | PlannedOperation) -> str | None:
+    """Why the file may not be taken out of its folder, or `None`.
+
+    A file that is already where it belongs does not have to be.
+    """
+    try:
+        confirm_can_leave(record.source_path)
+    except FileSystemError as exc:
+        with suppress(OrdoError, OSError):
+            if preview_operation(record).state == "in_place":
+                return None
+        return str(exc)
+    return None
 
 
 def _source_reason(
