@@ -74,9 +74,10 @@ class _ScanCounts:
 
 
 class _Progress:
-    """One line that says which file is being read, for somebody at a terminal.
+    """One line that says what is being read, for somebody at a terminal.
 
-    It is gone when the scan ends, and output that goes to a file or to another
+    Nothing is written before there is a line to show.  It is gone when the
+    reading ends, however it ends, and output that goes to a file or to another
     program never has it.
     """
 
@@ -84,32 +85,37 @@ class _Progress:
         self._seconds = seconds
         self._number = 0
         self._total = 0
+        self._name = ""
         self._live: Live | None = None
 
     @contextmanager
-    def shown(self, total: int) -> Iterator[None]:
+    def shown(self, total: int, name: str = "") -> Iterator[None]:
+        """Show it from here on.  `name` is for one file, which needs no number."""
         self._total = total
+        self._name = one_line(name)
         if not console.is_terminal:
             yield
             return
         # Without refreshing by itself, which would take a thread, and every tool
         # that reads a file is started with a fork.
-        with Live(console=console, auto_refresh=False, transient=True) as self._live:
+        self._live = Live(console=console, auto_refresh=False, transient=True)
+        try:
             yield
-        self._live = None
+        finally:
+            self._live.stop()
+            self._live = None
 
     def reading(self, number: int) -> None:
         self._number = number
         self._say(f"Reading file {number} of {self._total}")
 
     def scanned(self) -> None:
-        self._say(
-            f"Reading scanned document, file {self._number} of {self._total} "
-            f"(up to {self._seconds:g} seconds)"
-        )
+        which = f" {self._name}" if self._name else f", file {self._number} of {self._total}"
+        self._say(f"Reading scanned document{which} (up to {self._seconds:g} seconds)")
 
     def _say(self, line: str) -> None:
         if self._live is not None:
+            self._live.start()
             self._live.update(Text(line, style="dim"), refresh=True)
 
 
@@ -157,10 +163,14 @@ def _run(context: AppContext, path: Path, *, dry_run: bool, force: bool) -> None
 
     _apply_retention(context, config)
     candidate = FileCandidate.from_path(path)
-    content = build_content_layer(config, context.journal, state_dir=context.state_dir)
+    progress = _Progress(config.extract.timeout_seconds)
+    content = build_content_layer(
+        config, context.journal, state_dir=context.state_dir, on_scan=progress.scanned
+    )
 
     try:
-        outcome = route(candidate, config, content=content)
+        with progress.shown(1, path.name):
+            outcome = route(candidate, config, content=content)
         decision = outcome.decision
         operation = plan_operation(candidate, decision, config, content_hash=outcome.content_hash)
     except OrdoError as exc:
