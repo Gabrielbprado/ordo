@@ -198,7 +198,7 @@ class TestToday:
         """The starting line.  It changes the day ordo reads documents by itself."""
         tally = Tally.of(score(ordo_today, CORPUS, renders=1))
         assert tally == Tally(triage=tally.documents, distractors_left=tally.distractors)
-        assert (tally.documents, tally.distractors) == (84, 36)
+        assert (tally.documents, tally.distractors) == (126, 54)
 
     def test_it_is_the_real_cascade_that_answers(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """With a rule that takes PDFs, the answer is that rule's category, in English."""
@@ -223,7 +223,7 @@ class TestCommand:
         assert main(["--renders", "1", "--held-out"]) == 0
         out = capsys.readouterr().out
         assert out.startswith("classifier bench.score:ordo_today, seed 0, 1 documents per")
-        assert "HELD OUT: the figures to quote (80 templates)" in out
+        assert "HELD OUT: the figures to quote (140 templates)" in out
         assert "not real-world accuracy" in out
 
     def test_the_held_out_templates_are_scored_only_when_asked(
