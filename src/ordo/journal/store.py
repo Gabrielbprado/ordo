@@ -320,6 +320,26 @@ class Journal:
                 raise
             cursor.execute("COMMIT")
 
+    def check_writable(self) -> None:
+        """Raise if nothing can be recorded now, and change nothing.
+
+        For whoever touches a file before the journal takes note of it.  A
+        read-only one is a `JournalError`; one that another process keeps locked
+        is the same `OperationalError` as from any other write.
+        """
+        try:
+            with self.transaction() as cursor:
+                # Starting a transaction is not always enough to find out.
+                cursor.execute("UPDATE operations SET state = state WHERE 0")
+        except sqlite3.OperationalError as exc:
+            if exc.sqlite_errorcode & 0xFF != sqlite3.SQLITE_READONLY:
+                raise
+            msg = (
+                "ordo is not allowed to write to its history, so it cannot undo. Check the "
+                f"permissions of the folder {self.path.parent} and of the files in it"
+            )
+            raise JournalError(msg) from exc
+
     def close(self) -> None:
         with self._lock:
             self._connection.close()

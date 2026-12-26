@@ -9,6 +9,8 @@ from __future__ import annotations
 import errno
 import os
 import re
+import sqlite3
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -16,7 +18,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from ordo.cli.main import app
+from ordo.cli.main import app, main
 from ordo.errors import JournalError
 from ordo.journal.store import Journal, OperationRecord, PlannedOperation
 from ordo.pipeline.undo import undo_operation
@@ -47,6 +49,18 @@ def files_in(*folders: Path) -> dict[Path, bytes]:
         for path in folder.rglob("*")
         if path.is_file() and path.suffix in {".jpg", ".png"}
     }
+
+
+@contextmanager
+def read_only_history(home: Path) -> Iterator[None]:
+    folder = home / ".local" / "share" / "ordo"
+    for path in folder.iterdir():
+        path.chmod(0o400)
+    try:
+        yield
+    finally:
+        for path in folder.iterdir():
+            path.chmod(0o600)
 
 
 class TestTheCommand:
@@ -109,6 +123,43 @@ class TestTheCommand:
         after = files_in(home)
         assert after.pop(source) == b"imagem"
         assert len(after) == (1 if duplicate else 0), "no copy is left behind"
+
+    @pytest.mark.parametrize("duplicate", [False, True], ids=["moves", "a duplicate"])
+    @pytest.mark.parametrize("which", [["--last"], ["2"], ["--since", "1h"]], ids=" ".join)
+    def test_nothing_moves_if_the_history_is_read_only(
+        self,
+        home: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        which: list[str],
+        duplicate: bool,
+    ) -> None:
+        downloads = home / "Downloads"
+        for name in ("one.png", "two.png"):
+            (downloads / name).write_bytes(b"same" if duplicate else name.encode())
+            self.ordo("scan", str(downloads), "--apply")
+        before = files_in(home)
+        history = self.ordo("history")
+        assert history.count("applied") == 2
+        assert files_in(downloads) == {}
+        # Through `main`, which is what turns an `OrdoError` into a message.
+        monkeypatch.setattr("sys.argv", ["ordo", "undo", *which])
+        capsys.readouterr()
+
+        with read_only_history(home), pytest.raises(SystemExit) as exit_info:
+            main()
+
+        assert exit_info.value.code == 1
+        assert capsys.readouterr().out == (
+            "error: ordo is not allowed to write to its history, so it cannot undo. Check the "
+            f"permissions of the folder {home}/.local/share/ordo and of the files in it\n"
+        )
+        assert files_in(home) == before
+        assert self.ordo("history") == history
+
+        self.ordo("undo", *which)
+
+        assert len(files_in(downloads)) == (2 if "--since" in which else 1)
 
     def test_the_folder_it_returns_to_has_to_be_readable_too(self, home: Path) -> None:
         """Or a duplicate came back and stayed in the trash as well."""
@@ -321,6 +372,29 @@ class TestBetweenDisks:
             refused = undo_operation(moved, journal=journal)
 
         assert "is no longer there" in (refused.refusal or "")
+
+    def test_a_history_in_use_is_waited_for(
+        self, tmp_path: Path, moved: OperationRecord, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        history = tmp_path / "journal.sqlite3"
+        other = sqlite3.connect(history, isolation_level=None, check_same_thread=False)
+        other.execute("BEGIN IMMEDIATE")
+
+        monkeypatch.setattr("ordo.journal.store._BUSY_SECONDS", 0.05)
+        locked = pytest.raises(sqlite3.OperationalError, match="locked")
+        with Journal(history) as journal, locked:
+            undo_operation(moved, journal=journal)
+        assert moved.final_path.read_bytes() == b"foto"
+        assert list(moved.source_path.parent.iterdir()) == []
+
+        monkeypatch.setattr("ordo.journal.store._BUSY_SECONDS", 30)
+        with Journal(history) as journal:
+            done = threading.Timer(0.3, other.execute, ["ROLLBACK"])
+            done.start()
+            assert undo_operation(moved, journal=journal).reversed_
+            done.join()
+        other.close()
+        assert moved.source_path.read_bytes() == b"foto"
 
     def test_a_history_that_cannot_be_written_is_not_a_refusal(
         self, journal: Journal, moved: OperationRecord, monkeypatch: pytest.MonkeyPatch
