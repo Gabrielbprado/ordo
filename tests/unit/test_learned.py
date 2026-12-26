@@ -43,7 +43,12 @@ MANUAL = (
     "Instruction manual\nQuick start guide\nBefore first use, read all safety instructions.\n"
     "1. Remove the lid.\n2. Turn the handle.\n3. Press the red button.\nTroubleshooting\n"
 )
-LETTER = "Hello, it was good to see you. We talk again next week.\n"
+LETTER = (
+    "Hello, it was good to see you. We talk again next week.\n"
+    "Say hi to the others, and bring the blue umbrella when you come.\n"
+)
+#: What makes a page long enough to be weighed, and says nothing about it.
+MORE = f"\n{LETTER}"
 
 
 def _opinion(category: str, share: float, *, agreed: bool = True) -> Opinion:
@@ -116,6 +121,24 @@ def test_how_sure_it_must_be(monkeypatch: pytest.MonkeyPatch, opinion: Opinion, 
     assert (verdict.category if verdict else None) == (opinion.category if sure else None)
 
 
+@pytest.mark.parametrize(
+    "note",
+    [
+        "Extrato de baunilha 30 ml R$ 12,00\n",
+        "You owe me $50.00 for pizza, please pay by Friday\n",
+    ],
+)
+def test_a_short_note_waits_though_the_models_are_sure(note: str) -> None:
+    assert read_likeness(note).is_sure
+    assert read_words(note) is None
+
+
+def test_how_long_a_page_must_be(monkeypatch: pytest.MonkeyPatch) -> None:
+    _the_models_say(monkeypatch, _opinion("contracts", 1.0))
+    assert read_words("word " * 19) is None
+    assert read_words("word " * 20) is not None
+
+
 def test_a_receipt_waits_however_much_it_looks_like_one() -> None:
     likeness = read_likeness(TILL)
     assert likeness.category == "receipts"
@@ -137,7 +160,7 @@ def test_the_page_can_say_otherwise(
     monkeypatch: pytest.MonkeyPatch, category: str, text: str
 ) -> None:
     _the_models_say(monkeypatch, _opinion(category, 1.0))
-    assert read_words(text) is None
+    assert read_words(f"{text}{MORE}") is None
 
 
 def test_the_phrases_come_first(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -94,6 +94,9 @@ _CLEAR_OF_RIVALS: Final = 4
 _CLEAR_OF_NOWHERE: Final = 10
 #: How many times the runner-up the first must be.
 _MARGIN: Final = 2
+#: The fewest words a page needs to be weighed as a whole.  "Vanilla extract $12.00" is a
+#: shopping list, and with nothing else on the page it resembles a statement.
+_FEWEST_WEIGHED: Final = 20
 #: Titles are looked for in this many characters, about the top half of a page.
 _HEAD_CHARS: Final = 1500
 #: A line longer than this is a sentence, not a heading.
@@ -375,7 +378,8 @@ def read_words(text: str) -> Verdict | None:
     if verdict is not None:
         # A recipe, a workout and an emergency plan are written like a manual.
         return None if likeness.is_nothing else verdict
-    if likeness.is_sure and not _denies(likeness.category, repaired, page):
+    enough = len(text.split()) >= _FEWEST_WEIGHED
+    if enough and likeness.is_sure and not _denies(likeness.category, repaired, page):
         return Verdict(likeness.category, likeness.words(), weighed=True)
     return None
 
