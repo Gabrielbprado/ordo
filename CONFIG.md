@@ -198,9 +198,12 @@ counts for little: the rest of the page has to say the same.
 It goes in two steps. First ordo looks for phrases it knows, such as "Total a pagar" or
 "Tax invoice". When they settle nothing, it weighs the whole page: every word, and how
 the page is laid out. That step learned from invented documents, needs nothing but the
-installed package, and files only when it is quite sure. A page with fewer than 20 words
-skips it, because a short note says too little. `ordo explain <id>` names the words that
-decided or that counted most.
+installed package, and files only when it is quite sure and the page has what its kind
+should have: a manual tells you to do something, and an identity document tells of a
+person. It can also overrule the phrases, and leave in triage what only looks like a
+bill, an identity document or a manual. A page with fewer than 20 words skips it, because
+a short note says too little. `ordo explain <id>` names the words that decided or that
+counted most.
 
 A configuration written by an earlier version has no `leitura`. To file books and
 articles, add that category and run `ordo doctor`, which creates its folder.

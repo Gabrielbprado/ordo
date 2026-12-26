@@ -38,8 +38,11 @@ amounts, a list of steps that each begin with an order.  `_shapes` looks for tho
 
 What the phrases do not settle is weighed as a whole, by `learned.py`.  Its answer counts
 only when it is sure and the page does not say otherwise: no blank form, no law, no bill
-that says it was paid, and never a receipt.  It can also take back a manual, because a
-recipe is written like one.
+that says it was paid, no identity document that tells nothing of a person or speaks of an
+animal, no manual that gives no order, no letter among the books, and never a receipt.
+Prose with no sign of having been published needs a surer answer.  The weights can also
+take back a bill, an identity document or a manual that the phrases saw: a land register
+speaks like a birth certificate.
 
 The phrases are in `vocabulary.py`.  The categories are the seven in bench/TAXONOMY.md.  A
 category that wins but that the configuration does not have still wins: its document goes to
@@ -57,7 +60,7 @@ from functools import cache
 from itertools import islice
 from typing import Final
 
-from ordo.classify.learned import read_likeness
+from ordo.classify.learned import NOTHING, Opinion, fold, read_likeness
 from ordo.classify.vocabulary import CATEGORIES, NEITHER, NOT_YET, ORDERS, PROOFS, SCHEDULED, Words
 from ordo.config.models import Config
 
@@ -110,6 +113,9 @@ _REPAIR_LETTERS: Final = 8
 _UNFOLDS: Final = 2
 #: What the proof of a payment repeats the fields of: a bill, or the lease the rent is for.
 _REPEATED_BY_A_PROOF: Final = frozenset({"bills", "contracts"})
+#: What the phrases say of these does not stand when the page leans to nothing and `_denies`
+#: agrees: a land register speaks like a birth certificate, a data sheet like a manual.
+_DOUBTED: Final = frozenset({"bills", "identity", "manuals"})
 #: The name of a proof is looked for in this many lines, with a letter wrong in about nine.
 #: "Conta paga" is too short for that: "Conta PagFácil" is one letter away.
 _FIRST_LINES: Final = 8
@@ -289,6 +295,43 @@ _AMOUNT: Final = re.compile(r"(?<![\d.,])\d{1,3}(?:[., ]?\d{3})*[.,] ?\d\d(?!\d|
 _ROUND_AMOUNT: Final = re.compile(
     r"(?:R\$|[$£€]) ?\d{1,3}(?:[.,]\d{3})+\b|(?<![\d,])\d{1,2}(?:,\d\d){1,3},\d{3}\b"
 )
+#: An order anywhere on the page: "press", "do not open", "desligue".
+_ORDER: Final = re.compile(rf"\b(?:{'|'.join(ORDERS)})\b", re.IGNORECASE)
+#: What a page tells of a person, folded, and hardly ever of a car, a shop or a boiler.
+_OF_A_PERSON: Final = re.compile(
+    r"\b(?:birth|born|dob|nationality|citizen(?:ship)?|surname"
+    r"|given names?|maiden|mother|father|spouses?|bride|groom|marriage|deceased|voter"
+    r"|social security|driv(?:ing|er(?:'?s)?) licen[cs]e|carta de conducao|habilitacao"
+    r"|nasc(?:iment\w*|id[oa])?|naturalidade|nacionalidade|filiacao|mae|estado civil"
+    r"|conjuges?|nubentes?|casamento|falecid[oa]|obito|eleitora?|cpf)\b"
+)
+#: What it tells of an animal, which has a date of birth and a name as well.
+_OF_AN_ANIMAL: Final = re.compile(
+    r"\b(?:breed|breeder|microchip\w*|pedigree|kennel|pelagem|canil|especie)\b"
+)
+#: What a book or a paper says of itself, folded.  News and family stories do without.
+_PUBLISHED: Final = re.compile(
+    r"\b(?:isbn|issn|doi|abstract|chapter|preface|foreword|contents|edition|edited|editors?"
+    r"|publish(?:ed|ers?)|volume|vol|figure|fig|references|bibliography|introduction"
+    r"|conclusions?|authors?|translated|illustrat\w+|poems?|novel|lecture|theorem|et al"
+    r"|keywords|w(?:orking|hite) ?paper|thesis|dissertation|report|magazine|journal"
+    r"|quarterly|university"
+    r"|resumo|capitulo|prefacio|sumario|edicao|editora|organizador\w*|figura|tabela"
+    r"|referencias|bibliografia|introducao|conclus(?:ao|oes)|autor(?:a|es)?|traducao"
+    r"|ilustrac\w+|poemas?|romance|contos?|cronicas?|palavras-chave|tese|dissertacao"
+    r"|monografia|relatorio|cartilha|revista|universidade)\b"
+)
+#: "Dear Anna," on a line of its own, folded: a letter, whatever it tells.
+_GREETS: Final = re.compile(
+    r"^\W*(?:(?:my|minha|meu) )?(?:dear(?:est)?|querid\w+|car[oa]|prezad\w+|hi|hello|ola|oi)\b"
+    r"[^.\n]{0,40}$",
+    re.MULTILINE,
+)
+#: The average share a page needs to be filed by its weights: a page of prose that says it was
+#: published, one that does not, and any other page.
+_SHARE_PUBLISHED: Final = 0.55
+_SHARE_UNPUBLISHED: Final = 0.8
+_SHARE: Final = 0.65
 #: "How to read your credit card bill": a heading that is about a document, and not its name.
 _ABOUT: Final = re.compile(
     r"\W*(?:\d+\W+)?(?:how|why|what|when|understand\w*|tips|como|por ?que|o que|quando|entenda"
@@ -372,16 +415,29 @@ def read_words(text: str) -> Verdict | None:
     if page.belongs_nowhere():
         return None
     verdict = _by_phrases(repaired, page)
-    if verdict is not None and verdict.category != "manuals":
+    if verdict is not None and verdict.category not in _DOUBTED:
         return verdict
     likeness = read_likeness(text)
-    if verdict is not None:
-        # A recipe, a workout and an emergency plan are written like a manual.
-        return None if likeness.is_nothing else verdict
-    enough = len(text.split()) >= _FEWEST_WEIGHED
-    if enough and likeness.is_sure and not _denies(likeness.category, repaired, page):
-        return Verdict(likeness.category, likeness.words(), weighed=True)
-    return None
+    if verdict is None:
+        return _by_weight(likeness, text, repaired, page)
+    # A letter from the electricity company has every word of its bill, so for bills the
+    # models are enough.
+    taken_back = likeness.is_nothing and verdict.category == "bills"
+    doubted = likeness.category == NOTHING and _denies(verdict.category, repaired, page)
+    return None if taken_back or doubted else verdict
+
+
+def _by_weight(likeness: Opinion, text: str, repaired: str, page: _Page) -> Verdict | None:
+    """What the page resembles as a whole, if that is clear and the page does not deny it."""
+    least = _SHARE
+    if likeness.category == "reading":
+        # News, homework and family stories are prose too.
+        published = _PUBLISHED.search(fold(text))
+        least = _SHARE_PUBLISHED if published else _SHARE_UNPUBLISHED
+    enough = len(text.split()) >= _FEWEST_WEIGHED and likeness.is_sure(least)
+    if not enough or _denies(likeness.category, repaired, page):
+        return None
+    return Verdict(likeness.category, likeness.words(), weighed=True)
 
 
 def _denies(category: str, text: str, page: _Page) -> bool:
@@ -390,8 +446,16 @@ def _denies(category: str, text: str, page: _Page) -> bool:
         return True
     if category == "statements":
         return not (_AMOUNT.search(text) or _ROUND_AMOUNT.search(text))
+    if category == "identity":
+        # A car, a shop and a boiler have certificates with a holder and a number too.
+        folded = fold(text)
+        of_a_person = _OF_A_PERSON.search(folded) or _LICENCE_FIELDS.search(text)
+        return not of_a_person or bool(_OF_AN_ANIMAL.search(folded))
+    if category == "manuals":
+        # A data sheet has the model and the voltage, and tells nobody what to do.
+        return not _ORDER.search(text)
     if category != "bills":
-        return False
+        return category == "reading" and bool(_GREETS.search(fold(text)))
     # With no amount on it, or with a word that it was paid, it does not stay a bill.
     found: dict[str, dict[str, int]] = {one: {} for one in CATEGORIES}
     found["receipts"], found["bills"] = {"resembles": _USUAL}, {"resembles": _USUAL}

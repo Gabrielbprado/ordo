@@ -22,7 +22,7 @@ LANGUAGES: tuple[Lang, ...] = ("pt", "en")
 
 @pytest.mark.parametrize(
     ("lang", "count", "digest"),
-    [("en", 4928, "9b20bd88a8f892e2"), ("pt", 4378, "333581f9cc0abf2c")],
+    [("en", 6534, "f625d21243d957cf"), ("pt", 5830, "53825b5f690ba6d7")],
 )
 def test_the_weights_were_learned_from_exactly_these_pages(
     lang: Lang, count: int, digest: str

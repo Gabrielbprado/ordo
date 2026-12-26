@@ -241,8 +241,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   what the words do not settle goes to triage, or to the model if you turned one on.
   ordo looks for phrases it knows, and when they settle nothing it weighs every word on
   the page, with weights that come in the package, unless the page has fewer than 20
-  words. Receipts are not filed by their
-  words: they wait in triage, because an unpaid bill filed as a receipt is a forgotten
+  words. The same weights can leave in triage what only looks like a bill, an identity
+  document or a manual. Receipts are not filed by their words: they wait in triage, because an unpaid bill filed as a receipt is a forgotten
   bill. A rule of yours or the model can still file them.
   `ordo explain` names the words that decided. `ordo init` now suggests a category for
   books and articles, `leitura`; an earlier configuration needs it added by hand, see

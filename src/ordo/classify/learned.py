@@ -56,11 +56,8 @@ CLASSES: Final = (
 
 WEIGHTS_FILE: Final = "learned.bin.gz"
 
-#: The share both models must give a category, and the least their average may be.
+#: The share both models must give a category.
 _EACH: Final = 0.5
-_AVERAGE: Final = 0.8
-#: A book in the wrong folder costs less than a bill there.
-_AVERAGE_FOR_READING: Final = 0.6
 #: How sure the average must be that a page is nothing, to say so against a rule.
 _SURELY_NOTHING: Final = 0.75
 
@@ -232,10 +229,8 @@ class Opinion:
     _page: Mapping[Part, Mapping[str, int]]
     _models: tuple[_Model, ...]
 
-    @property
-    def is_sure(self) -> bool:
-        """Whether that is enough to file the page."""
-        least = _AVERAGE_FOR_READING if self.category == "reading" else _AVERAGE
+    def is_sure(self, least: float) -> bool:
+        """Whether that is enough to file the page, when the average must be `least`."""
         # A receipt is never filed.  "The bank did not accept it" is one line on a page
         # that is a receipt in every other word.
         return self.category not in (NOTHING, "receipts") and self.agreed and self.share >= least

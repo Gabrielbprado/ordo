@@ -137,7 +137,7 @@ uv run --with scikit-learn==1.10.0 python -m bench.learned --write   # replace t
 scikit-learn is needed only to learn. ordo reads the weights with Python alone, and
 scikit-learn is not a dependency of the project, not even for development.
 
-They are learned from about 9,300 pages that a program makes up from the descriptions in
+They are learned from about 12,400 pages that a program makes up from the descriptions in
 `kinds_*.txt`. No page is a real document, and no template of the corpus is among them.
 The two are still by the same kind of author, so
 [the limits below](#what-this-benchmark-cannot-tell-you) hold here too. With another
