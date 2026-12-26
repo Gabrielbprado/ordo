@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import suppress
+from importlib import import_module
 from types import ModuleType
 
 import typer
@@ -79,7 +80,7 @@ def _load_window() -> ModuleType:
     needs it to be installed.
     """
     try:
-        from ordo.gui import window  # noqa: PLC0415 - see above
+        return import_module("ordo.gui.window")
     except ModuleNotFoundError as exc:
         if (exc.name or "").partition(".")[0] not in {"PySide6", "shiboken6"}:
             raise
@@ -94,7 +95,6 @@ def _load_window() -> ModuleType:
                 "Install the package of your distribution that has it."
             )
         raise NoWindowError(msg) from exc
-    return window
 
 
 def _unusual_places(context: AppContext) -> list[str]:
