@@ -16,18 +16,12 @@ fato caem no disco é tomada por código determinístico, auditável e reversív
 
 ## Status
 
-Em desenvolvimento inicial. **As fases 1 a 4 estão prontas, e metade da fase
-5.** O ordo organiza arquivos pelas regras que você escrever, registra cada
-decisão e reverte qualquer uma delas; separa documentos comuns, em português e em
-inglês, pelas palavras que estão neles, sem baixar modelo, e deixa os recibos na
-triagem, porque uma conta não paga arquivada como recibo é uma conta esquecida;
-lê um trecho limitado e higienizado de um PDF, de um documento, de um arquivo
-comprimido ou dos metadados de uma foto; consegue perguntar a um modelo onde um
-arquivo pertence quando nem uma regra nem essas palavras decidiram; retira dados
-pessoais de tudo que sai da máquina — coisa que ele não faz sem o seu
-consentimento gravado; e consegue enfileirar cada movimentação para a
-sua aprovação, uma de cada vez. O daemon que vigia pastas continuamente é o que
-falta da fase 5.
+No Linux, o ordo organiza arquivos pelas suas regras e reconhece documentos
+comuns em português e inglês sem baixar um modelo. Você pode ver o plano antes
+de mover os arquivos, revisar os movimentos propostos no modo assistido e
+desfazer um movimento pelo histórico. Se as regras e as palavras-chave não
+bastarem, o ordo pode consultar um modelo, caso você tenha configurado um.
+Veja os [próximos passos](ROADMAP.md).
 
 ## Garantias de projeto
 
@@ -57,9 +51,10 @@ falta da fase 5.
   parsers externos rodam com limites de memória, CPU e relógio numa sessão
   própria, e um binário nunca é encaminhado a lugar nenhum.
 - **O modelo escolhe de uma lista fechada.** Ele escolhe uma das categorias que
-  você declarou, ou triagem. Não pode nomear um caminho, não pode compor um
-  nome de arquivo e não pode causar uma escrita — uma pasta que não existe é
-  erro de validação, não arquivo no lugar errado.
+  você declarou, ou a triagem. Pode sugerir um título curto e uma data para o
+  documento. Quando a renomeação está ativa, o ordo monta o nome do arquivo a
+  partir do formato que você configurou e dos campos validados. O modelo nunca
+  escreve um caminho ou uma extensão e nunca move um arquivo.
 - **Dado pessoal é retirado antes de qualquer coisa sair.** CPF, CNPJ, cartão,
   telefone, e-mail, chave PIX e token de API viram placeholders tipados — e só
   quando o dígito verificador fecha, então número de nota fiscal continua sendo

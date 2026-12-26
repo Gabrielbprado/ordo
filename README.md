@@ -16,16 +16,11 @@ disk is made by deterministic, auditable, reversible code.
 
 ## Status
 
-Early development. **Phases 1 to 4 are done, and so is half of phase 5.** ordo
-organizes files by rules you write, records every decision, and reverses any of
-them; it files common documents, in Portuguese and English, by the words in them,
-with no model to download, and leaves receipts in triage, because an unpaid bill
-filed as a receipt is a forgotten bill; it reads a bounded, sanitized excerpt out
-of a PDF, a document, an archive or a photo's metadata; it can ask a model where
-a file belongs when neither a rule nor those words settled it; it strips
-personal data out of anything that leaves the machine, which it will not do at
-all without your recorded consent; and it can queue every move for your approval
-and let you work through the queue one file at a time. The daemon that watches folders continuously is what remains of phase 5.
+On Linux, ordo can sort files by your rules and recognize common documents in
+Portuguese and English without downloading a model. You can preview a scan,
+review proposed moves in assisted mode, and undo a move from the journal. If
+rules and keywords do not settle a file, ordo can ask a model when you have
+configured one. See the [roadmap](ROADMAP.md) for what comes next.
 
 ## Design guarantees
 
@@ -53,9 +48,10 @@ and let you work through the queue one file at a time. The daemon that watches f
   external parsers run with memory, CPU and wall-clock limits in their own
   session, and a binary is never forwarded to anything.
 - **The model chooses from a closed list.** It picks one of the categories you
-  declared, or triage. It cannot name a path, cannot compose a filename, and
-  cannot cause a write — a folder that does not exist is a validation error,
-  not a misplaced file.
+  declared, or triage. It may suggest a short title and a document date. When
+  renaming is enabled, ordo builds the filename from your naming template using
+  validated fields. The model never writes a path or an extension and never
+  moves a file.
 - **Personal data is stripped before anything leaves.** CPF, CNPJ, cards,
   phones, e-mail, PIX keys and API tokens become typed placeholders — and only
   when a checksum agrees, so an invoice number stays an invoice number. It
