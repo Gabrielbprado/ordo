@@ -21,6 +21,8 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
@@ -279,6 +281,109 @@ class TestKillingTheGroup:
             readable, _, _ = select.select([process.stdout], [], [], 5.0)
             assert readable, "something still holds the pipe after the group was killed"
             assert process.stdout.read() == b""
+
+
+class TestInterruption:
+    """Whatever ends the reading, the tool must not go on without ordo.
+
+    The child is in a session of its own, so the Ctrl+C of a terminal never
+    reaches it.  The tool here ignores `SIGTERM`, writes to a pipe of the
+    test's and says `pronto` once it has done both.  The proof is again the end
+    of file on that pipe.
+
+    Nothing here relies on what this process does with `SIGINT`: a script that
+    runs the tests in the background hands it over ignored.
+    """
+
+    SCRIPT = 'trap "" TERM; exec > "$0"; echo pronto; exec sleep 30'
+
+    @pytest.fixture
+    def pipe(self, tmp_path: Path) -> Path:
+        path = tmp_path / "saida"
+        os.mkfifo(path)
+        return path
+
+    @pytest.fixture
+    def output(self, pipe: Path) -> Iterator[int]:
+        fd = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)
+        yield fd
+        os.close(fd)
+
+    @staticmethod
+    def said(output: int, seconds: float) -> bytes:
+        readable, _, _ = select.select([output], [], [], seconds)
+        assert readable, "the tool is running and says nothing"
+        return os.read(output, 64)
+
+    @pytest.mark.parametrize("interruption", [KeyboardInterrupt, MemoryError])
+    def test_an_exception_stops_the_tool(
+        self,
+        sample: Path,
+        pipe: Path,
+        output: int,
+        interruption: type[BaseException],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        def drain(*_: object, **__: object) -> None:
+            assert self.said(output, 5.0) == b"pronto\n"
+            raise interruption
+
+        monkeypatch.setattr(sandbox, "_drain", drain)
+        started = time.monotonic()
+        with pytest.raises(interruption):
+            run_tool("sh", ["-c", self.SCRIPT, str(pipe)], source=sample, limits=LIMITS)
+        assert time.monotonic() - started < 5, "nobody waits for an interrupted tool"
+        assert self.said(output, 1.0) == b""
+
+    def test_the_tool_dies_with_ordo(self, sample: Path, pipe: Path, output: int) -> None:
+        """`SIGKILL` leaves ordo no chance to clean up: only the kernel can."""
+        reader = (
+            "import sys; from pathlib import Path\n"
+            "from ordo.extract.base import ExtractLimits\n"
+            "from ordo.extract.sandbox import run_tool\n"
+            "script, pipe, sample = sys.argv[1:]\n"
+            "run_tool('sh', ['-c', script, pipe], source=Path(sample), limits=ExtractLimits())\n"
+        )
+        ordo = subprocess.Popen(
+            [sys.executable, "-c", reader, self.SCRIPT, str(pipe), str(sample)],
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+        )
+        try:
+            assert self.said(output, 20.0) == b"pronto\n"
+        finally:
+            ordo.kill()
+            ordo.wait()
+        assert self.said(output, 1.0) == b""
+
+    def test_a_tool_that_starts_too_late_does_not_run(
+        self, sample: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """ordo may be gone before the child asks to go with it."""
+        monkeypatch.setattr(os, "getpid", lambda: -1)
+        result = run_tool("echo", ["rodou"], source=sample, limits=LIMITS)
+        assert result.stdout == b""
+        assert result.exit_code != 0
+
+    def test_a_kernel_that_refuses_does_not_stop_the_reading(
+        self, sample: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(sandbox, "_PR_SET_PDEATHSIG", 0x7FFFFFFF)
+        result = run_tool("cat", [INPUT], source=sample, limits=LIMITS)
+        assert result.stdout == b"conteudo original\n"
+
+    def test_a_thread_that_reads_reads_to_the_end(self, sample: Path) -> None:
+        """The kernel watches the thread that started the tool, not the process.
+
+        The window reads outside the main thread, which is safe only because
+        that thread is still there, waiting, for as long as the tool runs.
+        """
+        script = "import time; time.sleep(0.5); print('fim')"
+        with ThreadPoolExecutor(4) as pool:
+            readings = [
+                pool.submit(run_tool, "python3", ["-I", "-c", script], source=sample, limits=LIMITS)
+                for _ in range(8)
+            ]
+        assert [reading.result().stdout for reading in readings] == [b"fim\n"] * 8
 
 
 class TestOutputCeiling:
