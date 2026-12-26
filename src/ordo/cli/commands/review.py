@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import typer
 from rich.prompt import Prompt
@@ -25,6 +26,7 @@ from ordo.cli.render import (
     say_trashed_instead,
     shorten,
     styled,
+    warn,
     warn_source_left,
     warn_undo_left,
     warn_undone_from_trash,
@@ -38,6 +40,7 @@ from ordo.pipeline.approval import (
     requeue_operation,
     stale_reason,
 )
+from ordo.pipeline.planner import may_delete_source, preview_operation
 from ordo.pipeline.undo import UndoResult, undo_operation
 from ordo.visible import one_line
 
@@ -374,7 +377,7 @@ def _list_queue(context: AppContext, queue: list[OperationRecord]) -> None:
 
 def _walk_queue(context: AppContext, queue: list[OperationRecord]) -> None:
     """Ask about each queued operation in turn, oldest first."""
-    approved = rejected = 0
+    approved = rejected = deleted = 0
 
     for record in queue:
         # Computed here rather than up front: working a long queue takes
@@ -382,6 +385,12 @@ def _walk_queue(context: AppContext, queue: list[OperationRecord]) -> None:
         stale = stale_reason(record, config=context.config)
         console.print()
         console.print(_explanation(record, stale=stale))
+        kept_at = _deleted_as_duplicate_of(context, record) if stale is None else None
+        if kept_at is not None:
+            warn(
+                f"the same file is already at {shorten(kept_at)}, "
+                "so approving deletes this one for good."
+            )
 
         answer = _ask(stale=stale)
         if answer == "q":
@@ -392,12 +401,26 @@ def _walk_queue(context: AppContext, queue: list[OperationRecord]) -> None:
         if answer == "a":
             result = approve_operation(record, journal=context.journal, config=context.config)
             approved += _report(result)
+            deleted += result.deleted
         else:
             result = reject_operation(record, journal=context.journal)
             rejected += _report(result)
 
     remaining = context.journal.count_by_state().get("awaiting_approval", 0)
-    _summarize(remaining, approved=approved, rejected=rejected)
+    _summarize(remaining, approved=approved, rejected=rejected, deleted=deleted)
+
+
+def _deleted_as_duplicate_of(context: AppContext, record: OperationRecord) -> Path | None:
+    """The identical file because of which approving deletes this one, if there is one."""
+    if context.config.safety.duplicate_disposal != "unlink":
+        return None
+    try:
+        preview = preview_operation(record)
+    except (OrdoError, OSError):  # Approving says what is wrong.
+        return None
+    if preview.state == "in_place" or not may_delete_source(record, preview.final_path):
+        return None
+    return preview.final_path
 
 
 def _ask(*, stale: str | None) -> str:
@@ -463,6 +486,8 @@ def _report(result: ApprovalResult) -> int:
             warn_source_left(result.left_at)
         if result.trashed_instead:
             say_trashed_instead()
+        if result.deleted:
+            console.print("This file was deleted for good, so `ordo undo` cannot bring it back.")
     elif result.outcome == "in_place":
         console.print(
             styled(
@@ -495,9 +520,10 @@ def _report(result: ApprovalResult) -> int:
     return int(result.settled)
 
 
-def _summarize(remaining: int, *, approved: int, rejected: int) -> None:
+def _summarize(remaining: int, *, approved: int, rejected: int, deleted: int) -> None:
     console.print(f"\n{approved} approved, {rejected} rejected, {remaining} left in the queue.")
-    if approved:
-        console.print(Text("Everything approved is reversible with `ordo undo`.", style="dim"))
+    if approved > deleted:
+        what = "Everything else approved" if deleted else "Everything approved"
+        console.print(Text(f"{what} is reversible with `ordo undo`.", style="dim"))
     if remaining:
         console.print(Text("Run `ordo review` again to pick up where you left off.", style="dim"))

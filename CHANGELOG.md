@@ -295,6 +295,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`ordo review` says when approving deletes a file for good.** With
+  `duplicate_disposal = "unlink"`, a duplicate on the same device was deleted
+  without a word before the question, and the last line said that everything
+  could be undone. Now ordo says it before it asks, says it again once the file
+  is deleted, and promises `ordo undo` only for the rest. With `"trash"`, what
+  it prints is the same as before.
+  ([#94](https://github.com/Gabrielbprado/ordo/issues/94))
 - **The only copy of a file no longer goes to the trash as a duplicate of itself.**
   If the destination was the folder of the file itself, seen through an overlay
   or an `sshfs` mount, ordo said `moved` or `de-duplicated` and the trash held

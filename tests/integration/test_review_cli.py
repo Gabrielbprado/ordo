@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -21,6 +21,7 @@ from typer.testing import CliRunner
 from ordo.cli.commands import review
 from ordo.cli.main import app
 from ordo.journal.store import Journal
+from ordo.safety.forbidden import FORBIDDEN_PREFIXES
 
 runner = CliRunner()
 
@@ -389,6 +390,123 @@ class TestWalkingTheQueue:
         queue_one(home)
 
         assert "ordo undo" in invoke("review", keys="a\n")
+
+
+WARNING = "so approving deletes this one for good"
+DELETED = "This file was deleted for good, so `ordo undo` cannot bring it back."
+#: The last line when everything can be undone.
+REVERSIBLE = "\nEverything approved is reversible with `ordo undo`.\n"
+
+
+class TestDuplicates:
+    """Two files with one content and, once they are renamed, one name."""
+
+    @pytest.fixture
+    def queued(self, home: Path) -> Callable[[str], tuple[Path, Path]]:
+        def queue(disposal: str) -> tuple[Path, Path]:
+            assisted(home)
+            config = home / ".config" / "ordo" / "config.toml"
+            text = config.read_text(encoding="utf-8")
+            old = 'duplicate_disposal = "trash"'
+            assert old in text
+            config.write_text(text.replace(old, f'duplicate_disposal = "{disposal}"'), "utf-8")
+            files = download(home, "a (1).png"), download(home, "a 1.png")
+            invoke("scan", str(home / "Downloads"), "--apply")
+            return files
+
+        return queue
+
+    def test_it_says_that_a_duplicate_is_deleted_before_it_asks(
+        self, queued: Callable[[str], tuple[Path, Path]]
+    ) -> None:
+        first, second = queued("unlink")
+
+        output = invoke("review", keys="a\na\n")
+
+        about_the_first, about_the_second = output.split("operation #2")
+        assert WARNING not in about_the_first, "nothing was there yet"
+        warned, asked = about_the_second.index(WARNING), about_the_second.index("[a]pprove")
+        assert warned < asked < about_the_second.index(DELETED)
+        assert output.count(DELETED) == 1
+        assert "\nEverything else approved is reversible with `ordo undo`.\n" in output
+        assert not first.exists()
+        assert not second.exists()
+        assert "ordo kept no copy" in invoke_failing("undo", "2")
+        invoke("undo", "1")
+        assert first.read_text(encoding="utf-8") == "imagem"
+
+    def test_nothing_is_promised_if_everything_was_deleted(
+        self, queued: Callable[[str], tuple[Path, Path]]
+    ) -> None:
+        queued("unlink")
+        assert DELETED not in invoke("review", "--approve", "1")
+
+        output = invoke("review", keys="a\n")
+
+        assert DELETED in output
+        assert "is reversible" not in output
+
+    def test_a_duplicate_that_is_not_approved_stays(
+        self, queued: Callable[[str], tuple[Path, Path]]
+    ) -> None:
+        _, second = queued("unlink")
+        invoke("review", "--approve", "1")
+
+        output = invoke("review", keys="s\n")
+
+        assert WARNING in output
+        assert DELETED not in output
+        assert second.exists()
+
+    def test_approving_by_id_says_that_it_was_deleted(
+        self, queued: Callable[[str], tuple[Path, Path]]
+    ) -> None:
+        _, second = queued("unlink")
+        invoke("review", "--approve", "1")
+
+        assert DELETED in invoke("review", "--approve", "2")
+
+        assert not second.exists()
+
+    def test_nothing_is_said_about_deleting_if_it_goes_to_the_trash(
+        self, queued: Callable[[str], tuple[Path, Path]]
+    ) -> None:
+        _, second = queued("trash")
+
+        output = invoke("review", keys="a\na\n")
+
+        assert "deleted" not in output
+        assert "deletes" not in output
+        assert "warning" not in output
+        assert output.endswith(REVERSIBLE)
+        invoke("undo", "2")
+        assert second.read_text(encoding="utf-8") == "imagem"
+
+    @pytest.mark.parametrize("by_id", [False, True])
+    def test_a_duplicate_on_another_device_is_not_deleted(
+        self,
+        *,
+        home: Path,
+        other_fs: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        queued: Callable[[str], tuple[Path, Path]],
+        by_id: bool,
+    ) -> None:
+        # That device is under /dev, where ordo refuses to put anything.
+        allowed = tuple(prefix for prefix in FORBIDDEN_PREFIXES if str(prefix) != "/dev")
+        monkeypatch.setattr("ordo.safety.forbidden.FORBIDDEN_PREFIXES", allowed)
+        (home / "Documents").symlink_to(other_fs)
+        _, second = queued("unlink")
+        invoke("review", "--approve", "1")
+
+        output = invoke("review", "--approve", "2") if by_id else invoke("review", keys="a\n")
+
+        assert WARNING not in output
+        assert DELETED not in output
+        assert "This file went to the trash instead of being deleted" in output
+        assert by_id or output.endswith(REVERSIBLE)
+        invoke("undo", "2")
+        assert second.read_text(encoding="utf-8") == "imagem"
 
 
 class TestDoctorAndPurge:

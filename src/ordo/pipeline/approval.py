@@ -68,6 +68,8 @@ class ApprovalResult:
     left_at: Path | None = None
     #: As in `ExecutionResult`.
     trashed_instead: bool = False
+    #: The file was a duplicate and was deleted for good, so undo cannot help.
+    deleted: bool = False
     refusal: str | None = None
 
     @property
@@ -284,6 +286,7 @@ def _carry_out(record: OperationRecord, *, journal: Journal, config: Config) -> 
         deduplicated=result.deduplicated,
         left_at=record.source_path if result.source_left else None,
         trashed_instead=result.trashed_instead,
+        deleted=result.deduplicated and result.record.trash_path is None,
     )
 
 
