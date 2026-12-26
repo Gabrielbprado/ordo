@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Open the window from the applications menu.** `ordo gui --add-to-menu` creates
+  the shortcut, and only then; `--remove-from-menu` takes it out. A file with the
+  same name that ordo did not create is left alone. Opened from the menu, a window
+  says what is wrong with the configuration, as the terminal does.
+
+## [0.1.0.dev6] - 2026-12-26
+
+### Added
+
 - **Filesystem safety core.** `resolve_safe_destination` is the single funnel
   every write passes through: an allow-list derived from declared destinations,
   a hard-coded list of forbidden zones, and a validate/transform split so a
@@ -229,10 +238,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only when it was proposed — including in `ordo export`.
 - **Python 3.14.** Nothing had to change for it: the suite, `ruff` and
   `mypy --strict` pass under 3.14 as they stand, so the classifier now says so.
-- **A benchmark for sorting documents by content.** 120 templates write invented
+- **A benchmark for sorting documents by content.** 300 templates write invented
   documents in Portuguese and English, and `python -m bench.score` prints how many a
   classifier files correctly, files in the wrong folder and leaves in triage, each on its
-  own. Two thirds of them are held out, so a classifier is not tuned on what it is scored
+  own. All but 40 of them are held out, so a classifier is not tuned on what it is scored
   on. Synthetic scores are not real-world accuracy. Development tooling: it is not part
   of the installed package. ([#3](https://github.com/Gabrielbprado/ordo/issues/3))
 - **Common documents are filed by the words in them, with no model.** Bills,
@@ -242,8 +251,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ordo looks for phrases it knows, and when they settle nothing it weighs every word on
   the page, with weights that come in the package, unless the page has fewer than 20
   words. The same weights can leave in triage what only looks like a bill, an identity
-  document or a manual. Receipts are not filed by their words: they wait in triage, because an unpaid bill filed as a receipt is a forgotten
-  bill. A rule of yours or the model can still file them.
+  document or a manual. Receipts are not filed by their words: they wait in triage,
+  because an unpaid bill filed as a receipt is a forgotten bill. A rule of yours or
+  the model can still file them.
   `ordo explain` names the words that decided. `ordo init` now suggests a category for
   books and articles, `leitura`; an earlier configuration needs it added by hand, see
   [CONFIG.md](CONFIG.md#which-categories-work-without-a-model). In `auto` mode, files
@@ -251,8 +261,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `[classify] enabled = false`, on this machine only, and a scanned PDF goes
   through OCR, which can take up to `[extract] timeout_seconds`. Set
   `[extract] enabled = false` to go by rules alone. At a terminal, `ordo scan`
-  shows which file it is reading and says when it is a scanned one; the window
-  says so too. `ordo doctor` tells you when `tesseract` is missing.
+  shows which file it is reading and says when it is a scanned one; `ordo run`
+  and the window say so too, `ordo run` with the name of the file. `ordo doctor`
+  tells you when `tesseract` is missing.
   ([#4](https://github.com/Gabrielbprado/ordo/issues/4))
 - **`ordo gui` shows the plan in a window.** Pick a folder and see what `ordo
   scan` would do with each file: its new name, where it would go and why. It
@@ -272,10 +283,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the selected one back with the same checks as `ordo undo`: a file that
   changed or is gone is left alone, and a name that was taken meanwhile is not
   overwritten. A line with nothing to undo says why.
-- **Open the window from the applications menu.** `ordo gui --add-to-menu` creates
-  the shortcut, and only then; `--remove-from-menu` takes it out. A file with the
-  same name that ordo did not create is left alone. Opened from the menu, a window
-  says what is wrong with the configuration, as the terminal does.
 
 ### Changed
 

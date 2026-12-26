@@ -108,8 +108,8 @@ sudo apt install poppler-utils tesseract-ocr tesseract-ocr-por     # Debian/Ubun
 sudo dnf install poppler-utils tesseract tesseract-langpack-por    # Fedora
 ```
 
-Um PDF digitalizado pode levar até 10 segundos, e o `ordo scan` mostra qual
-arquivo está lendo. Para não ler PDFs digitalizados, ponha
+Um PDF digitalizado pode levar até 10 segundos, e o `ordo scan` e o `ordo run`
+mostram qual arquivo estão lendo. Para não ler PDFs digitalizados, ponha
 `disabled_extractors = ["ocr"]` em `[extract]` na configuração.
 
 Depois, quando você confiar:
