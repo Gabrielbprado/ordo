@@ -62,6 +62,12 @@ def files(data: Path) -> set[Path]:
     return {path.relative_to(data) for path in data.rglob("*") if not path.is_dir()}
 
 
+def identity(path: Path) -> tuple[int, ...]:
+    """What changing or replacing a file changes, and only reading it does not."""
+    found = path.lstat()
+    return found.st_ino, found.st_mode, found.st_size, found.st_mtime_ns
+
+
 def value(data: Path, key: str) -> str:
     lines = (data / ENTRY).read_text(encoding="utf-8").splitlines()
     (found,) = [line for line in lines if line.startswith(f"{key}=")]
@@ -114,6 +120,38 @@ def test_the_history_of_the_environment_is_kept(
     assert f'"--state-dir" "{tmp_path}/state"' in value(data, "Exec")
 
 
+def test_a_relative_place_does_not_depend_on_the_folder_the_menu_starts_in(
+    data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    said("--config", "other.toml", "--state-dir", "state", "gui", "--add-to-menu")
+
+    assert f'"--config" "{tmp_path}/other.toml" "--state-dir" "{tmp_path}/state"' in value(
+        data, "Exec"
+    )
+
+
+@pytest.mark.parametrize(
+    ("variable", "option"),
+    [
+        ("XDG_CONFIG_HOME", '"--config" "{}/ordo/config.toml"'),
+        ("XDG_DATA_HOME", '"--state-dir" "{}/ordo"'),
+    ],
+)
+def test_a_folder_that_only_the_terminal_knows_is_kept(
+    data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str, option: str
+) -> None:
+    other = tmp_path / "other"
+    monkeypatch.setenv(variable, str(other))
+
+    said("gui", "--add-to-menu")
+
+    where = other if variable == "XDG_DATA_HOME" else data
+    program = f'"{tmp_path}/bin/ordo"'
+    assert value(where, "Exec") == f'{program} {option.format(other)} "gui" "--from-menu"'
+
+
 @pytest.mark.parametrize("place", [ENTRY, ICON])
 @pytest.mark.parametrize("kind", ["file", "link", "broken link", "folder"])
 def test_what_ordo_did_not_create_is_left_alone(
@@ -131,7 +169,7 @@ def test_what_ordo_did_not_create_is_left_alone(
         path.symlink_to(target)
         if kind == "link":
             target.write_text("X-Ordo-Shortcut=true", encoding="utf-8")
-    before = path.lstat()
+    before = identity(path)
 
     refused = said("gui", "--add-to-menu", code=1)
 
@@ -142,7 +180,7 @@ def test_what_ordo_did_not_create_is_left_alone(
 
     assert "was not created by ordo" in left
     assert "removed" not in left
-    assert path.lstat() == before
+    assert identity(path) == before
     if kind == "file":
         assert path.read_text(encoding="utf-8") == "mine"
     assert target.exists() == (kind == "link")
@@ -208,6 +246,14 @@ def test_a_write_that_fails_leaves_no_temporary_file(
     assert (data / ENTRY).read_bytes() == before
 
 
+def test_an_option_with_a_line_break_is_refused(data: Path, tmp_path: Path) -> None:
+    """It would start another line of the entry, which could be another key."""
+    with pytest.raises(FileSystemError, match="cannot start"):
+        add_to_menu(tmp_path / "bin" / "ordo", ["--config", "/x/a\nExec=other"])
+
+    assert not files(data)
+
+
 @pytest.mark.parametrize("name", ["a=b", "a\nb", "a\udce9b"])
 def test_a_path_the_menu_cannot_start_is_refused(data: Path, tmp_path: Path, name: str) -> None:
     with pytest.raises(FileSystemError, match="cannot start"):
@@ -225,6 +271,30 @@ def test_another_program_is_never_added(
 
     assert "cannot tell where ordo is installed" in said("gui", "--add-to-menu", code=1)
     assert not files(data)
+
+
+def test_a_program_that_cannot_be_started_is_never_added(
+    data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "bin" / "ordo").chmod(0o644)
+    monkeypatch.setattr("sys.executable", str(tmp_path / "python"))
+
+    assert "cannot tell where ordo is installed" in said("gui", "--add-to-menu", code=1)
+    assert not files(data)
+
+
+def test_the_link_that_an_update_keeps_is_the_one_added(
+    data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`pipx` and `uv` make the link point somewhere else when they update ordo."""
+    link = tmp_path / "home" / ".local" / "bin" / "ordo"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(tmp_path / "bin" / "ordo")
+    monkeypatch.setattr("sys.argv", [str(link)])
+
+    said("gui", "--add-to-menu")
+
+    assert value(data, "TryExec") == str(link)
 
 
 #: Every character that means something to a menu, and some that do not.

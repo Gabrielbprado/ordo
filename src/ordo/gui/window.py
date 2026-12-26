@@ -60,7 +60,7 @@ from ordo.cli.render import console, shorten, warn
 from ordo.errors import ConfigError, OrdoError
 from ordo.gui.history import History, HistoryRow, Undone, read_history, undo
 from ordo.gui.history_view import HistoryView
-from ordo.gui.menu import APP_ID
+from ordo.gui.menu import APP_ID, is_in_menu
 from ordo.gui.plan import PlanRow, PlanSummary, in_use, plain, plan_folder, words
 from ordo.gui.platform import choose_platform
 from ordo.gui.settle import Settled, settle
@@ -716,7 +716,10 @@ def create_application(platform: str) -> QApplication:
     then be in another language than the rest of the text around them.
     """
     before = locale.setlocale(locale.LC_ALL)
-    QApplication.setDesktopFileName(APP_ID)  # has the icon, if ordo is in the menu
+    if is_in_menu():
+        # Has the icon.  Without the entry, the desktop refuses the name, and Qt
+        # says so in the terminal.
+        QApplication.setDesktopFileName(APP_ID)
     app = QApplication(["ordo", "-platform", platform])
     locale.setlocale(locale.LC_ALL, before)
     return app

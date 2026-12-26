@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +44,7 @@ from ordo.extract.runner import ExtractionOutcome
 from ordo.gui import history as history_module
 from ordo.gui import plan
 from ordo.gui import window as window_module
-from ordo.gui.menu import APP_ID
+from ordo.gui.menu import APP_ID, add_to_menu
 from ordo.gui.settle import settle
 from ordo.gui.window import PlanWindow, create_application
 from ordo.journal.store import Journal
@@ -1612,28 +1613,38 @@ def opened(first: str) -> subprocess.Popen[str]:
     )
 
 
+@contextmanager
+def reading_messages(qt: QApplication) -> Iterator[list[tuple[str, str]]]:
+    """Close every message box that opens meanwhile, and keep what it said."""
+    texts: list[tuple[str, str]] = []
+    formats: list[Qt.TextFormat] = []
+
+    def read_and_close() -> None:
+        for box in qt.topLevelWidgets():
+            if isinstance(box, QMessageBox) and box.isVisible():
+                texts.append((box.text(), box.informativeText()))
+                formats.append(box.textFormat())
+                box.close()
+
+    timer = QTimer()
+    timer.timeout.connect(read_and_close)
+    timer.start(20)
+    try:
+        yield texts
+    finally:
+        timer.stop()
+    # Here, because an assertion inside the timer would leave the box open for good.
+    assert formats == [Qt.TextFormat.PlainText] * len(texts)
+
+
 class TestOpenedFromTheMenu:
     """There is no terminal to read an error in, so a window shows it."""
 
     @staticmethod
     def said(qt: QApplication) -> tuple[str, str]:
-        """Open it, and close the message that comes instead of the window."""
-        texts: list[tuple[str, str]] = []
-
-        def read_and_close() -> None:
-            for box in qt.topLevelWidgets():
-                if isinstance(box, QMessageBox) and box.isVisible():
-                    texts.append((box.text(), box.informativeText()))
-                    assert box.textFormat() == Qt.TextFormat.PlainText
-                    box.close()
-
-        timer = QTimer()
-        timer.timeout.connect(read_and_close)
-        timer.start(20)
-        try:
+        """Open it, and read the message that comes instead of the window."""
+        with reading_messages(qt) as texts:
             result = CliRunner().invoke(app, ["gui", "--from-menu"])
-        finally:
-            timer.stop()
         assert result.exit_code == 1
         assert isinstance(result.exception, OrdoError)  # which the terminal gets too
         (text,) = texts
@@ -1662,8 +1673,30 @@ class TestOpenedFromTheMenu:
         assert "mode" in advice
         assert tree(folder) == before
 
-    def test_the_desktop_finds_the_icon_by_the_name_of_the_shortcut(self, qt: QApplication) -> None:
-        assert qt.desktopFileName() == APP_ID
+    def test_what_a_terminal_would_obey_is_spelled_out(self, qt: QApplication) -> None:
+        with reading_messages(qt) as texts:
+            window_module.show_problem("what", "a \x1b[31mred\x1b[0m name\nand a line")
+
+        ((_, advice),) = texts
+        assert "\x1b" not in advice
+        assert "red" in advice
+        assert advice.endswith("\nand a line")
+
+    @pytest.mark.parametrize("shortcut", ["none", "ours", "theirs"])
+    def test_the_desktop_is_told_the_name_of_a_shortcut_that_exists(
+        self, home: Path, shortcut: str
+    ) -> None:
+        """It finds the icon by that name, and refuses one that it does not know."""
+        if shortcut != "none":
+            entry, _ = add_to_menu(Path("/bin/sh"), [])
+            if shortcut == "theirs":
+                entry.write_text("[Desktop Entry]", encoding="utf-8")
+        name = "sys.modules['PySide6.QtGui'].QGuiApplication.desktopFileName()"
+        with opened(f"print('name:', {name}, flush=True); shown.close()") as program:
+            out, err = program.communicate(timeout=60)
+        assert program.returncode == 0, out + err
+        assert (f"name: {APP_ID}\n" in out) == (shortcut == "ours"), out + err
+        assert "name: " in out
 
 
 class TestTheProgram:

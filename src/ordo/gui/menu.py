@@ -20,7 +20,7 @@ from ordo.errors import FileSystemError, OrdoError
 from ordo.safety.fsops import open_regular_file
 from ordo.visible import one_line
 
-__all__ = ["APP_ID", "add_to_menu", "remove_from_menu", "this_program"]
+__all__ = ["APP_ID", "add_to_menu", "is_in_menu", "remove_from_menu", "this_program"]
 
 #: The name of both files.  The window tells the desktop the same one, which is
 #: how the desktop finds the icon for it on Wayland.
@@ -79,6 +79,12 @@ def remove_from_menu() -> tuple[list[Path], list[Path]]:
             raise FileSystemError(msg) from exc
         removed.append(path)
     return removed, left
+
+
+def is_in_menu() -> bool:
+    """Whether the entry is there, and from ordo."""
+    entry, _ = _places()
+    return _is_ours(entry)
 
 
 def this_program() -> Path:

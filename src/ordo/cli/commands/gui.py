@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import suppress
 from importlib import import_module
+from pathlib import Path
 from types import ModuleType
 
 import typer
@@ -11,7 +12,6 @@ import typer
 from ordo import SOURCE
 from ordo.cli.context import AppContext
 from ordo.cli.render import console, error, shorten, warn
-from ordo.config.defaults import default_config_path, default_state_dir
 from ordo.errors import NoWindowError, OrdoError
 from ordo.gui.menu import add_to_menu, remove_from_menu, this_program
 from ordo.gui.platform import missing_library
@@ -101,12 +101,15 @@ def _unusual_places(context: AppContext) -> list[str]:
     """Where the configuration and the history are, unless the menu finds them by itself.
 
     Otherwise the shortcut would open the window with other rules, or record its
-    moves in another history.
+    moves in another history.  The menu may not have the variables of this terminal,
+    `XDG_CONFIG_HOME` and `XDG_DATA_HOME` included, so only the places that need
+    none of them count as usual.
     """
+    home = Path.home()
     options: list[str] = []
-    if context.config_path != default_config_path():
+    if context.config_path != home / ".config" / "ordo" / "config.toml":
         options += ["--config", str(context.config_path.absolute())]
-    if context.state_dir != default_state_dir():
+    if context.state_dir != home / ".local" / "share" / "ordo":
         options += ["--state-dir", str(context.state_dir.absolute())]
     return options
 
