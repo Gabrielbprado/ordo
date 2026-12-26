@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -266,11 +267,28 @@ def _put_where_nothing_is(path: Path, temporary: Path) -> None:
         except OSError as exc:
             if exc.errno not in CANNOT_LINK:
                 raise
-            path.touch(exist_ok=False)  # takes the name, where files have only one
-            temporary.replace(path)
+            with path.open("xb") as file:  # takes the name, where files have only one
+                taken = os.fstat(file.fileno())
+            try:
+                temporary.replace(path)
+            except BaseException:
+                _give_back(path, taken)
+                raise
     except FileExistsError as exc:
         msg = f"{path} already exists, and it was left as it is"
         raise ConfigExistsError(msg) from exc
+
+
+def _give_back(path: Path, taken: os.stat_result) -> None:
+    """Delete the empty file that took the name `path`, if it is still that one, and empty."""
+    with suppress(OSError):  # what went wrong before this is what matters
+        now = path.lstat()
+        if (
+            os.path.samestat(now, taken)
+            and now.st_size == 0
+            and now.st_mtime_ns == taken.st_mtime_ns  # a new file can get the same number
+        ):
+            path.unlink()
 
 
 def _choose_categories(

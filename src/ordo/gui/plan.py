@@ -26,22 +26,31 @@ from ordo.cli.commands.organize import (
 from ordo.cli.render import shorten, source_label
 from ordo.config.loader import load_config
 from ordo.config.models import Config
-from ordo.errors import FileSystemError, HandledElsewhereError, OrdoError
+from ordo.errors import (
+    ConfigError,
+    FileSystemError,
+    HandledElsewhereError,
+    JournalError,
+    OrdoError,
+)
 from ordo.journal.store import Journal, PlannedOperation
 from ordo.pipeline.decision import Decision
 from ordo.pipeline.planner import PreviewOutcome, may_delete_source
 from ordo.pipeline.router import SkipReason
 from ordo.privacy.retention import enforce_retention
 from ordo.safety.firefox import listed_once
-from ordo.visible import one_line
+from ordo.visible import one_line, printable
 
 __all__ = [
     "DELETED_FOR_GOOD",
+    "DELETED_NOW",
     "PlanRow",
     "PlanSummary",
+    "explain",
     "in_use",
     "plain",
     "plan_folder",
+    "warns_of_deleting",
     "words",
 ]
 
@@ -57,6 +66,9 @@ DELETED_FOR_GOOD = (
     "If the same file is already at the destination by then, on the same device, "
     "Approve deletes this one for good."
 )
+
+#: The same, when the file was there already as the plan was made.
+DELETED_NOW = "The same file is already there, so Approve deletes this one for good."
 
 #: What a state means, for the ones whose name does not say why.
 _STATE_REASONS = {
@@ -76,9 +88,34 @@ def words(code: str) -> str:
     return code.replace("_", " ")
 
 
-def in_use(exc: sqlite3.OperationalError) -> bool:
+def _error_code(exc: BaseException | None) -> int | None:
+    """The error of SQLite: the low byte is the error, the rest which kind of it."""
+    code: int | None = getattr(exc, "sqlite_errorcode", None)
+    return None if code is None else code & 0xFF
+
+
+def in_use(exc: Exception) -> bool:
     """Whether another program kept the history locked for too long."""
-    return exc.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY
+    return _error_code(exc) == sqlite3.SQLITE_BUSY
+
+
+def explain(exc: Exception, journal_path: Path) -> str:
+    """What went wrong, for the person, or nothing if it is a mistake in ordo."""
+    if isinstance(exc, ConfigError):
+        return printable(str(exc))  # laid out in lines by ordo itself
+    code = _error_code(exc.__cause__ if isinstance(exc, JournalError) else exc)
+    if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+        return (
+            "The history of ordo is damaged, so ordo could not finish. It is the file "
+            f"{plain(shorten(journal_path))}."
+        )
+    if code == sqlite3.SQLITE_READONLY:
+        return (
+            "ordo is not allowed to write to its history, so it could not finish. Check the "
+            f"permissions of the folder {plain(shorten(journal_path.parent))} "
+            "and of the files in it."
+        )
+    return plain(str(exc)) if isinstance(exc, (OrdoError, OSError)) else ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,7 +135,8 @@ class PlanRow:
     hint: str = ""
     #: The move the person can approve or reject, if there is one.
     operation: PlannedOperation | None = None
-    #: That Approve may delete this file for good, if it may.
+    #: What to know before approving, such as that it may delete this file for good.
+    #: A move with one is only approved by itself: see `ordo.gui.group`.
     warning: str = ""
 
     def rejected(self) -> PlanRow:
@@ -249,8 +287,13 @@ def _warning(preview: PreviewOutcome, operation: PlannedOperation, config: Confi
     if preview.state == "in_place" or config.safety.duplicate_disposal != "unlink":
         return ""
     if _already_there(preview) and may_delete_source(operation, preview.final_path):
-        return "The same file is already there, so Approve deletes this one for good."
+        return DELETED_NOW
     return DELETED_FOR_GOOD
+
+
+def warns_of_deleting(row: PlanRow) -> bool:
+    """Whether the person was told that Approve may delete this file for good."""
+    return DELETED_FOR_GOOD in row.warning or DELETED_NOW in row.warning
 
 
 def _already_there(preview: PreviewOutcome) -> bool:

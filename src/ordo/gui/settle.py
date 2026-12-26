@@ -8,6 +8,8 @@ for what happened, without Qt.
 
 from __future__ import annotations
 
+import os
+import sqlite3
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -15,12 +17,21 @@ from ordo.cli.commands.organize import folder_for
 from ordo.cli.render import shorten
 from ordo.config.loader import load_config
 from ordo.config.models import Config
-from ordo.gui.plan import DELETED_FOR_GOOD, PlanRow, plain
+from ordo.errors import ConfigError
+from ordo.gui.plan import (
+    DELETED_FOR_GOOD,
+    DELETED_NOW,
+    PlanRow,
+    explain,
+    in_use,
+    plain,
+    warns_of_deleting,
+)
 from ordo.journal.store import Journal, PlannedOperation
 from ordo.pipeline.approval import ApprovalResult, approve_plan, reject_plan
 from ordo.pipeline.router import may_still_change
 
-__all__ = ["Settled", "settle"]
+__all__ = ["Settled", "not_settled", "settle"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +40,9 @@ class Settled:
 
     row: PlanRow
     message: str
+    #: What to know besides that it was done, for a list of the files it is true of.
+    note: str = ""
+    trashed: bool = False
 
 
 def settle(row: PlanRow, *, approve: bool, config_path: Path, journal_path: Path) -> Settled:
@@ -41,7 +55,7 @@ def settle(row: PlanRow, *, approve: bool, config_path: Path, journal_path: Path
     if operation is None:
         return Settled(row, row.hint)
     config = load_config(config_path)
-    if approve and config.safety.duplicate_disposal == "unlink" and not row.warning:
+    if approve and config.safety.duplicate_disposal == "unlink" and not warns_of_deleting(row):
         return _not_warned(row)
     with Journal(journal_path) as journal:
         if not approve:
@@ -55,10 +69,32 @@ def settle(row: PlanRow, *, approve: bool, config_path: Path, journal_path: Path
     return _settled(row, operation, result, config)
 
 
+def not_settled(row: PlanRow, exc: Exception, *, approve: bool, journal_path: Path) -> str:
+    """What to say when `settle` ended in `exc`, or nothing if it is a mistake in ordo."""
+    if in_use(exc):
+        return f"{row.name}: another program is using the history of ordo, so " + (
+            "ordo could not finish. The file may have been moved already. Run ordo doctor "
+            "in the terminal to find out."
+            if approve
+            else "your answer was not saved. Try again in a moment."
+        )
+    known = explain(exc, journal_path)
+    if not known or isinstance(exc, ConfigError):
+        return known
+    if isinstance(exc, sqlite3.Error) and row.operation is not None:
+        # SQLite itself failed, which can happen after the move too.
+        here = os.path.lexists(row.operation.source_path)
+        known += (
+            " The file is still where it was." if here else " The file may have been moved already."
+        )
+    return f"{row.name}: {known}"
+
+
 def _settled(
     row: PlanRow, operation: PlannedOperation, result: ApprovalResult, config: Config
 ) -> Settled:
     if result.outcome == "rejected":
+        note = ""
         message = (
             f"Rejected. {row.name} stays where it is, and ordo remembers this until the "
             "file or its destination changes."
@@ -67,7 +103,8 @@ def _settled(
             message += (
                 " Your configuration is in auto mode, where ordo scan --apply moves it anyway."
             )
-        return Settled(row.rejected(), message)
+            note = "Your configuration is in auto mode, where ordo scan --apply moves these anyway"
+        return Settled(row.rejected(), message, note)
     if result.final_path is None:
         # What the file is called comes first in the sentence, so not again here.
         reason = (result.refusal or "").replace(str(operation.source_path), "it")
@@ -102,12 +139,15 @@ def _settled(
             "The same file was already there, so this one was deleted, as your configuration says."
         )
         message = f"{row.name}: {hint}"
+    note = ""
     if result.left_at is not None:
-        message += (
-            " Another program changed the original or may still be writing to it, so there is "
-            f"still a file at {plain(shorten(result.left_at))}."
+        note = (
+            "Another program changed the original or may still be writing to it, so there is "
+            f"still a file at {plain(shorten(result.left_at))}"
         )
-    return Settled(replace(row, state="moved", hint=hint), message)
+        message += f" {note}."
+    trashed = result.deduplicated and not result.deleted
+    return Settled(replace(row, state="moved", hint=hint), message, note, trashed)
 
 
 def _not_warned(row: PlanRow) -> Settled:
@@ -137,7 +177,7 @@ def _not_moved(row: PlanRow, reason: str) -> Settled:
             state="not moved",
             reason=reason,
             hint="Approve tries again. For a new plan, choose the folder again.",
-            warning=DELETED_FOR_GOOD if row.warning else "",
+            warning=row.warning.replace(DELETED_NOW, DELETED_FOR_GOOD),
         ),
         f"{row.name} was not moved: {reason}",
     )
