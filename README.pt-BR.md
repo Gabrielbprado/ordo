@@ -30,16 +30,17 @@ falta da fase 5.
 
 - **Nada é sobrescrito.** Colisão de nome ganha sufixo incremental; conteúdo
   idêntico é deduplicado em vez de copiado.
-- **A única cópia de um arquivo nunca é apagada.** Uma cópia repetida vai para a
-  lixeira XDG, então o seu gerenciador de arquivos consegue restaurar. Quando um
-  arquivo vai para outro disco, o original só sai depois de a cópia ser
-  conferida. Se você configurar `duplicate_disposal = "unlink"`, as cópias
-  repetidas são apagadas de vez.
+- **Nada é removido antes de o conteúdo ser encontrado no destino.** Uma cópia
+  repetida vai para a lixeira XDG, então o seu gerenciador de arquivos consegue
+  restaurar. Quando um arquivo vai para outro disco, o original só sai depois de a
+  cópia ser conferida. Se você configurar `duplicate_disposal = "unlink"`, as
+  cópias repetidas são apagadas de vez e o `ordo undo` não consegue trazê-las de
+  volta. Não use isso se uma pasta for espelho ou vista de rede de outra.
 - **Toda escrita passa por uma whitelist.** Caminhos fora das raízes
   configuradas, e uma lista de zonas proibidas hard-coded, são rejeitados antes
   de qualquer syscall tocar neles.
-- **Toda operação é registrada e reversível.** O `ordo undo` confere o hash do
-  arquivo antes de reverter.
+- **Toda operação é registrada e reversível**, menos a cópia repetida apagada com
+  `"unlink"`. O `ordo undo` confere o hash do arquivo antes de reverter.
 - **Modo shadow por padrão.** Na primeira execução o ordo só registra o que
   *faria*. Ele precisa merecer autonomia.
 - **Ele consegue perguntar antes de mover.** O modo assistido enfileira cada
