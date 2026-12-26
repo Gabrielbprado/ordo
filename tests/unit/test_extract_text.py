@@ -263,7 +263,8 @@ def _growth(work: Callable[[str], object], unit: str, end: str) -> float:
 
     A busy machine only ever makes a measurement too long.  So the two lengths
     take turns, each keeps its shortest time, and a result that is too much is
-    measured again, for up to a second, before it counts.
+    measured again, for up to a second, before it counts.  The short one comes
+    last and more often: a time too long there would hide what is looked for.
     """
 
     def spent(text: str) -> float:
@@ -272,12 +273,13 @@ def _growth(work: Callable[[str], object], unit: str, end: str) -> float:
         return time.process_time() - start
 
     short, long = unit * 3_000 + end, unit * 12_000 + end
-    shorts, longs = [spent(short)], [spent(long)]
+    shorts: list[float] = []
+    longs: list[float] = []
     while len(longs) < 3 or (
         min(longs) >= _TOO_MUCH * min(shorts) and sum(shorts) + sum(longs) < 1
     ):
-        shorts.append(spent(short))
         longs.append(spent(long))
+        shorts += [spent(short) for _ in range(4)]
     return min(longs) / min(shorts)
 
 
