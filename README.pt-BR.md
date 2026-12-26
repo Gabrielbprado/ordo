@@ -112,10 +112,11 @@ ordo stats                # qual camada está fazendo o trabalho
 
 Prefere uma janela? O `ordo gui` abre uma em que você escolhe a pasta e vê o
 mesmo plano do `ordo scan`: cada arquivo, o nome novo, para onde iria e por quê.
-Ela só mostra o plano: não há botão que mova um arquivo. Os textos dela estão em
-inglês. A janela é opcional e precisa do Qt, que a instalação normal não traz:
-com `pipx` no Ubuntu 24.04, o ordo ocupa 27 MB em disco sem a janela e 275 MB com
-ela.
+Você aprova ou recusa cada movimento ali, um por vez, e um arquivo só se move
+quando você aprova, em qualquer modo. Para desfazer, use o `ordo undo` no
+terminal. Os textos da janela estão em inglês. Ela é opcional e precisa do Qt,
+que a instalação normal não traz: com `pipx` no Ubuntu 24.04, o ordo ocupa 27 MB
+em disco sem a janela e 275 MB com ela.
 
 ```bash
 # --force põe a janela no ordo que você instalou acima; do zero, tire essa opção

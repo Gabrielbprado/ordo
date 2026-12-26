@@ -583,6 +583,7 @@ def safe_move(
                         _place,
                         source=source,
                         source_fd=source_fd,
+                        folder=destination.parent,
                         candidate=candidate,
                         dir_fd=dir_fd,
                         same_device=same_device,
@@ -813,6 +814,7 @@ def _place(
     *,
     source: Path,
     source_fd: int,
+    folder: Path,
     candidate: str,
     dir_fd: int,
     same_device: bool,
@@ -843,7 +845,7 @@ def _place(
             return None
         except OSError as exc:
             if exc.errno not in CANNOT_LINK:
-                msg = f"cannot link into place: {exc.strerror}"
+                msg = f"cannot write to the folder {folder}: {exc.strerror}"
                 raise FileSystemError(msg) from exc
             can_rename = exc.errno != errno.EXDEV
         else:

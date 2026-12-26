@@ -158,6 +158,9 @@ markers = [
 [tool.coverage.run]
 branch = true
 source = ["ordo"]
+# Nothing is left out unless somebody says so.  CI does, for the one file that
+# cannot be loaded without Qt, in the jobs that have none.
+omit = ["${ORDO_COVERAGE_OMIT-nothing}"]
 
 [tool.coverage.report]
 exclude_also = ["if TYPE_CHECKING:", "raise NotImplementedError", "@overload"]
@@ -165,3 +168,5 @@ exclude_also = ["if TYPE_CHECKING:", "raise NotImplementedError", "@overload"]
 # stop a regression, not to describe the target: raise it when the real number
 # moves up, never lower it to make a red run pass.
 fail_under = 90
+# Otherwise 89.5 is rounded up and passes.
+precision = 2

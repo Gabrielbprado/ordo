@@ -166,7 +166,7 @@ def scan(
 
 @app.command("gui")
 def gui(ctx: typer.Context) -> None:
-    """Open a window that shows the plan for a folder. It moves nothing."""
+    """Open a window to see the plan for a folder, and approve or reject each move."""
     raise typer.Exit(code=gui_command(ctx.obj))
 
 
