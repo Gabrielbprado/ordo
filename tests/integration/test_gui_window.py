@@ -885,7 +885,11 @@ class TestDeletingForGood:
         assert (downloads / planned[0]).exists()
         assert history() == {}
 
-        until(lambda: not window.approve.isDown())
+        # Qt clicks the button a moment after pressing it.
+        until(lambda: not window.approve.isDown() and not window.busy)
+        assert (downloads / planned[0]).exists()
+        assert history() == {}
+
         handle.resize(1040, 620)
         QApplication.processEvents()
         assert self.is_seen(window)
