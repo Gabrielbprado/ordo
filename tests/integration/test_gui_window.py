@@ -30,6 +30,8 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QPushButton, QW
 from ordo.cli.commands import organize
 from ordo.cli.context import AppContext
 from ordo.cli.main import app
+from ordo.extract.probe import probe_file
+from ordo.extract.runner import ExtractionOutcome
 from ordo.gui import plan
 from ordo.gui import window as window_module
 from ordo.gui.settle import settle
@@ -386,6 +388,25 @@ class TestWhileItWorks:
         assert window.busy
         assert window.status.text() == "Working out the plan: 0 of 9…"
         assert not window.choose.isEnabled()
+
+    def test_it_says_when_a_scan_is_being_read(
+        self, window: PlanWindow, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        go_on = threading.Event()
+
+        def ocr(path: Path, *, on_try: Callable[[str], None], **_: Any) -> ExtractionOutcome:
+            on_try("ocr")
+            assert go_on.wait(PATIENCE)
+            return ExtractionOutcome(probe_file(path), None, "a scan", (), None, 0)
+
+        monkeypatch.setattr("ordo.classify.layer.extract_text", ocr)
+        window.show_plan(invented(home))
+
+        until(lambda: "scanned document" in window.status.text())
+        go_on.set()
+
+        until(lambda: not window.busy)
+        assert "scanned document" not in window.status.text()
 
     def test_it_can_be_cancelled(self, window: PlanWindow, home: Path, slow: _SlowFiles) -> None:
         window.show_plan(invented(home))

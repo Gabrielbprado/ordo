@@ -135,7 +135,7 @@ warn_unreachable = true
 enable_error_code = ["redundant-expr", "possibly-undefined", "truthy-bool"]
 
 [[tool.mypy.overrides]]
-module = ["blake3.*", "PySide6.*"]
+module = ["blake3.*", "PySide6.*", "numpy.*", "sklearn.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

@@ -25,7 +25,8 @@ package, and the deadline is shared across every extractor the runner tries.
 So pages are done one at a time, the remaining budget is checked before each,
 and whatever was recognised before the clock ran out is returned rather than
 thrown away — a letterhead alone is usually enough to classify a document, and
-half an answer beats an exception here.
+half an answer beats an exception here.  Pages stop as soon as they hold as much
+text as the excerpt may, because the rest would be cut off anyway.
 """
 
 from __future__ import annotations
@@ -40,8 +41,10 @@ from ordo.extract.base import ExtractedText, ExtractLimits, FileProbe
 from ordo.extract.sandbox import INPUT, run_tool, tool_available
 from ordo.extract.text import decode_text
 
-__all__ = ["OCR_TOOL", "RASTER_TOOL", "TESSERACT_HINT", "OcrExtractor"]
+__all__ = ["OCR_NAME", "OCR_TOOL", "RASTER_TOOL", "TESSERACT_HINT", "OcrExtractor"]
 
+#: What this extractor is called in `[extract] disabled_extractors`.
+OCR_NAME = "ocr"
 OCR_TOOL = "tesseract"
 RASTER_TOOL = "pdftoppm"
 PDF_MEDIA_TYPE = "application/pdf"
@@ -69,12 +72,19 @@ _LONGEST_SIDE = "2000"
 #: something worth the rest of the budget.
 _PAGE_TIMEOUT_SECONDS = 20.0
 
+#: What is left of the time a file may take, for everything around the reading:
+#: starting ordo, deciding and writing the result down.
+_SPARE_SECONDS = 1.5
+
+#: With less than this left, a tool would only be started to be stopped.
+_LEAST_SECONDS = 0.5
+
 
 @dataclass(frozen=True, slots=True)
 class OcrExtractor:
     """Read a scanned PDF by rasterizing it and recognising the characters."""
 
-    name: str = "ocr"
+    name: str = OCR_NAME
     version: str = "1"
     extensions: frozenset[str] = frozenset({"pdf"})
     media_types: frozenset[str] = frozenset({PDF_MEDIA_TYPE})
@@ -91,14 +101,24 @@ class OcrExtractor:
                 msg = f"{tool} is not installed; {hint} to read scanned PDFs"
                 raise ExtractionError(msg)
 
-        deadline = time.monotonic() + limits.timeout_seconds
+        # Somebody who allows very little time still gets half of it for OCR.
+        allowed = max(limits.timeout_seconds - _SPARE_SECONDS, limits.timeout_seconds / 2)
+        deadline = time.monotonic() + allowed
         pages: list[str] = []
         read = 0
+        stopped_early = False
 
         for number in range(1, limits.pdf_max_pages + 1):
-            if deadline - time.monotonic() <= 1.0:
+            if sum(map(len, pages)) >= limits.max_chars:
+                stopped_early = True
                 break
-            recognised = _read_page(path, number, limits, deadline=deadline)
+            try:
+                recognised = _read_page(path, number, limits, deadline=deadline)
+            except ExtractionError:
+                if not pages:
+                    raise
+                stopped_early = True
+                break
             if recognised is None:
                 break
             read += 1
@@ -118,6 +138,7 @@ class OcrExtractor:
             extractor=self.name,
             extractor_version=self.version,
             media_type=PDF_MEDIA_TYPE,
+            truncated=stopped_early,
             metadata=(
                 ("pages_read", str(read)),
                 ("recognised_by", f"{OCR_TOOL} ({_LANGUAGES})"),
@@ -197,10 +218,9 @@ def _read_page(path: Path, number: int, limits: ExtractLimits, *, deadline: floa
 
 
 def _budget(deadline: float) -> float:
-    """What one tool may have: whatever is left, capped, and never zero.
-
-    Never zero because `run_tool` refuses a non-positive budget outright, and
-    "the clock ran out" is the caller's decision to make from an empty result
-    rather than an exception thrown from underneath it.
-    """
-    return min(max(deadline - time.monotonic(), 1.0), _PAGE_TIMEOUT_SECONDS)
+    """What one tool may have: whatever is left, capped, and never more than that."""
+    left = deadline - time.monotonic()
+    if left < _LEAST_SECONDS:
+        msg = "there was no time left to read this PDF as an image"
+        raise ExtractionError(msg)
+    return min(left, _PAGE_TIMEOUT_SECONDS)

@@ -1,0 +1,293 @@
+# Sentences and words of the invented Portuguese pages.  See bench/README.md.
+
+# about {T}, as an article tells it
+[telling]
+{T}: poucos assuntos mudaram tanto nas últimas duas décadas
+quase tudo o que se escreve sobre {T} parte de poucas observações
+no começo ninguém na vila acreditou na notícia
+os dados foram coletados ao longo de dezoito meses em três regiões
+um segundo grupo respondeu às mesmas perguntas seis semanas depois
+é tentador ver nisso uma história simples, mas não é
+a diferença foi pequena, embora tenha aparecido em todos os grupos
+ela se lembrava da cozinha, da mesa comprida e do cheiro de pão
+andamos até escurecer e depois voltamos
+vários autores defendem o contrário
+esta seção descreve como a amostra foi escolhida
+nenhuma explicação sozinha dá conta de todos os casos
+os moradores mais antigos ainda falam daquele inverno
+o que segue é uma tentativa de descrever {T} sem exagero
+os preços subiram, depois caíram, e na primavera voltaram ao que eram
+ele guardou a carta no bolso e não disse nada
+o grupo discutiu o assunto por algum tempo
+em muitos países {T} já é tema de política pública
+os números devem ser lidos com cautela
+havia um cachorro cinzento que nos seguiu até a ponte
+trabalhos anteriores sobre {T} usaram entrevistas
+os resultados variam com a idade e com o lugar
+como disse um deles, a gente se acostuma
+a equipe voltou a se reunir na semana seguinte
+
+# more of the same, as papers, reports and stories write
+[reading]
+{T}: a questão costuma ser tratada como resolvida, mas as provas são poucas
+neste capítulo consideramos como o tema ganhou importância
+a primeira parte do livro acompanha uma família por três gerações
+o irmão dela tinha partido para a cidade um ano antes e ninguém falava dele
+o velho capitão encheu o cachimbo e olhou para o porto
+os estudiosos discordam há muito tempo sobre as causas do declínio
+esses achados são coerentes com estudos anteriores
+um século depois, o mesmo argumento voltou com outro nome
+o experimento foi repetido com uma amostra maior e deu resultado parecido
+era o tipo de manhã que deixava as pessoas mais gentis
+o leitor talvez se pergunte por que se escreveu tão pouco sobre isso na época
+entre 1950 e 1980 a população da região dobrou
+os economistas chamam esse efeito de retroalimentação
+a palavra vem do latim e significava, no início, um limite
+a Figura 2 mostra a relação entre as duas variáveis
+em teoria as duas abordagens deveriam concordar, mas na prática isso é raro
+ele tinha sido professor, depois soldado e, por fim, jardineiro
+o trem parou no meio dos campos e ninguém soube dizer por quê
+os participantes foram agrupados por idade, renda e escolaridade
+muitas das empresas entrevistadas mudaram de estratégia em menos de um ano
+no entanto, essa interpretação recebeu críticas
+mudanças assim são lentas e só aparecem ao longo de décadas
+ela riu, e por um momento ele esqueceu o que tinha ido perguntar
+os governos responderam com subsídios, com resultados variados
+segundo o modelo, um pequeno aumento da temperatura já é suficiente
+os autores concluem que são necessárias novas pesquisas
+a maioria das espécies se adapta a essas condições em poucas gerações
+o mercado deve crescer, puxado pela procura dos consumidores mais jovens
+quando chegaram ao rio, o sol já estava baixo
+esse processo libera energia, que a célula então armazena
+começamos por um exemplo simples e voltamos depois ao caso geral
+a crítica elogiou o estilo do livro, mas não a sua tese
+ninguém se lembra de quem plantou as primeiras árvores da avenida
+a principal lição é que as instituições pesam mais do que as intenções
+seria errado, porém, culpar uma única decisão
+a porta estava aberta, a lâmpada acesa e a casa vazia
+uma frase pode ser verdadeira e ainda assim enganar
+em comparação com a década anterior, o crescimento foi modesto
+a teoria explica por que os preços nem sempre caem quando a procura cai
+a mãe dele guardava as fotografias numa lata debaixo da cama
+três fatores ajudam a explicar a diferença entre as regiões
+nos últimos vinte anos, os pesquisadores mudaram de ideia sobre {T}
+duas horas depois a tempestade tinha passado e os pássaros voltaram
+a amostra reuniu 412 adultos de áreas urbanas e rurais
+essas histórias eram contadas no inverno, quando havia pouco trabalho
+grandes organizações costumam adotar novas ferramentas devagar
+o que os números não mostram é como as pessoas se sentiam
+como vimos no capítulo anterior, também pode acontecer o contrário
+naquele tempo havia só duas estradas para o vale
+os resultados sugerem que hábitos formados cedo são difíceis de mudar
+
+# as ordinary letters, notices and notes write
+[writing]
+obrigado pela sua mensagem da semana passada
+escrevo para avisar sobre as mudanças no nosso horário
+traga um lanche e uma capa de chuva
+esperamos você na quinta-feira
+me avise se esse dia funciona para você
+a reunião começou às dez e todos estavam presentes
+em caso de dúvida, ligue para a secretaria antes do meio-dia
+espero que você esteja bem e que a mudança tenha dado certo
+pedimos desculpas pelo transtorno
+o grupo combinou de se reunir de novo no mês que vem
+seu filho vai precisar da autorização assinada para participar
+trabalhei lá por quatro anos e coordenei uma equipe pequena
+a entrada é pelos fundos e há estacionamento
+recebemos o seu pedido e responderemos em breve
+lembrar de comprar pão e ligar para o dentista
+responda a esta carta em até dez dias
+a rua ficará fechada das oito às dezesseis
+é uma pessoa confiável, simpática e pontual
+todos são bem-vindos e a entrada é gratuita
+me avisa quando chegar em casa
+o paciente relata dor no joelho esquerdo desde segunda
+gostaríamos de convidar você para uma entrevista
+precisamos de voluntários para a festa junina
+segue em anexo a cópia da minha carta do dia três
+mexa o molho até engrossar e sirva quente
+o veículo estava estacionado em frente à casa quando foi atingido
+sua opinião nos ajuda a melhorar
+os funcionários devem se identificar na recepção
+obrigada de novo pela ajuda com o jardim
+desculpa, hoje não consigo ir
+
+# of a contract
+[clauses]
+as partes acordam o seguinte
+o presente contrato só poderá ser alterado por escrito
+as comunicações serão enviadas aos endereços acima
+qualquer das partes poderá rescindir mediante aviso de trinta dias
+fica eleito o foro da comarca para dirimir quaisquer dúvidas
+a nulidade de uma cláusula não prejudica as demais
+o descumprimento sujeita a parte infratora a multa
+este contrato obriga as partes, seus herdeiros e sucessores
+nenhuma das partes poderá ceder seus direitos sem anuência
+o pagamento será efetuado no prazo ajustado
+e por estarem justas e contratadas, assinam o presente em duas vias
+testemunhas
+as partes se obrigam a manter sigilo sobre as informações recebidas
+o presente instrumento é regido pelas leis brasileiras
+a CONTRATADA executará os serviços com zelo e qualidade
+o CONTRATANTE pagará o valor até o quinto dia útil de cada mês
+nenhuma das partes responde por caso fortuito ou força maior
+o prazo de vigência é de doze meses, a contar da assinatura
+a parte receptora devolverá os documentos quando solicitado
+este contrato não gera vínculo empregatício entre as partes
+a propriedade do bem passa ao COMPRADOR com a quitação do preço
+o LOCATÁRIO manterá o imóvel limpo e em bom estado
+o LOCADOR poderá vistoriar o imóvel mediante aviso prévio
+a tolerância de uma parte não implica novação
+os direitos sobre os trabalhos pertencem ao CONTRATANTE
+o EMPREGADO cumprirá jornada de quarenta e quatro horas semanais
+em caso de atraso incidirá multa de dois por cento e juros de um por cento ao mês
+a rescisão antecipada sujeita a parte à multa de três aluguéis
+o reajuste será anual, pelo índice acordado
+o DEVEDOR reconhece a dívida e se obriga a pagá-la em parcelas
+o VENDEDOR declara que o bem está livre de ônus
+é vedada a sublocação sem autorização por escrito
+a caução será devolvida ao final, descontados os danos
+as partes elegem o foro da cidade para resolver litígios
+o objeto do presente contrato é a prestação dos serviços descritos
+são obrigações da CONTRATADA
+são obrigações do CONTRATANTE
+o contrato renova-se automaticamente se não houver manifestação
+qualquer alteração será feita por termo aditivo
+as partes declaram ter lido e aceito todas as condições
+o FIADOR responde solidariamente pelas obrigações
+a cessão dos direitos depende de anuência expressa
+
+# of a manual
+[steps]
+desligue da tomada antes de começar
+segure o botão por três segundos
+gire no sentido horário até ouvir um clique
+limpe com pano seco
+aguarde dez minutos
+confira se está tudo no lugar
+repita o passo anterior do outro lado
+não force
+coloque sobre uma superfície plana
+veja a página 14
+retire a tampa
+ligue e confira a luz
+
+# what any page may carry
+[anywhere]
+Página 1 de 2
+www.exemplo.com.br
+Dúvidas? Fale conosco
+Atendimento ao cliente
+Telefone
+Segunda a sexta das 8h às 18h
+Tel
+Data
+Ref
+CNPJ
+Impresso em
+E-mail
+Via
+Continua
+Valores em reais
+Endereço
+Nome
+CPF
+Assinatura
+Total
+Observações
+Descrição
+Valor
+
+# on a till receipt or an invoice
+[items]
+Leite 1L
+Caderno
+Cabo USB
+Tinta 5L
+Mão de obra
+Luminária
+Maçã kg
+Café 500g
+Consultoria
+Camiseta
+Pilhas AA
+Visita técnica
+Papel A4
+Entrega
+Plano básico
+Xampu
+
+# on an account
+[movements]
+Compra cartão
+Pix recebido
+Saque
+TED enviada
+Pix enviado
+Supermercado
+Salário
+Tarifa
+Rendimento
+Boleto pago
+Dividendos
+Farmácia
+
+# that fill in a field
+[words]
+Padrão
+Mensal
+Norte
+Azul
+Geral
+Anual
+Outono
+Principal
+Básico
+03/2025
+Regular
+Feminino
+Masculino
+M
+F
+Solteiro
+Professora
+
+# that {T} stands for
+[topics]
+memória e sono
+erosão costeira
+a bicicleta
+árvores urbanas
+ferrovias
+abelhas
+saúde do solo
+bibliotecas públicas
+migração
+café
+agricultura familiar
+aprendizagem de línguas
+trabalho remoto
+vidro
+a imprensa
+o rio São Francisco
+preço dos alimentos
+leitura na escola
+vulcões
+moradia
+energia solar
+xadrez
+canto dos pássaros
+antibióticos
+ônibus urbanos
+educação musical
+marés
+vilas de pescadores
+algodão
+sono infantil
+contas de luz
+dívida das famílias
+locação urbana
+documentos de identidade
+crédito ao consumidor
+bancos
