@@ -84,7 +84,7 @@ def _settled(
         hint = "It was already where it belongs, so nothing was moved."
         return Settled(replace(row, state="in place", hint=hint), f"{row.name}: {hint}")
 
-    undo = f"To put it back, run ordo undo {result.operation_id} in the terminal."
+    undo = f"To put it back, select number {result.operation_id} in History and press Undo."
     if not result.deduplicated:
         message = f"Moved {row.name} to {row.destination} as {row.new_name}. {undo}"
         hint = f"This file was moved. {undo}"

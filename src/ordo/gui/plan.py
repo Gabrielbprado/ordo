@@ -11,6 +11,7 @@ decision about it.  With a model on, its answers are remembered as they are for
 from __future__ import annotations
 
 import os
+import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -34,7 +35,15 @@ from ordo.privacy.retention import enforce_retention
 from ordo.safety.firefox import listed_once
 from ordo.visible import one_line
 
-__all__ = ["DELETED_FOR_GOOD", "PlanRow", "PlanSummary", "plain", "plan_folder", "words"]
+__all__ = [
+    "DELETED_FOR_GOOD",
+    "PlanRow",
+    "PlanSummary",
+    "in_use",
+    "plain",
+    "plan_folder",
+    "words",
+]
 
 #: Qt starts a new line at these two, which a terminal does not.
 _LINE_BREAKS = {0x2028: "\\u2028", 0x2029: "\\u2029"}
@@ -65,6 +74,11 @@ def plain(text: str) -> str:
 def words(code: str) -> str:
     """`in_place` as it is said in a sentence."""
     return code.replace("_", " ")
+
+
+def in_use(exc: sqlite3.OperationalError) -> bool:
+    """Whether another program kept the history locked for too long."""
+    return exc.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY
 
 
 @dataclass(frozen=True, slots=True)

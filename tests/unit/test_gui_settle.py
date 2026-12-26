@@ -108,7 +108,7 @@ def test_a_move_is_told_with_the_way_back(folder: Folder) -> None:
     settled = folder.settle(folder.row())
     assert settled.row.state == "moved"
     assert settled.row.operation is None
-    assert settled.message.endswith("To put it back, run ordo undo 1 in the terminal.")
+    assert settled.message.endswith("To put it back, select number 1 in History and press Undo.")
     assert (folder.home / "Images" / settled.row.new_name).exists()
 
 
@@ -255,7 +255,7 @@ class TestTheSameFileIsThere:
         monkeypatch.setenv("XDG_DATA_HOME", str(folder.home / "data"))
         folder.put_there("invented")
         settled = folder.settle(folder.row())
-        assert "went to the trash. To put it back, run ordo undo 1 " in settled.message
+        assert "went to the trash. To put it back, select number 1 in History " in settled.message
         assert not folder.source.exists()
 
     def test_it_is_deleted_for_good_after_the_warning(self, folder: Folder) -> None:
@@ -290,7 +290,7 @@ class TestTheSameFileIsThere:
 
         assert settled.message == (
             "photo.png: The same file was already there, on another device, so this one went "
-            "to the trash. To put it back, run ordo undo 1 in the terminal."
+            "to the trash. To put it back, select number 1 in History and press Undo."
         )
         assert not folder.source.exists()
         assert there.exists()

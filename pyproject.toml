@@ -140,7 +140,7 @@ ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 # Without the `gui` extra, every class of Qt is `Any` to mypy.
-module = ["ordo.gui.window"]
+module = ["ordo.gui.history_view", "ordo.gui.widgets", "ordo.gui.window"]
 disallow_subclassing_any = false
 
 [tool.pytest.ini_options]

@@ -1,7 +1,8 @@
 """The window: pick a folder, see what ordo would do with each file, and answer.
 
 A file moves only when the person approves its move, one at a time.  The move
-itself is not made here: see `ordo.gui.settle`.
+itself is not made here: see `ordo.gui.settle`.  The history of what was done
+takes the place of the plan when asked for: see `ordo.gui.history`.
 
 **The work is done in a thread of its own**, because reading a document, asking a
 model or copying to another disk takes seconds, and the window has to answer
@@ -22,16 +23,15 @@ import signal
 import socket
 import sqlite3
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import (
-    QAbstractTableModel,
     QLibraryInfo,
     QModelIndex,
-    QPersistentModelIndex,
     QSocketNotifier,
     Qt,
     QThread,
@@ -42,18 +42,13 @@ from PySide6.QtGui import (
     QAccessibleAnnouncementEvent,
     QCloseEvent,
     QResizeEvent,
-    QTextOption,
 )
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
-    QPlainTextEdit,
     QPushButton,
-    QSizePolicy,
-    QTableView,
     QVBoxLayout,
     QWidget,
 )
@@ -62,9 +57,12 @@ from rich.text import Text
 from ordo.cli.context import AppContext
 from ordo.cli.render import console, shorten, warn
 from ordo.errors import ConfigError, OrdoError
-from ordo.gui.plan import PlanRow, PlanSummary, plain, plan_folder, words
+from ordo.gui.history import History, HistoryRow, Undone, read_history, undo
+from ordo.gui.history_view import HistoryView
+from ordo.gui.plan import PlanRow, PlanSummary, in_use, plain, plan_folder, words
 from ordo.gui.platform import choose_platform
 from ordo.gui.settle import Settled, settle
+from ordo.gui.widgets import RowModel, details_box, hint_label, list_of, message_label
 from ordo.visible import printable
 
 __all__ = ["PlanWindow", "create_application", "run_window"]
@@ -72,8 +70,8 @@ __all__ = ["PlanWindow", "create_application", "run_window"]
 _COLUMNS = ("File", "New name", "Destination", "State", "Reason")
 _WIDTHS = (220, 280, 200, 90)
 
-_DETAIL_LINES = 8
-_HINT_LINES = 2
+_TO_HISTORY = "&History"
+_TO_PLAN = "Back to the &plan"
 
 #: How narrow the warning about deleting may get, so that it stays a few lines high.
 _WARNING_CHARACTERS = 40
@@ -84,11 +82,6 @@ _HAND_OVER_SECONDS = 0.1
 
 #: How long closing may take before the terminal says what it is waiting for.
 _QUIET_CLOSE_MS = 1000
-
-
-def _in_use(exc: sqlite3.OperationalError) -> bool:
-    """Whether another program kept the history locked for too long."""
-    return exc.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY
 
 
 class _PlanThread(QThread):
@@ -126,7 +119,7 @@ class _PlanThread(QThread):
         except (OrdoError, OSError) as exc:
             failure = plain(str(exc))
         except sqlite3.OperationalError as exc:
-            if not _in_use(exc):
+            if not in_use(exc):
                 raise
             failure = (
                 "Another program is using the history of ordo, so the plan is not complete. "
@@ -176,7 +169,7 @@ class _SettleThread(QThread):
         except (OrdoError, OSError) as exc:
             failure = f"{self._row.name}: {plain(str(exc))}"
         except sqlite3.OperationalError as exc:
-            if not _in_use(exc):
+            if not in_use(exc):
                 raise
             failure = f"{self._row.name}: another program is using the history of ordo, so " + (
                 "ordo could not finish. The file may have been moved already. Run ordo doctor "
@@ -188,52 +181,34 @@ class _SettleThread(QThread):
             self.ended.emit(settled, failure)
 
 
-class _PlanModel(QAbstractTableModel):
-    def __init__(self, parent: QWidget) -> None:
+class _HistoryThread(QThread):
+    """Reads the history, or undoes one move of it."""
+
+    #: What `work` returned, or `None` and what went wrong.
+    ended = Signal(object, str)
+
+    def __init__(self, work: Callable[[], object], in_use_already: str, parent: QWidget) -> None:
         super().__init__(parent)
-        self.rows: list[PlanRow] = []
+        self._work = work
+        self._in_use_already = in_use_already
 
-    def add(self, rows: list[PlanRow]) -> None:
-        if rows:
-            first = len(self.rows)
-            self.beginInsertRows(QModelIndex(), first, first + len(rows) - 1)
-            self.rows.extend(rows)
-            self.endInsertRows()
+    def run(self) -> None:
+        result: object = None
+        failure = "Something went wrong inside ordo. The terminal has the details."
+        try:
+            result = self._work()
+        except (OrdoError, OSError) as exc:
+            failure = plain(str(exc))
+        except sqlite3.OperationalError as exc:
+            if not in_use(exc):
+                raise
+            failure = self._in_use_already
+        finally:
+            self.ended.emit(result, failure)
 
-    def replace(self, number: int, row: PlanRow) -> None:
-        self.rows[number] = row
-        self.dataChanged.emit(self.index(number, 0), self.index(number, len(_COLUMNS) - 1))
 
-    def clear(self) -> None:
-        self.beginResetModel()
-        self.rows.clear()
-        self.endResetModel()
-
-    def rowCount(self, parent: QModelIndex | QPersistentModelIndex | None = None) -> int:  # noqa: N802
-        return 0 if parent is not None and parent.isValid() else len(self.rows)
-
-    def columnCount(self, parent: QModelIndex | QPersistentModelIndex | None = None) -> int:  # noqa: N802
-        return 0 if parent is not None and parent.isValid() else len(_COLUMNS)
-
-    def data(
-        self,
-        index: QModelIndex | QPersistentModelIndex,
-        role: int = Qt.ItemDataRole.DisplayRole,
-    ) -> Any:
-        if role != Qt.ItemDataRole.DisplayRole or not index.isValid():
-            return None
-        row = self.rows[index.row()]
-        return (row.name, row.new_name, row.destination, row.state, row.reason)[index.column()]
-
-    def headerData(  # noqa: N802
-        self,
-        section: int,
-        orientation: Qt.Orientation,
-        role: int = Qt.ItemDataRole.DisplayRole,
-    ) -> Any:
-        if role != Qt.ItemDataRole.DisplayRole:
-            return None
-        return _COLUMNS[section] if orientation == Qt.Orientation.Horizontal else section + 1
+def _cells(row: PlanRow) -> tuple[str, ...]:
+    return (row.name, row.new_name, row.destination, row.state, row.reason)
 
 
 class PlanWindow(QWidget):
@@ -242,9 +217,13 @@ class PlanWindow(QWidget):
     def __init__(self, context: AppContext) -> None:
         super().__init__()
         self._context = context
-        self._thread: _PlanThread | _SettleThread | None = None
+        self._thread: _PlanThread | _SettleThread | _HistoryThread | None = None
         #: The row whose move is being approved or rejected.
         self._settling = 0
+        #: The move that is being undone, and the row it is in.
+        self._undoing: tuple[int, HistoryRow] | None = None
+        #: What was said about the plan before the history took its place.
+        self._said_of_plan = ""
         #: The row that was selected when each button was pressed.
         self._aimed: dict[QPushButton, int] = {}
         self.setWindowTitle("ordo")
@@ -259,26 +238,40 @@ class PlanWindow(QWidget):
         self.folder.setReadOnly(True)
         self.folder.setPlaceholderText("No folder chosen")
         self.folder.setAccessibleName("Folder")
+        #: Goes from the plan to the history and back.
+        self.switch = QPushButton(_TO_HISTORY)
+        self.switch.clicked.connect(self._switch)
 
-        self.status = _message()
+        self.status = message_label()
 
-        self.model = _PlanModel(self)
-        self.table = _list_of_files(self.model)
+        self.model = RowModel(_COLUMNS, _cells, self)
+        self.table = list_of(self.model, "Plan", _WIDTHS)
         self.table.selectionModel().currentRowChanged.connect(self._show_details)
         #: That Approve may delete the selected file for good.
-        self.warning = _message()
+        self.warning = message_label()
         self.warning.hide()
         self.approve = self._answer("&Approve", approve=True)
         self.reject = self._answer("&Reject", approve=False)
         #: What the two buttons would do, or why they are off.
-        self.hint = _message()
-        self.hint.setMinimumHeight(self.hint.fontMetrics().lineSpacing() * _HINT_LINES)
-        self.details = _text_box()
+        self.hint = hint_label()
+        self.details = details_box()
+        self.history = HistoryView()
+        self.history.hide()
+        self.history.undo_asked.connect(self._undo)
 
+        self._lay_out()
+        self._say(
+            "Choose a folder to see what ordo would do with each file. "
+            "A file moves only when you approve its move."
+        )
+        self._show_answers()
+
+    def _lay_out(self) -> None:
         top = QHBoxLayout()
         top.addWidget(self.choose)
         top.addWidget(self.folder, stretch=1)
         top.addWidget(self.cancel)
+        top.addWidget(self.switch)
         layout = QVBoxLayout(self)
         layout.addLayout(top)
         layout.addWidget(self.status)
@@ -290,12 +283,7 @@ class PlanWindow(QWidget):
         answers.addWidget(self.hint, stretch=1)
         layout.addLayout(answers)
         layout.addWidget(self.details)
-
-        self._say(
-            "Choose a folder to see what ordo would do with each file. "
-            "A file moves only when you approve its move."
-        )
-        self._show_answers()
+        layout.addWidget(self.history, stretch=1)
 
     @property
     def busy(self) -> bool:
@@ -305,6 +293,11 @@ class PlanWindow(QWidget):
     def settling(self) -> bool:
         """Whether a move is being approved or rejected right now."""
         return isinstance(self._thread, _SettleThread)
+
+    @property
+    def undoing(self) -> int | None:
+        """The number of the move that is being undone right now, if there is one."""
+        return None if self._undoing is None else self._undoing[1].number
 
     # Choosing the folder -----------------------------------------------------
 
@@ -335,13 +328,14 @@ class PlanWindow(QWidget):
         """Start working out the plan for `directory`, unless one is under way."""
         if self._thread is not None:
             return
+        self._show_view(history=False)
         self.model.clear()
         self._aimed.clear()
         self.details.clear()
         self.folder.setText(plain(shorten(directory)))
         self.folder.setPlaceholderText("")  # Orca reads it even when there is text
         self._say("Working out the plan…")
-        self.choose.setEnabled(False)
+        self._offer_other_views(False)
         self.cancel.show()
         self.cancel.setFocus()
         thread = _PlanThread(self._context, directory, self)
@@ -393,7 +387,11 @@ class PlanWindow(QWidget):
         if thread is not None:
             thread.wait()  # it has nothing left to do but return
             thread.deleteLater()
-        self.choose.setEnabled(True)
+        self._offer_other_views(True)
+
+    def _offer_other_views(self, on: bool) -> None:
+        self.choose.setEnabled(on)
+        self.switch.setEnabled(on)
 
     # Approving and rejecting -------------------------------------------------
 
@@ -427,7 +425,7 @@ class PlanWindow(QWidget):
         row = self.model.rows[number]
         if self.focusWidget() in (None, self.approve, self.reject):
             self.table.setFocus()  # the buttons are off for now, and it leads on
-        self.choose.setEnabled(False)
+        self._offer_other_views(False)
         self._say(
             f"Checking and moving {row.name}…" if approve else f"Rejecting the move of {row.name}…"
         )
@@ -455,7 +453,7 @@ class PlanWindow(QWidget):
         if self.settling:
             name = self.model.rows[self._settling].name
             hint = f"The buttons are off until ordo is done with {name}."
-        elif self._thread is not None:
+        elif isinstance(self._thread, _PlanThread):
             hint = "The other buttons are off until the plan is complete. Cancel ends it early."
         elif row is not None:
             hint = row.hint
@@ -464,7 +462,7 @@ class PlanWindow(QWidget):
         else:
             hint = "Approve and Reject are off because there is no plan."
         self.hint.setText(hint)
-        warning = row.warning if row is not None else ""
+        warning = row.warning if row is not None and self.history.isHidden() else ""
         self.warning.setText(warning)
         if warning:
             self.warning.show()
@@ -489,7 +487,8 @@ class PlanWindow(QWidget):
         margins = layout.contentsMargins()
         width = max(self.width() - margins.left() - margins.right(), narrowest)
         row = self.warning.heightForWidth(width) + layout.spacing()
-        height = row * layout.count() + margins.top() + margins.bottom()
+        rows = layout.count() - 1  # all but the history, which is hidden then
+        height = row * rows + margins.top() + margins.bottom()
         self.setMinimumHeight(max(height, layout.minimumSize().height()))
 
     def _warning_is_readable(self) -> bool:
@@ -503,6 +502,102 @@ class PlanWindow(QWidget):
             warning.height() >= warning.heightForWidth(warning.width())
             and warning.visibleRegion().boundingRect() == warning.rect()
         )
+
+    # The history -------------------------------------------------------------
+
+    def _switch(self) -> None:
+        if self.history.isHidden():
+            self.show_history()
+        else:
+            self._back_to_plan()
+
+    def _show_view(self, *, history: bool) -> None:
+        for widget in (self.table, self.approve, self.reject, self.hint, self.details):
+            widget.setHidden(history)
+        self.history.setHidden(not history)
+        self.switch.setText(_TO_PLAN if history else _TO_HISTORY)
+        self._show_answers()
+
+    def show_history(self) -> None:
+        """Start reading the history, unless something is under way."""
+        if self._thread is not None:
+            return
+        if self.history.isHidden():
+            self._said_of_plan = self.status.text()
+        self.history.model.clear()
+        self._show_view(history=True)
+        self._say("Reading the history…")
+        self._work_on_history(
+            partial(read_history, self._context.journal_path),
+            then=self._listed,
+            off="Undo is off until the history is read.",
+            in_use_already="Another program is using the history of ordo. Try again in a moment.",
+        )
+
+    def _listed(self, listed: History | None, failure: str) -> None:
+        self._let_go()
+        rows = listed.rows if listed is not None else []
+        self.history.model.add(rows)
+        if rows:
+            self.history.table.selectRow(0)
+            self.history.table.setFocus()
+        else:
+            self.switch.setFocus()
+        self.history.switch_off("")
+        self._say(_contents(listed) if listed is not None else failure)
+
+    def _back_to_plan(self) -> None:
+        self._show_view(history=False)
+        if self.model.rows:
+            self.table.setFocus()
+        self._say(self._said_of_plan)
+
+    def _undo(self, number: int) -> None:
+        if self._thread is not None:
+            return
+        row = self.history.model.rows[number]
+        if self.focusWidget() in (None, self.history.undo):
+            self.history.table.setFocus()  # the button is off for now
+        self._undoing = number, row
+        self._say(f"Putting {row.name} back…")
+        self._work_on_history(
+            partial(undo, row, journal_path=self._context.journal_path),
+            then=self._undone,
+            off=f"Undo is off until ordo is done with {row.name}.",
+            in_use_already=(
+                f"{row.name} was not put back: another program is using the history of ordo. "
+                "Nothing was changed. Try again in a moment."
+            ),
+        )
+
+    def _undone(self, undone: Undone | None, failure: str) -> None:
+        self._let_go()
+        if undone is not None and self._undoing is not None:
+            self.history.model.replace(self._undoing[0], undone.row)
+            if undone.row.state == "undone" and self.model.rows:
+                self._said_of_plan = (
+                    "A file was put back after this plan was made. "
+                    "Choose the folder again for a new plan."
+                )
+        self._undoing = None
+        self.history.switch_off("")
+        self._say(undone.message if undone is not None else failure)
+
+    def _work_on_history(
+        self,
+        work: Callable[[], object],
+        *,
+        then: Callable[[Any, str], None],
+        off: str,
+        in_use_already: str,
+    ) -> None:
+        self._offer_other_views(False)
+        self.history.switch_off(off)
+        thread = _HistoryThread(work, in_use_already, self)
+        thread.ended.connect(then)
+        self._thread = thread
+        self._show_answers()
+        thread.start()
 
     # Showing it --------------------------------------------------------------
 
@@ -549,50 +644,6 @@ def _typed(dialog: QFileDialog) -> str:
     return os.path.realpath(folder / os.path.expanduser(text))  # noqa: PTH111
 
 
-def _list_of_files(model: _PlanModel) -> QTableView:
-    table = QTableView()
-    table.setModel(model)
-    table.setAccessibleName("Plan")
-    table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
-    table.setSelectionMode(QTableView.SelectionMode.SingleSelection)
-    table.setTabKeyNavigation(False)  # Tab leaves the list, arrows go through it
-    table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
-    table.setWordWrap(False)
-    table.verticalHeader().hide()
-    table.horizontalHeader().setStretchLastSection(True)
-    table.horizontalHeader().setHighlightSections(False)
-    for column, width in enumerate(_WIDTHS):
-        table.setColumnWidth(column, width)
-    return table
-
-
-def _message() -> QLabel:
-    label = QLabel()
-    label.setTextFormat(Qt.TextFormat.PlainText)
-    label.setWordWrap(True)
-    # Reachable with Tab, so that a screen reader can go back to it.
-    label.setTextInteractionFlags(
-        Qt.TextInteractionFlag.TextSelectableByKeyboard
-        | Qt.TextInteractionFlag.TextSelectableByMouse
-    )
-    label.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-    # A long name in a message must not make the window wider than the screen.
-    label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-    return label
-
-
-def _text_box() -> QPlainTextEdit:
-    """For the names of one file in full, however long they are."""
-    details = QPlainTextEdit()
-    details.setReadOnly(True)
-    details.setTabChangesFocus(True)
-    details.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
-    details.setPlaceholderText("Select a file to see its names in full.")
-    details.setAccessibleName("Details of the selected file")
-    details.setFixedHeight(details.fontMetrics().lineSpacing() * _DETAIL_LINES)
-    return details
-
-
 def _outcome(summary: PlanSummary) -> str:
     parts = []
     if summary.cancelled:
@@ -616,6 +667,18 @@ def _outcome(summary: PlanSummary) -> str:
         parts.append(summary.retention)
     parts.append("Nothing was moved.")
     return " ".join(parts)
+
+
+def _contents(history: History) -> str:
+    if not history.rows:
+        return "The history is empty. What ordo does with your files will be listed here."
+    message = f"{len(history.rows)} operation(s) in the history, the newest first."
+    if history.older:
+        message = (
+            f"The newest {len(history.rows)} operations of the history. For an older one, use "
+            "ordo history and ordo undo in the terminal."
+        )
+    return f"{message} Undo puts the file of the selected one back, if there is a way."
 
 
 @contextmanager
@@ -666,15 +729,18 @@ def run_window(context: AppContext) -> int:
         # with the thread still running, and Qt aborts on that.
         signal.signal(signal.SIGINT, signal.SIG_DFL)
         settling = window.settling
+        undoing = window.undoing
         if not window.wait(_QUIET_CLOSE_MS):
-            warn(
-                "ordo is finishing the move you answered about. After Ctrl+C, run ordo doctor."
-                if settling
-                else "ordo is finishing the file it was reading. Press Ctrl+C to stop now."
-            )
+            if settling:
+                finishing = "the move you answered about. After Ctrl+C, run ordo doctor."
+            elif undoing is not None:
+                finishing = f"the undo. After Ctrl+C, run ordo undo {undoing}."
+            else:
+                finishing = "the file it was reading. Press Ctrl+C to stop now."
+            warn(f"ordo is finishing {finishing}")
             while not window.wait(_QUIET_CLOSE_MS):
                 pass
-        if settling:
+        if settling or undoing is not None:
             app.processEvents()  # hands over what became of it, which nobody saw
             console.print(Text(window.status.text()))
     return code
