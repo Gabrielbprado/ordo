@@ -89,13 +89,19 @@ class RowModel(QAbstractTableModel, Generic[RowT]):
         return self._columns[section] if orientation == Qt.Orientation.Horizontal else section + 1
 
 
-def list_of(model: QAbstractTableModel, name: str, widths: Sequence[int]) -> QTableView:
-    """A table where one row at a time is selected.  `name` is for a screen reader."""
+def list_of(
+    model: QAbstractTableModel, name: str, widths: Sequence[int], *, several: bool = False
+) -> QTableView:
+    """A table where one row at a time is selected, or `several` with Ctrl and Shift.
+
+    `name` is for a screen reader.
+    """
     table = QTableView()
     table.setModel(model)
     table.setAccessibleName(name)
     table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
-    table.setSelectionMode(QTableView.SelectionMode.SingleSelection)
+    mode = QTableView.SelectionMode
+    table.setSelectionMode(mode.ExtendedSelection if several else mode.SingleSelection)
     table.setTabKeyNavigation(False)  # Tab leaves the list, arrows go through it
     table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
     table.setWordWrap(False)

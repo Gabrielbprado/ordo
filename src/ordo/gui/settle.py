@@ -40,6 +40,9 @@ class Settled:
 
     row: PlanRow
     message: str
+    #: What to know besides that it was done, for a list of the files it is true of.
+    note: str = ""
+    trashed: bool = False
 
 
 def settle(row: PlanRow, *, approve: bool, config_path: Path, journal_path: Path) -> Settled:
@@ -91,6 +94,7 @@ def _settled(
     row: PlanRow, operation: PlannedOperation, result: ApprovalResult, config: Config
 ) -> Settled:
     if result.outcome == "rejected":
+        note = ""
         message = (
             f"Rejected. {row.name} stays where it is, and ordo remembers this until the "
             "file or its destination changes."
@@ -99,7 +103,8 @@ def _settled(
             message += (
                 " Your configuration is in auto mode, where ordo scan --apply moves it anyway."
             )
-        return Settled(row.rejected(), message)
+            note = "Your configuration is in auto mode, where ordo scan --apply moves these anyway"
+        return Settled(row.rejected(), message, note)
     if result.final_path is None:
         # What the file is called comes first in the sentence, so not again here.
         reason = (result.refusal or "").replace(str(operation.source_path), "it")
@@ -134,12 +139,15 @@ def _settled(
             "The same file was already there, so this one was deleted, as your configuration says."
         )
         message = f"{row.name}: {hint}"
+    note = ""
     if result.left_at is not None:
-        message += (
-            " Another program changed the original or may still be writing to it, so there is "
-            f"still a file at {plain(shorten(result.left_at))}."
+        note = (
+            "Another program changed the original or may still be writing to it, so there is "
+            f"still a file at {plain(shorten(result.left_at))}"
         )
-    return Settled(replace(row, state="moved", hint=hint), message)
+        message += f" {note}."
+    trashed = result.deduplicated and not result.deleted
+    return Settled(replace(row, state="moved", hint=hint), message, note, trashed)
 
 
 def _not_warned(row: PlanRow) -> Settled:
