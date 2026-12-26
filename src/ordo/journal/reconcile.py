@@ -28,6 +28,7 @@ from ordo.errors import HashUnavailableError, LastCopyError, OrdoError, SourceCh
 from ordo.journal.store import Journal, OperationRecord
 from ordo.safety.fsops import (
     HASH_ALGORITHM,
+    confirm_can_leave,
     confirm_kept,
     confirm_removable,
     hash_fd,
@@ -431,8 +432,9 @@ def _dispose_leftover_source(
 
     Returns what was done, and where the source went if it was trashed.  Raises
     `SourceChangedError` if it is not the file the move started from, stops
-    being it before it is removed, or may still be written to, and
-    `LastCopyError` if what is at the destination is not a second copy.
+    being it before it is removed, or may still be written to,
+    `FileSystemError` if its folder does not let it go, and `LastCopyError` if
+    what is at the destination is not a second copy.
     """
 
     def note(trashed_path: Path) -> None:
@@ -456,6 +458,7 @@ def _dispose_leftover_source(
         if digest != record.content_hash:
             msg = f"left {source} in place: its content changed since the move began"
             raise SourceChangedError(msg)
+        confirm_can_leave(source)
         confirm = partial(confirm_removable, source, opened, placed, kept, source_fd=fd)
         _flush_placed(placed, copied=not linked)
 

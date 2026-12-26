@@ -107,7 +107,10 @@ def _settled(
         return Settled(row.rejected(), message, note)
     if result.final_path is None:
         # What the file is called comes first in the sentence, so not again here.
-        reason = (result.refusal or "").replace(str(operation.source_path), "it")
+        # Further on in the reason, only the path tells it from another file.
+        reason = result.refusal or ""
+        if reason.startswith(f"{operation.source_path} "):
+            reason = f"it{reason.removeprefix(str(operation.source_path))}"
         return _not_moved(row, plain(reason))
 
     row = replace(

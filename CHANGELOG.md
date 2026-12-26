@@ -26,6 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A file in a folder that does not let it go, a read-only one for example, was
+  put at its destination and stayed in the folder too, and the history called
+  that a failed move that could not be undone. Nothing is put at the destination
+  now, and one sentence names the folder and the reason. The same move works once
+  the permission is back.
+  ([#126](https://github.com/Gabrielbprado/ordo/issues/126))
 - With a read-only history, `ordo undo` put the file back, ended in a traceback
   and left the history as it was. It now says what is wrong in one sentence,
   before it touches any file.

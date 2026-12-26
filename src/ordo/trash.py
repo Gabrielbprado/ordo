@@ -283,7 +283,7 @@ def _move_into_trash(
     is removed.  That can take a while, so the file is looked at again after it,
     and `confirm` is asked again: a file that changed in the meantime, or that a
     program may still be writing to, stays, and the copy goes.  So it does if
-    the disk cannot be flushed.
+    the disk cannot be flushed, or if the file may not be removed.
     """
     if confirm is not None:
         confirm()
@@ -311,7 +311,15 @@ def _move_into_trash(
             if _is_still(destination, placed, unedited=False):
                 destination.unlink()
             raise
-        source.unlink()
+        try:
+            source.unlink()
+        except OSError as exc:
+            # If it was not allowed, nothing was done to the file.
+            if isinstance(exc, PermissionError) and _is_still(source, before, unedited=True):
+                destination.unlink()
+                raise
+            msg = f"cannot trash {source}: {exc.strerror}; there is a copy of it at {destination}"
+            raise TrashError(msg) from exc
 
 
 def _flush_entry(trashed_path: Path, *, renamed: bool) -> None:
