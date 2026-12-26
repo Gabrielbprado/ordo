@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -59,13 +60,19 @@ from ordo.cli.render import console, shorten, warn
 from ordo.errors import ConfigError, OrdoError
 from ordo.gui.history import History, HistoryRow, Undone, read_history, undo
 from ordo.gui.history_view import HistoryView
+from ordo.gui.menu import APP_ID, is_in_menu
 from ordo.gui.plan import PlanRow, PlanSummary, in_use, plain, plan_folder, words
 from ordo.gui.platform import choose_platform
 from ordo.gui.settle import Settled, settle
 from ordo.gui.widgets import RowModel, details_box, hint_label, list_of, message_label
 from ordo.visible import printable
 
-__all__ = ["PlanWindow", "create_application", "run_window"]
+__all__ = ["PlanWindow", "create_application", "run_window", "show_problem"]
+
+_WENT_WRONG = (
+    "Something went wrong inside ordo. The terminal has the details. If you opened ordo from "
+    "the menu, run ordo gui in a terminal to see them."
+)
 
 _COLUMNS = ("File", "New name", "Destination", "State", "Reason")
 _WIDTHS = (220, 280, 200, 90)
@@ -102,7 +109,7 @@ class _PlanThread(QThread):
 
     def run(self) -> None:
         summary: PlanSummary | None = None
-        failure = "Something went wrong inside ordo. The terminal has the details."
+        failure = _WENT_WRONG
         try:
             summary = plan_folder(
                 self._directory,
@@ -153,10 +160,7 @@ class _SettleThread(QThread):
 
     def run(self) -> None:
         settled: Settled | None = None
-        failure = (
-            "Something went wrong inside ordo. The terminal has the details, and "
-            "ordo doctor says whether a move was interrupted."
-        )
+        failure = f"{_WENT_WRONG} There, ordo doctor says whether a move was interrupted."
         try:
             settled = settle(
                 self._row,
@@ -194,7 +198,7 @@ class _HistoryThread(QThread):
 
     def run(self) -> None:
         result: object = None
-        failure = "Something went wrong inside ordo. The terminal has the details."
+        failure = _WENT_WRONG
         try:
             result = self._work()
         except (OrdoError, OSError) as exc:
@@ -712,15 +716,40 @@ def create_application(platform: str) -> QApplication:
     then be in another language than the rest of the text around them.
     """
     before = locale.setlocale(locale.LC_ALL)
+    if is_in_menu():
+        # Has the icon.  Without the entry, the desktop refuses the name, and Qt
+        # says so in the terminal.
+        QApplication.setDesktopFileName(APP_ID)
     app = QApplication(["ordo", "-platform", platform])
     locale.setlocale(locale.LC_ALL, before)
     return app
 
 
+def _platform() -> str:
+    plugins = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath)) / "platforms"
+    return choose_platform(plugins)
+
+
+def show_problem(what: str, advice: str) -> None:
+    """Say in a window why there is no other, and return when it is closed."""
+    app = QApplication.instance() or create_application(_platform())
+    box = QMessageBox()
+    box.setWindowTitle("ordo")
+    box.setIcon(QMessageBox.Icon.Warning)
+    box.setTextFormat(Qt.TextFormat.PlainText)
+    box.setText(what)
+    box.setInformativeText(printable(advice))
+    box.setTextInteractionFlags(
+        Qt.TextInteractionFlag.TextSelectableByMouse
+        | Qt.TextInteractionFlag.TextSelectableByKeyboard
+    )
+    box.exec()
+    del box, app  # in this order
+
+
 def run_window(context: AppContext) -> int:
     """Open the window, and return the exit code once it is closed."""
-    plugins = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath)) / "platforms"
-    app = create_application(choose_platform(plugins))
+    app = create_application(_platform())
     window = PlanWindow(context)
     window.show()
     with _closing_on_interrupt(app):

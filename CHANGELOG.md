@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Open the window from the applications menu.** `ordo gui --add-to-menu` creates
+  the shortcut, and only then; `--remove-from-menu` takes it out. A file with the
+  same name that ordo did not create is left alone. Opened from the menu, a window
+  says what is wrong with the configuration, as the terminal does.
+
 ### Fixed
 
 - Pressing Ctrl+C, closing the terminal or killing ordo while a document was

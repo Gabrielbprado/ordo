@@ -141,6 +141,10 @@ pipx install --force "ordo-files[gui] @ git+https://github.com/Gabrielbprado/ord
 ordo gui
 ```
 
+To open it from the applications menu, without a terminal, run
+`ordo gui --add-to-menu`. `ordo gui --remove-from-menu` takes it out again; run
+that before you uninstall ordo.
+
 On X11 only, the window also needs `libxcb-cursor0`: `sudo apt install libxcb-cursor0`.
 
 `ordo review` can also show the queue, or bring a file back to it:
