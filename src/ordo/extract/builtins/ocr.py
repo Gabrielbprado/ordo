@@ -13,11 +13,10 @@ seconds.  So this only ever sees the PDFs the cheap, exact reader gave up on.
 
 **Two tools, chained, each caged separately.**  Tesseract cannot open a PDF, so
 `pdftoppm` rasterizes one page to PNG on standard output and tesseract reads
-that.  The intermediate image is written to a private temporary file rather
-than piped, because `run_tool` hands its child an already-open descriptor and
-that is the property worth keeping: what tesseract reads is provably what
-poppler produced, not a name something else could have re-pointed in between.
-The file is created `0600` in its own directory and removed on the way out.
+that.  The intermediate image goes through a temporary file rather than a pipe,
+because `run_tool` hands its child an already-open descriptor and that is the
+property worth keeping: what tesseract reads is provably what poppler produced.
+The file has no name, so there is nothing to re-point in between.
 
 **The page budget is smaller than you might expect and the reason is time.**
 OCR is seconds per page against milliseconds for everything else in this
@@ -156,57 +155,56 @@ def _read_page(path: Path, number: int, limits: ExtractLimits, *, deadline: floa
 
     A PDF's page count is not known here and asking would cost another tool
     run, so the end is found by walking off it: `pdftoppm` past the last page
-    succeeds and writes nothing, which is the signal to stop.
+    writes nothing, which not every version of it calls a success.
 
     The deadline is passed rather than a duration because two tools run inside
     here, and the second must be given what is left after the first, not what
     was left before it started.
     """
-    # `pdftoppm` writes to a *prefix*, not to standard output.  Handing it `-`
-    # the way `pdftotext` accepts it creates a file called `-.png` in whatever
-    # directory the process happens to be sitting in, silently, and returns
-    # success — so the prefix is an absolute path inside a directory of our own
-    # that goes away on the way out.
-    with tempfile.TemporaryDirectory(prefix="ordo-ocr-") as directory:
-        Path(directory).chmod(0o700)
-        prefix = Path(directory) / f"page-{number}"
-        image = prefix.with_suffix(".png")
+    raster = run_tool(
+        RASTER_TOOL,
+        [
+            "-png",
+            # Bounds the image by its longest side rather than by dots per
+            # inch.  A PDF declaring a page the size of a football field is
+            # a legal PDF, and `-r` would faithfully rasterize it into
+            # gigabytes; `-scale-to` gives the same picture of an A4 page
+            # and cannot be talked into more.
+            "-scale-to",
+            _LONGEST_SIDE,
+            "-f",
+            str(number),
+            "-l",
+            str(number),
+            "-singlefile",
+            # Nothing after the input, and the image comes out on standard
+            # output.  The `-` that `pdftotext` accepts there would be taken as
+            # a name, and leave a `-.png` wherever ordo happened to be running.
+            INPUT,
+        ],
+        source=path,
+        limits=limits,
+        timeout_seconds=_budget(deadline),
+    )
+    # An image that hit the output ceiling is cut in the middle, and half a
+    # picture is not a page to be recognised.
+    if raster.exit_code != 0 or raster.truncated or not raster.stdout:
+        return None
 
-        raster = run_tool(
-            RASTER_TOOL,
-            [
-                "-png",
-                # Bounds the image by its longest side rather than by dots per
-                # inch.  A PDF declaring a page the size of a football field is
-                # a legal PDF, and `-r` would faithfully rasterize it into
-                # gigabytes; `-scale-to` gives the same picture of an A4 page
-                # and cannot be talked into more.
-                "-scale-to",
-                _LONGEST_SIDE,
-                "-f",
-                str(number),
-                "-l",
-                str(number),
-                "-singlefile",
-                INPUT,
-                str(prefix),
-            ],
-            source=path,
-            limits=limits,
-            timeout_seconds=_budget(deadline),
-        )
-        # Past the last page `pdftoppm` succeeds and writes nothing at all,
-        # which is how the end is found without asking for a page count.
-        if raster.exit_code != 0 or not image.is_file() or image.stat().st_size == 0:
-            return None
-
-        recognised = run_tool(
-            OCR_TOOL,
-            [INPUT, "-", "-l", _LANGUAGES],
-            source=image,
-            limits=limits,
-            timeout_seconds=_budget(deadline),
-        )
+    try:
+        with tempfile.TemporaryFile() as image:
+            image.write(raster.stdout)
+            image.flush()
+            recognised = run_tool(
+                OCR_TOOL,
+                [INPUT, "-", "-l", _LANGUAGES],
+                source=Path(f"/proc/self/fd/{image.fileno()}"),
+                limits=limits,
+                timeout_seconds=_budget(deadline),
+            )
+    except OSError as exc:  # no room for the image, or nowhere to put it
+        msg = f"the page image could not be handed to {OCR_TOOL}: {exc.strerror}"
+        raise ExtractionError(msg) from exc
 
     if recognised.exit_code != 0:
         detail = recognised.stderr.splitlines()[0] if recognised.stderr else "no further detail"
