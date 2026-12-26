@@ -104,9 +104,9 @@ sudo apt install poppler-utils tesseract-ocr tesseract-ocr-por     # Debian/Ubun
 sudo dnf install poppler-utils tesseract tesseract-langpack-por    # Fedora
 ```
 
-A scanned PDF can take up to 10 seconds, and `ordo scan` shows which file it is
-reading. To leave scanned PDFs alone, put `disabled_extractors = ["ocr"]` under
-`[extract]` in the configuration.
+A scanned PDF can take up to 10 seconds, and `ordo scan` and `ordo run` show
+which file they are reading. To leave scanned PDFs alone, put
+`disabled_extractors = ["ocr"]` under `[extract]` in the configuration.
 
 Then, once you trust it:
 
