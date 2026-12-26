@@ -114,6 +114,32 @@ class TestQueueing:
         assert 'mode = "assisted"' in output
         assert "it asks first" in output
 
+    @pytest.mark.parametrize(
+        ("disposal", "promise"),
+        [
+            ("trash", "Everything above is reversible with `ordo undo`."),
+            (
+                "unlink",
+                "Everything above is reversible with `ordo undo`, "
+                'except a duplicate that "unlink" deletes for good.',
+            ),
+        ],
+    )
+    def test_shadow_mode_promises_undo_only_for_what_it_can_undo(
+        self, home: Path, disposal: str, promise: str
+    ) -> None:
+        invoke("init", "--yes")
+        config = home / ".config" / "ordo" / "config.toml"
+        text = config.read_text(encoding="utf-8")
+        old = 'duplicate_disposal = "trash"'
+        assert old in text
+        config.write_text(text.replace(old, f'duplicate_disposal = "{disposal}"'), "utf-8")
+        download(home)
+
+        output = invoke("scan", str(home / "Downloads"), "--apply")
+
+        assert output.endswith(f"config.toml. {promise}\n")
+
 
 class TestListing:
     def test_the_list_shows_the_queue_and_moves_nothing(self, home: Path) -> None:
