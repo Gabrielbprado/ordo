@@ -27,6 +27,7 @@ from ordo.cli.render import (
     styled,
     warn_source_left,
     warn_undo_left,
+    warn_undone_from_trash,
 )
 from ordo.errors import OrdoError
 from ordo.journal.store import OperationRecord, OperationState
@@ -212,6 +213,8 @@ def undo_command(
         )
         if result.left_at is not None:
             warn_undo_left(result.left_at, result.left_reason)
+        if result.missing_at is not None:
+            warn_undone_from_trash(result.missing_at)
 
     summary = f"\n{len(targets) - len(refused)} of {len(targets)} operation(s) undone"
     if not refused:

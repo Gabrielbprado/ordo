@@ -186,6 +186,15 @@ def warn_undo_left(path: Path, reason: str | None) -> None:
     warn(f"there is still a file at {shorten(path)}: {reason.replace(str(path), 'it')}.")
 
 
+def warn_undone_from_trash(missing_at: Path) -> None:
+    """Say that an undo found nothing at `missing_at` and used the trash instead."""
+    warn(
+        f"this file came from the trash, because it was no longer at {shorten(missing_at)}. "
+        "There may be another copy of it, where it was moved to or on a disk that is not "
+        "connected."
+    )
+
+
 def warn_unfinished(names: Sequence[str]) -> None:
     """Say which files were left alone because they may still be changing."""
     console.print(

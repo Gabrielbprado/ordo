@@ -12,12 +12,12 @@ journal before the move happened — not to somewhere a caller chose now.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from ordo.errors import OrdoError
+from ordo.errors import OrdoError, SafetyError
 from ordo.journal.store import Journal, OperationRecord
-from ordo.safety.fsops import ensure_directory, hash_file, safe_move
+from ordo.safety.fsops import HASH_ALGORITHM, ensure_directory, hash_file, safe_move
 from ordo.trash import restore_from_trash
 
 __all__ = ["UndoResult", "undo_operation"]
@@ -36,6 +36,10 @@ class UndoResult:
     left_at: Path | None = None
     #: Which of these it was, as a sentence that names the file, if that is known.
     left_reason: str | None = None
+    #: Where ordo had filed it, if nothing was there and the file came back from
+    #: the trash instead.  A copy that was moved, or whose disk is not
+    #: connected, may still exist, and ordo cannot tell.
+    missing_at: Path | None = None
     refusal: str | None = None
 
 
@@ -166,10 +170,12 @@ def _undo_without_the_filed_one(record: OperationRecord) -> UndoResult | None:
     if _is_back(record):
         return UndoResult(record.id, reversed_=True, restored_to=record.source_path)
     if record.trash_path is not None:
-        # The source was still there when an interrupted run was cleaned up, and
-        # went to the trash.  The filed one was that same file on another mount,
-        # or somebody has deleted it since.
-        return _restore_from_trash(record, record.trash_path)
+        # The source went to the trash after a move to another disk, because of
+        # `cross_fs_source_disposal` or when an interrupted run was cleaned up.
+        # The filed one was deleted or moved since, its disk is not connected,
+        # or it was that same file on another mount.
+        result = _restore_from_trash(record, record.trash_path)
+        return replace(result, missing_at=record.final_path) if result.reversed_ else result
     return None
 
 
@@ -229,10 +235,41 @@ def _restore_from_trash(record: OperationRecord, trashed: Path) -> UndoResult:
     if unusable is not None:
         return UndoResult(record.id, reversed_=False, refusal=unusable)
 
+    # One that is gone is told by `restore_from_trash`.
+    if os.path.lexists(trashed):
+        refusal = _not_what_ordo_trashed(record, trashed)
+        if refusal is not None:
+            return UndoResult(record.id, reversed_=False, refusal=refusal)
+
     restored = restore_from_trash(trashed, destination=record.source_path)
     return UndoResult(
         record.id,
         reversed_=True,
         restored_to=restored,
         left_at=trashed if os.path.lexists(trashed) else None,
+    )
+
+
+def _not_what_ordo_trashed(record: OperationRecord, trashed: Path) -> str | None:
+    """Why `trashed` cannot be taken for the file ordo sent to the trash, if so.
+
+    Once the trash is emptied, the next file with that name takes the same path.
+    """
+    unsure = f"ordo cannot tell whether {trashed} is the file it sent to the trash"
+    if record.hash_algorithm != HASH_ALGORITHM:
+        return (
+            f"{unsure}: that was recorded with {record.hash_algorithm}, "
+            f"and this installation uses {HASH_ALGORITHM}. Nothing was changed"
+        )
+    try:
+        same = hash_file(trashed)[0] == record.content_hash
+    except SafetyError:  # A link or a folder, and ordo only files regular files.
+        same = False
+    except OrdoError as exc:
+        return f"{unsure}: {exc}. Nothing was changed"
+    if same:
+        return None
+    return (
+        f"what is now at {trashed} is not the file that ordo sent to the trash, "
+        "so it was left there. Nothing was changed"
     )
