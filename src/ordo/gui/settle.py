@@ -15,7 +15,7 @@ from ordo.cli.commands.organize import folder_for
 from ordo.cli.render import shorten
 from ordo.config.loader import load_config
 from ordo.config.models import Config
-from ordo.gui.plan import PlanRow, plain
+from ordo.gui.plan import DELETED_FOR_GOOD, PlanRow, plain
 from ordo.journal.store import Journal, PlannedOperation
 from ordo.pipeline.approval import ApprovalResult, approve_plan, reject_plan
 from ordo.pipeline.router import may_still_change
@@ -41,6 +41,8 @@ def settle(row: PlanRow, *, approve: bool, config_path: Path, journal_path: Path
     if operation is None:
         return Settled(row, row.hint)
     config = load_config(config_path)
+    if approve and config.safety.duplicate_disposal == "unlink" and not row.warned:
+        return _not_warned(row)
     with Journal(journal_path) as journal:
         if not approve:
             result = reject_plan(operation, journal=journal, config=config)
@@ -101,14 +103,34 @@ def _settled(
     return Settled(replace(row, state="moved", hint=hint), message)
 
 
-def _not_moved(row: PlanRow, reason: str) -> Settled:
-    """The move did not happen.  It can be tried again, with the same checks."""
+def _not_warned(row: PlanRow) -> Settled:
+    """Approve could delete this file for good, and the plan did not say so."""
+    reason = (
+        "your configuration now deletes a file for good if the same file is already "
+        "at its destination, and this plan did not say so."
+    )
     return Settled(
         replace(
             row,
             state="not moved",
             reason=reason,
-            hint="Approve tries again. For a new plan, choose the folder again.",
+            hint="Approve and Reject are off because your configuration has changed. "
+            "Choose the folder again for a new plan.",
+            operation=None,
+        ),
+        f"{row.name} was not moved: {reason} Choose the folder again for a new plan.",
+    )
+
+
+def _not_moved(row: PlanRow, reason: str) -> Settled:
+    """The move did not happen.  It can be tried again, with the same checks."""
+    warning = f"{DELETED_FOR_GOOD} " if row.warned else ""
+    return Settled(
+        replace(
+            row,
+            state="not moved",
+            reason=reason,
+            hint=f"Approve tries again. {warning}For a new plan, choose the folder again.",
         ),
         f"{row.name} was not moved: {reason}",
     )

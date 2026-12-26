@@ -521,6 +521,22 @@ class TestOrdinaryIOFailures:
 
         assert list(documents.iterdir()) == []
 
+    @pytest.mark.skipif(os.getuid() == 0, reason="root writes everywhere")
+    def test_a_folder_that_cannot_be_written_to_is_named(
+        self, workspace: tuple[Path, Path]
+    ) -> None:
+        downloads, documents = workspace
+        source = make_file(downloads, "nota.pdf")
+        documents.chmod(0o500)
+        try:
+            with pytest.raises(FileSystemError) as refused:
+                safe_move(source, documents / "nota.pdf", allowed_roots=[documents])
+        finally:
+            documents.chmod(0o700)
+
+        assert str(refused.value) == f"cannot write to the folder {documents}: Permission denied"
+        assert source.exists()
+
     def test_a_source_with_no_read_permission_is_refused_cleanly(
         self, workspace: tuple[Path, Path]
     ) -> None:

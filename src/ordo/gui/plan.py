@@ -34,13 +34,19 @@ from ordo.privacy.retention import enforce_retention
 from ordo.safety.firefox import listed_once
 from ordo.visible import one_line
 
-__all__ = ["PlanRow", "PlanSummary", "plain", "plan_folder", "words"]
+__all__ = ["DELETED_FOR_GOOD", "PlanRow", "PlanSummary", "plain", "plan_folder", "words"]
 
 #: Qt starts a new line at these two, which a terminal does not.
 _LINE_BREAKS = {0x2028: "\\u2028", 0x2029: "\\u2029"}
 
 #: What Reject does, at the end of the hint of every move it is offered for.
 _REJECT = "Reject leaves it where it is, and ordo remembers that."
+
+#: Said about every move when `duplicate_disposal` is "unlink", because the same
+#: file can get there between the plan and the click.  `ordo undo` cannot help then.
+DELETED_FOR_GOOD = (
+    "If the same file is already at the destination by then, Approve deletes this one for good."
+)
 
 #: What a state means, for the ones whose name does not say why.
 _STATE_REASONS = {
@@ -77,6 +83,8 @@ class PlanRow:
     hint: str = ""
     #: The move the person can approve or reject, if there is one.
     operation: PlannedOperation | None = None
+    #: Whether `hint` says that Approve may delete this file for good.
+    warned: bool = False
 
     def rejected(self) -> PlanRow:
         """This row once the person has said no to its move."""
@@ -211,20 +219,23 @@ def _row(
         decided_by=source_label(decision.decided_by),
         hint=_hint(preview, destination, new_name, config),
         operation=None if preview.state == "in_place" else operation,
+        warned=preview.state != "in_place" and config.safety.duplicate_disposal == "unlink",
     )
 
 
 def _hint(preview: PreviewOutcome, destination: str, new_name: str, config: Config) -> str:
     if preview.state == "in_place":
         return "There is no move to approve or reject: it is already where it belongs."
-    trash = config.safety.duplicate_disposal == "trash"
-    gone = "puts this one in the trash" if trash else "deletes this one for good"
+    for_good = config.safety.duplicate_disposal == "unlink"
     approve = f"Approve moves this file to {destination} as {new_name}."
     if preview.state == "collision":
         approve += " If the name is free by then, it gets no number."
+    if preview.state == "duplicate" and os.path.lexists(preview.final_path):
+        gone = "deletes this one for good" if for_good else "puts this one in the trash"
+        approve = f"The same file is already there, so Approve {gone}."
+    elif for_good:
+        approve += f" {DELETED_FOR_GOOD}"
     elif preview.state == "duplicate":
-        if os.path.lexists(preview.final_path):
-            approve = f"The same file is already there, so Approve {gone}."
-        else:  # the same file is in this plan, and may not have been approved
-            approve += f" If the same file is there by then, Approve {gone}."
+        # The same file is in this plan, and may not have been approved.
+        approve += " If the same file is there by then, Approve puts this one in the trash."
     return f"{approve} {_REJECT}"

@@ -506,7 +506,9 @@ destination — a hash check ran before anything was removed — and keeping a
 second copy would fill the trash for no safety gain.
 
 Setting `duplicate_disposal = "unlink"` means `ordo undo` cannot restore a
-de-duplicated source: there is nothing left to restore.
+de-duplicated source: there is nothing left to restore. The window of `ordo gui`
+then says so for each move, and moves nothing if this setting changed to
+`"unlink"` after the plan was made.
 
 ## `[journal]`
 

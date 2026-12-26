@@ -20,6 +20,7 @@ import locale
 import os
 import signal
 import socket
+import sqlite3
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -81,6 +82,11 @@ _HAND_OVER_SECONDS = 0.1
 _QUIET_CLOSE_MS = 1000
 
 
+def _in_use(exc: sqlite3.OperationalError) -> bool:
+    """Whether another program kept the history locked for too long."""
+    return exc.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY
+
+
 class _PlanThread(QThread):
     """Works out one plan, and hands it over in pieces."""
 
@@ -112,6 +118,13 @@ class _PlanThread(QThread):
             failure = printable(str(exc))  # laid out in lines by ordo itself
         except (OrdoError, OSError) as exc:
             failure = plain(str(exc))
+        except sqlite3.OperationalError as exc:
+            if not _in_use(exc):
+                raise
+            failure = (
+                "Another program is using the history of ordo, so the plan is not complete. "
+                "Nothing was moved. Try again in a moment."
+            )
         finally:
             self.progress.emit(self._rows, 0, 0)
             self.ended.emit(summary, failure)
@@ -155,6 +168,15 @@ class _SettleThread(QThread):
             failure = printable(str(exc))  # laid out in lines by ordo itself
         except (OrdoError, OSError) as exc:
             failure = f"{self._row.name}: {plain(str(exc))}"
+        except sqlite3.OperationalError as exc:
+            if not _in_use(exc):
+                raise
+            failure = f"{self._row.name}: another program is using the history of ordo, so " + (
+                "ordo could not finish. The file may have been moved already. Run ordo doctor "
+                "in the terminal to find out."
+                if self._approve
+                else "your answer was not saved. Try again in a moment."
+            )
         finally:
             self.ended.emit(settled, failure)
 
@@ -280,7 +302,7 @@ class PlanWindow(QWidget):
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.setFileMode(QFileDialog.FileMode.Directory)
         dialog.setOption(QFileDialog.Option.ShowDirsOnly)
-        dialog.filesSelected.connect(self._picked)
+        dialog.filesSelected.connect(lambda names: self._picked(names, _typed(dialog)))
         dialog.open()
 
     def _start_folder(self) -> Path:
@@ -288,11 +310,13 @@ class PlanWindow(QWidget):
         # `Path.is_dir` raises for a folder it may not look at, before Python 3.14.
         return next((path for path in watched if os.path.isdir(path)), Path.home())  # noqa: PTH112
 
-    def _picked(self, names: list[str]) -> None:
+    def _picked(self, names: list[str], typed: str) -> None:
         # While a path is typed, the dialog selects the folders on the way to it, and
-        # may not have dropped them yet.  The one that was meant is the longest.
-        if names:
-            self.show_plan(Path(max(names, key=len)))
+        # may not have dropped them yet.  The one that was meant is the one in the
+        # field, or else the longest.
+        paths = [os.path.realpath(name) for name in names]
+        if paths:
+            self.show_plan(Path(typed if typed in paths else max(paths, key=len)))
 
     # Working out the plan ----------------------------------------------------
 
@@ -450,6 +474,14 @@ class PlanWindow(QWidget):
         if self._thread is not None:
             self._thread.requestInterruption()
         event.accept()
+
+
+def _typed(dialog: QFileDialog) -> str:
+    """The folder in the text field of the dialog, if it has one."""
+    field = dialog.findChild(QLineEdit)
+    text = field.text() if isinstance(field, QLineEdit) else ""
+    folder = Path(dialog.directory().absolutePath())
+    return os.path.realpath(folder / os.path.expanduser(text))  # noqa: PTH111
 
 
 def _list_of_files(model: _PlanModel) -> QTableView:

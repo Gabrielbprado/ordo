@@ -244,7 +244,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   click, which counts in every mode and changes no setting. The file is checked
   again first, as in `ordo review`: one that changed, is gone or is still being
   written stays, and the window says why. Moves appear in `ordo history` and are
-  taken back with `ordo undo`, and a rejection is remembered.
+  taken back with `ordo undo`, and a rejection is remembered. With
+  `duplicate_disposal = "unlink"`, every move says first that the file is deleted
+  for good if the same file is already there.
 
 ### Changed
 
