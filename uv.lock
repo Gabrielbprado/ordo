@@ -597,7 +597,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.7" },
     { name = "pyside6-essentials", marker = "extra == 'gui'", specifier = ">=6.10" },
     { name = "rich", specifier = ">=13.7" },
-    { name = "typer", specifier = ">=0.12" },
+    { name = "typer", specifier = ">=0.15.4" },
 ]
 provides-extras = ["fast-hash", "gui"]
 
