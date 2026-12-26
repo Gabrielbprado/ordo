@@ -1149,7 +1149,8 @@ def undo_first(window: PlanWindow) -> str:
     window.history.table.selectRow(0)
     QTest.mouseClick(window.history.undo, Qt.MouseButton.LeftButton)
     until(lambda: not window.busy)
-    return window.status.text()
+    said: str = window.status.text()
+    return said
 
 
 class _SlowUndo:
