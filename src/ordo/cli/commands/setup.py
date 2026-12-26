@@ -784,7 +784,7 @@ def _check_journal(context: AppContext, config: Config) -> list[Check]:
                         else ""
                     )
                     + (
-                        ". Another file has the old name now, and the original is in the trash: "
+                        ". Something else has the old name now, and the original is in the trash: "
                         f"{', '.join(originals)}"
                         if originals
                         else ""

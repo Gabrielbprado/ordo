@@ -302,7 +302,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the place in the trash. If the copy ordo had kept is gone too, they say that the
   only copy ordo knows of is in the trash. `ordo undo` does not overwrite the new
   file. `doctor` also looks for leftover `.ordo-tmp-*` files in the folder that an
-  interrupted move started from.
+  interrupted move started from, and deletes only an empty one or the beginning of
+  a file that is still there.
   ([#102](https://github.com/Gabrielbprado/ordo/issues/102))
 - **The only copy of a file no longer goes to the trash as a duplicate of itself.**
   If the destination was the folder of the file itself, seen through an overlay

@@ -77,7 +77,7 @@ class ReconcileResult:
     left_at: Path | None = None
     #: Where a source that was still there went, if it was trashed just now.
     trashed_to: Path | None = None
-    #: Where the source is in the trash, if another file has its old name now.
+    #: Where the source is in the trash, if something else has its old name now.
     original_at: Path | None = None
     #: The operation is undone, and `detail` says something the user should know.
     noteworthy: bool = False
@@ -136,7 +136,7 @@ def reconcile(
 
     for listed in journal.pending():
         if not journal.hold(listed.id):
-            in_progress.add(listed.planned_path.parent)
+            in_progress |= {listed.source_path.parent, listed.planned_path.parent}
             report.running.append(
                 ReconcileResult(listed.id, "running", f"{listed.source_path} is being moved")
             )
@@ -169,7 +169,7 @@ def reconcile(
             journal.release(listed.id)
 
     # On FAT a finished copy looks as old as the original in every way, so a
-    # directory that something is being moved into has to wait.
+    # directory that something is being moved into, or put back into, has to wait.
     for directory in sorted((journal.destinations() | interrupted.keys()) - in_progress):
         _sweep_temp_files(journal, directory, report, interrupted.get(directory, []), now=now)
 
@@ -189,9 +189,9 @@ def _resolve_one(
     landed_at = placed[0] if placed is not None else None
     trashed_at = _in_the_trash(record)
     replaced = (
-        source_exists
-        and trashed_at is not None
-        and _holds_content(record, record.source_path) is None
+        trashed_at is not None
+        and os.path.lexists(record.source_path)
+        and not (source_exists and _holds_content(record, record.source_path))
     )
 
     if source_exists and not replaced:
@@ -502,7 +502,9 @@ def _sweep_temp_files(
     """Report the last copies among the `.ordo-tmp-*` files, and delete abandoned ones.
 
     `interrupted` are the operations that were cut off while filing something
-    into this folder, or out of it.  Without any, nothing here is deleted.
+    into this folder, or out of it.  Without any, nothing here is deleted.  If
+    they were all filing out of it, a finished copy stays too: an `ordo undo` that
+    is running now may have made it, and the journal does not say that one runs.
 
     A temporary file that is only seconds old may belong to a move happening
     right now in another process, so only clearly abandoned ones are removed.
@@ -521,6 +523,7 @@ def _sweep_temp_files(
         return
 
     moment = now if now is not None else time.time()
+    filing_into = any(record.planned_path.parent == directory for record in interrupted)
     for path in found:
         try:
             holds = _what_it_holds(journal, path)
@@ -535,7 +538,7 @@ def _sweep_temp_files(
             ):
                 report.unknown_files.append(path)
                 continue
-            if not interrupted:
+            if holds == "spare copy" and not filing_into:
                 continue
             path.unlink()
         except OSError:  # pragma: no cover — raced with another process
