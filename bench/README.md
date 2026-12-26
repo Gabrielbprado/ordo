@@ -38,36 +38,75 @@ by:** sending more to triage does not dilute it, and it counts the distractors t
 
 What keeps the figures honest:
 
-- **The figures to quote are the held-out ones.** Four of the six templates of every
-  category live in modules named `held_out_*`. Do not read them, and do not choose a
-  keyword or a threshold by looking at their score. Tune on the others. The command scores
-  them only when asked, with `--held-out`: ask once the classifier is finished. A held-out
-  template that somebody read to fix an error moves to the tuning modules, and a new one
-  replaces it. The first set, `held_out_pt` and `held_out_en`, has been read: ordo's
-  keywords were tuned on it, so its score is not one to quote any more.
-- **There are two held-out sets, and a set wears out.** Whoever sees a score and then
-  changes the classifier has learned something from that set. The second one,
-  `held_out_2_*`, was written after the first had been scored several times.
-  `--held-out held_out_2` scores it alone; what the classifier learns from stays the same.
-  ordo's keywords have been changed because of its first score too: their author was told
-  what kind of document went to the wrong folder, not its text. So a later score on it is a
-  check, and the proof is a set nobody has used.
-  Say which sets a figure is from.
+- **The figures to quote are the held-out ones, from a set nobody has used.** Thirteen of
+  the fifteen templates of every category, in each language, live in modules named
+  `held_out_*`. Do not read them, and do not choose a keyword or a threshold by looking at
+  their score. Tune on the others. The command scores them only when asked, with
+  `--held-out`: ask once the classifier is finished.
+- **A set wears out.** Whoever sees a score and then changes the classifier has learned
+  something from that set. **All five sets here are used up**, and
+  [the next section](#the-five-held-out-sets) says what each one was for. If you change
+  what the classifier answers, no score on them proves the new version. It needs a new
+  set, written by someone who has not seen the classifier, committed before it is scored,
+  and scored once. Say which set a figure is from.
 - **No classifier is scored on a template it learned from.** The held-out templates are
   scored by a classifier built from all the tuning ones; the tuning ones are scored in two
   halves, each by a classifier built from the other half.
 - **It sees what ordo would show it**: the text normalized and cut at 4000 characters, the
   file name and the media type. No label, no template id.
-- **Eighty held-out templates are few.** 56 of them have a category, 28 per language, so
-  one template that always goes to the wrong folder is 1.8% of the total, and 7.1% of the
-  second set alone. Raising
-  `--renders` repeats the same templates; it does not add evidence. So this benchmark can
-  show that a classifier is bad. It cannot show that one is wrong less than 2% of the time.
+- **One set is few templates.** The third, the fourth and the fifth have 60 each. 42 of
+  them have a category, 21 per language, so one template that always goes to the wrong
+  folder is 2.4% of the set. Raising `--renders` repeats the same templates; it does not
+  add evidence. So this benchmark can show that a classifier is bad. It cannot show that
+  one is wrong less than 2% of the time.
 - **Read each language, not only the total.** A classifier that files everything in one
   language and almost nothing in the other still has a fair total.
 
-Where ordo started from, before it filed documents by their words (held-out templates,
-seed 0, five documents per template):
+## The five held-out sets
+
+| Set | Modules | Templates | What it was for |
+| --- | --- | --- | --- |
+| first | `held_out_pt`, `held_out_en` | 60 | Read, and used to tune the phrases. |
+| second | `held_out_2_*` | 20 | A check. The phrases were changed because of its first score. |
+| third | `held_out_3_*` | 60 | Failed an early version for finding too little. Then a rehearsal, scored many times while the classifier changed. |
+| fourth | `held_out_4_*` | 60 | Scored once as a proof, and **that version failed**: it filed one distractor. The classifier was changed after it, so it is a rehearsal now. |
+| fifth | `held_out_5_*` | 60 | **The proof.** Scored once, on a finished version. Nothing in the classifier was changed because of it. |
+
+The criterion, from [issue 4](https://github.com/Gabrielbprado/ordo/issues/4): no document
+in a wrong folder, no distractor filed, and at least 60% correct in each language, at two
+seeds. The third, fourth and fifth sets were committed before they were first scored, and
+published only after the fifth had been.
+
+ordo at commit `705d295`, each set alone, five documents per template. Per language and
+seed, a set has 105 documents with a category and 45 distractors:
+
+| Set | Seed | Correct, Portuguese | Correct, English | Wrong folder | Distractors filed |
+| --- | --- | --- | --- | --- | --- |
+| **fifth, the proof** | 0 | 70 (66.7%) | 67 (63.8%) | 0 | 0 of 90 |
+| **fifth, the proof** | 100 | 71 (67.6%) | 67 (63.8%) | 0 | 0 of 90 |
+| fourth, a rehearsal | 0 | 76 (72.4%) | 80 (76.2%) | 0 | 0 of 90 |
+| fourth, a rehearsal | 100 | 73 (69.5%) | 79 (75.2%) | 0 | 0 of 90 |
+| third, a rehearsal | 0 | 71 (67.6%) | 66 (62.9%) | 0 | 0 of 90 |
+| third, a rehearsal | 100 | 70 (66.7%) | 64 (61.0%) | 0 | 0 of 90 |
+
+**These are invented documents. None of these figures is real-world accuracy.** The proof
+was one score on the fifth set, at commit `3b277b1`; the two rows above repeat it on later
+code and give the same numbers. The rehearsals are optimistic: the classifier was changed
+after somebody saw how it did on those sets. Everything that is not correct waits in
+triage.
+
+To repeat a row:
+
+```sh
+python -m bench.score --held-out held_out_5 --seed 0
+python -m bench.score --held-out held_out_5 --seed 100
+```
+
+The scorer prints "the figures to quote" above any held-out set. It does not know which
+ones are used up.
+
+Where ordo started from, before it filed documents by their words (the first two held-out
+sets, seed 0, five documents per template):
 
 | | documents | correct | wrong | triage | distractors | distractors filed |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -84,13 +123,14 @@ configuration `ordo init` writes and no model: the rules, then the words.
 weighs them. They were chosen by reading official forms and laws, the tuning templates and
 the first held-out set. What the phrases do not settle goes to the weights that
 `src/ordo/classify/learned.py` reads, and how sure those must be was set by looking at the
-scores on every set in this directory. So a score on any of them is optimistic and is not
-one to quote. `receipts` always scores zero there: the words leave every receipt in triage, because an unpaid
-bill filed as a receipt is a forgotten bill.
+scores on the sets used before the fifth. So a score on any of those is optimistic and is
+not one to quote. `receipts` always scores zero: the words leave every receipt in triage,
+because an unpaid bill filed as a receipt is a forgotten bill. So the most ordo can score
+is 85.7%.
 
 ## What is in the corpus
 
-Synthetic documents, in Portuguese (Brazil) and English (United States and United
+Synthetic documents, in Portuguese (Brazil) and English (mostly United States and United
 Kingdom), each labelled with one of the seven categories of [TAXONOMY.md](TAXONOMY.md) or
 with `triage`. A triage document is a *distractor*: a CV, a recipe, a boarding pass,
 something that belongs in no category. Filing one anyway is the worst error the benchmark
@@ -101,8 +141,8 @@ number generator and writes one document, differently each time, with sections t
 and go, blocks that change places and wording that varies the way it does between two real
 issuers. Each template declares what real-world document it imitates and whether it is
 `hard`: atypical, noisy, short, or easy to confuse with another category, while still
-having exactly one right answer under the taxonomy. There are 120: per language, six for
-each category and eighteen distractors. Four of each six are held out.
+having exactly one right answer under the taxonomy. There are 300: per language, fifteen
+for each category and 45 distractors. All but 40 are held out: 260, in five sets.
 
 ```
 bench/
@@ -115,7 +155,10 @@ bench/
     templates/            one module per writer, found automatically
       pt.py, en.py        the tuning templates
       held_out_pt.py, held_out_en.py   the first held-out set, since read for tuning
-      held_out_2_pt.py, held_out_2_en.py   the second held-out set: for scoring alone
+      held_out_2_pt.py, held_out_2_en.py   the second, used as a check
+      held_out_3_pt.py, held_out_3_en.py   the third, used as a rehearsal
+      held_out_4_pt.py, held_out_4_en.py   the fourth, which one version failed
+      held_out_5_pt.py, held_out_5_en.py   the fifth, the proof; used up too
       _example.py         two worked templates; not part of the corpus
     __main__.py           check, build, show
   learned/
@@ -150,9 +193,9 @@ From the repository root, with the project's virtualenv:
 
 ```sh
 python -m bench.score                              # score ordo as it is, on the tuning templates
-python -m bench.score --held-out                   # the figures to quote, for a finished classifier
-python -m bench.score --held-out held_out_2        # the same, with the second held-out set alone
-python -m bench.score --classifier my.module:build --seed 0 --renders 5   # score another
+python -m bench.score --held-out                   # and on the five held-out sets, all used up
+python -m bench.score --held-out held_out_5        # the same, with one held-out set alone
+python -m bench.score --classifier bench.score:ordo_today --seed 0 --renders 5   # or name another
 python -m bench.corpus check                       # every template, every rule; exit 1 on any problem
 python -m bench.corpus check --only pt             # one module of bench/corpus/templates
 python -m bench.corpus show pt/bills/energy-bill --seed 3    # one document, to read
@@ -278,10 +321,11 @@ than none.
 
 - **The documents are synthetic, and a language model wrote them.** Each template imitates
   the layout and wording of a real kind of document from the model's knowledge of such
-  documents, not from a sample of real ones. Forty of the held-out ones also follow the
-  structure of a public document, one each. The two pull requests that added them list the
-  links, so do not open those either if you write a classifier. That is still a weaker test
-  than real documents.
+  documents, not from a sample of real ones. Forty in the first two held-out sets also
+  follow the structure of a public document, one each. The two pull requests that added
+  them list the links, so do not open those either if you write a classifier. The later
+  sets drew on public pages too, some of them seen only as a search result, and their
+  links are not listed. That is still a weaker test than real documents.
   Real paperwork is stranger than anyone's idea of it: unexpected issuers, broken
   extractions, three languages on one page. A score here is closer to an upper bound than
   to a prediction of what happens in somebody's downloads folder.
@@ -303,14 +347,16 @@ than none.
   not tesseract. No file is ever created, extracted or probed.
 - **File names are a guess.** About half carry a hint of what the file is; that share is
   an assumption, not a measurement, and it is the same in every category by construction.
-- **No brand is real.** People, companies and identifiers are invented. A real classifier may
-  lean on issuers it recognises; here there are none to recognise.
+- **No company is real.** People, companies and identifiers are invented. A few pages name a
+  real public body, or a product such as Windows or WhatsApp. A real classifier may lean on
+  issuers it recognises; here there are next to none to recognise.
 - **No identifier checks out.** CPF and CNPJ numbers fail their check digits on purpose, so
   that none can be a real person's, and the check digits of a boleto line are random. A
   classifier that verifies them finds nothing to verify here, and scores lower than it
   would on real paperwork.
-- **Two languages, three countries.** Brazilian Portuguese and US/UK English. Nothing is
-  claimed about any other.
+- **Two languages, few countries.** Brazilian Portuguese, and English mostly from the
+  United States and the United Kingdom. The fourth set also has documents from Australia,
+  Canada, India, Ireland and New Zealand, a few of each. Nothing is claimed about any other.
 - **Reproducible, within limits.** The same seed gives the same corpus for the same code.
   Across Python versions that is an observation, not a promise: the worked examples build
   byte for byte the same under 3.11, 3.12 and 3.14, but Python guarantees only
