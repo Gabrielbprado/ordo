@@ -262,11 +262,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Approve or reject each move in the window.** Nothing moves without that
   click, which counts in every mode and changes no setting. The file is checked
   again first, as in `ordo review`: one that changed, is gone or is still being
-  written stays, and the window says why. Moves appear in `ordo history` and are
-  taken back with `ordo undo`, and a rejection is remembered. With
+  written stays, and the window says why. Moves appear in `ordo history`, and a
+  rejection is remembered. With
   `duplicate_disposal = "unlink"`, every move says first that the file is deleted
   for good if the same file is already there, on the same device, on a line of
   its own that is never cut off.
+- **See the history and undo a move in the window.** "History" lists the newest
+  2,000 operations, from the window and from the terminal. "Undo" puts the file
+  of the selected one back with the same checks as `ordo undo`: a file that
+  changed or is gone is left alone, and a name that was taken meanwhile is not
+  overwritten. A line with nothing to undo says why.
 
 ### Changed
 

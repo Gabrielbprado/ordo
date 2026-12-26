@@ -41,9 +41,10 @@ __all__ = [
     "state_style",
     "stdout_is_utf8",
     "styled",
+    "undo_left",
+    "undone_from_trash",
     "warn",
     "warn_source_left",
-    "warn_undo_left",
     "warn_unfinished",
 ]
 
@@ -172,24 +173,23 @@ def say_trashed_instead(names: Sequence[str] = ()) -> None:
     )
 
 
-def warn_undo_left(path: Path, reason: str | None) -> None:
-    """Say that a file is still at the path an undo has just brought one back from.
+def undo_left(path: Path, reason: str | None) -> str:
+    """That a file is still at the path an undo has just brought one back from.
 
     `reason` is a sentence that names the file.  It is not known for one that
     stays in the trash.
     """
     if reason is None:
-        warn(
+        return (
             f"{shorten(path)} was changed by another program, or one may still be writing "
             "to it, or it could not be removed, so what is there now was left alone."
         )
-        return
-    warn(f"there is still a file at {shorten(path)}: {reason.replace(str(path), 'it')}.")
+    return f"there is still a file at {shorten(path)}: {reason.replace(str(path), 'it')}."
 
 
-def warn_undone_from_trash(missing_at: Path) -> None:
-    """Say that an undo found nothing at `missing_at` and used the trash instead."""
-    warn(
+def undone_from_trash(missing_at: Path) -> str:
+    """That an undo found nothing at `missing_at` and used the trash instead."""
+    return (
         f"this file came from the trash, because it was no longer at {shorten(missing_at)}. "
         "There may be another copy of it, where it was moved to or on a disk that is not "
         "connected."
