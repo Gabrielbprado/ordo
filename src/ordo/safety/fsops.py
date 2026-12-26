@@ -49,6 +49,7 @@ from functools import partial
 from pathlib import Path
 from typing import Literal, Protocol
 
+from ordo import SOURCE
 from ordo.errors import (
     FileSystemError,
     HashUnavailableError,
@@ -136,7 +137,7 @@ def _new_hasher(algorithm: str | None = None) -> _Hasher:
     if _blake3 is None:
         msg = (
             "it was recorded with blake3, which is not installed; "
-            "installing `ordo-files[fast-hash]` makes it possible to compare"
+            f"installing `ordo-files[fast-hash] @ {SOURCE}` makes it possible to compare"
         )
         raise HashUnavailableError(msg)
     return _blake3()

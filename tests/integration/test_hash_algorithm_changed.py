@@ -126,7 +126,9 @@ def configure(home: Path, mode: str) -> None:
 def says_it_could_not_compare(said: str) -> None:
     assert "ordo cannot tell whether" in said
     assert "recorded with blake3, which is not installed" in said
-    assert "installing `ordo-files[fast-hash]` makes it possible" in said
+    # The name alone is not on PyPI, where anybody could take it.
+    requirement = "ordo-files[fast-hash] @ git+https://github.com/Gabrielbprado/ordo"
+    assert f"installing `{requirement}` makes it possible" in said
     for claim in ("has changed", "is not the file", "moved by something other than ordo"):
         assert claim not in said
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ordo import SOURCE
 from ordo.cli.context import AppContext
 from ordo.errors import NoWindowError
 from ordo.gui.platform import missing_library
@@ -9,16 +10,15 @@ from ordo.visible import one_line
 
 __all__ = ["gui_command"]
 
-_SOURCE = "git+https://github.com/Gabrielbprado/ordo"
 _INSTALL = f"""\
 The window needs Qt, which is not installed with ordo unless you ask for it.
 Install ordo again with it:
 
-  uv tool install "ordo-files[gui] @ {_SOURCE}"
+  uv tool install "ordo-files[gui] @ {SOURCE}"
 
 or, if you installed ordo with pipx:
 
-  pipx install --force "ordo-files[gui] @ {_SOURCE}\""""
+  pipx install --force "ordo-files[gui] @ {SOURCE}\""""
 
 
 def gui_command(context: AppContext) -> int:
