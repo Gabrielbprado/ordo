@@ -24,6 +24,7 @@ import pytest
 from typer.testing import CliRunner
 
 from ordo import __version__
+from ordo.cli.commands.setup import write_config
 from ordo.cli.main import app, main
 from ordo.config.loader import load_config
 from ordo.config.models import WatchFolder
@@ -423,6 +424,49 @@ class TestInit:
         invoke("init", "--yes", "--force")
 
         assert_config_is(home, without)
+
+    @pytest.mark.parametrize(
+        "meanwhile", ["nothing", "written", "another", "another, same number", "gone"]
+    )
+    @pytest.mark.parametrize("trouble", [OSError(errno.EIO, "broken disk"), KeyboardInterrupt()])
+    def test_a_name_that_was_taken_for_nothing_is_given_back(
+        self,
+        home: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        no_hard_links: None,
+        meanwhile: str,
+        trouble: BaseException,
+    ) -> None:
+        config = config_file(home)
+        samestat = os.path.samestat
+
+        def replace(_temporary: Path, target: Path) -> None:
+            assert target == config
+            assert target.read_bytes() == b""
+            date = target.stat().st_mtime_ns
+            if meanwhile == "written":
+                target.write_text("mine = true\n", encoding="utf-8")
+            elif meanwhile != "nothing":
+                target.rename(target.with_name("aside"))
+            if meanwhile.startswith("another"):
+                target.touch()
+            if meanwhile == "another, same number":
+                monkeypatch.setattr(os.path, "samestat", lambda *_: True)
+                date += 1000
+            if target.exists():  # only one thing tells it from the one that was taken
+                os.utime(target, ns=(date, date))
+            raise trouble
+
+        monkeypatch.setattr(Path, "replace", replace)
+
+        with pytest.raises(type(trouble)):
+            write_config(config, b"new", replace=False)
+
+        monkeypatch.setattr(os.path, "samestat", samestat)
+        left = {file.name: file.read_text(encoding="utf-8") for file in config.parent.iterdir()}
+        left.pop("aside", None)
+        stays = {"written": "mine = true\n", "another": "", "another, same number": ""}
+        assert left == ({config.name: stays[meanwhile]} if meanwhile in stays else {})
 
     def test_force_keeps_the_permissions_and_a_link(self, home: Path) -> None:
         config = config_file(home)

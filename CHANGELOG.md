@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   finishing, and a history that is damaged or read-only is explained in plain
   words. With a read-only history, **Undo** put the file back and then could not
   record it; now the file stays where it is.
+- On a disk without hard links, an empty `config.toml` no longer stays behind when
+  the configuration could not be written.
 - `ordo init` without `--force` no longer replaces a configuration that another
   program created while it was asking its questions.
 - Pressing Ctrl+C, closing the terminal or killing ordo while a document was
