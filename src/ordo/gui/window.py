@@ -52,13 +52,13 @@ from rich.text import Text
 
 from ordo.cli.context import AppContext
 from ordo.cli.render import console, shorten, warn
-from ordo.errors import ConfigError, OrdoError
+from ordo.errors import OrdoError
 from ordo.gui.history import History, HistoryRow, Undone, read_history, undo
 from ordo.gui.history_view import HistoryView
 from ordo.gui.menu import APP_ID, is_in_menu
-from ordo.gui.plan import PlanRow, PlanSummary, in_use, plain, plan_folder, words
+from ordo.gui.plan import PlanRow, PlanSummary, explain, in_use, plain, plan_folder, words
 from ordo.gui.platform import choose_platform
-from ordo.gui.settle import Settled, settle
+from ordo.gui.settle import Settled, not_settled, settle
 from ordo.gui.setup_view import SetupWindow
 from ordo.gui.widgets import (
     RowModel,
@@ -125,17 +125,16 @@ class _PlanThread(QThread):
                 on_scan=self.scan.emit,
                 cancelled=self.isInterruptionRequested,
             )
-        except ConfigError as exc:
-            failure = printable(str(exc))  # laid out in lines by ordo itself
-        except (OrdoError, OSError) as exc:
-            failure = plain(str(exc))
-        except sqlite3.OperationalError as exc:
-            if not in_use(exc):
+        except (OrdoError, OSError, sqlite3.DatabaseError) as exc:
+            known = explain(exc, self._context.journal_path)
+            if in_use(exc):
+                known = (
+                    "Another program is using the history of ordo, so the plan is not complete. "
+                    "Nothing was moved. Try again in a moment."
+                )
+            if not known:
                 raise
-            failure = (
-                "Another program is using the history of ordo, so the plan is not complete. "
-                "Nothing was moved. Try again in a moment."
-            )
+            failure = known
         finally:
             self.progress.emit(self._rows, 0, 0)
             self.ended.emit(summary, failure)
@@ -172,19 +171,13 @@ class _SettleThread(QThread):
                 config_path=self._context.config_path,
                 journal_path=self._context.journal_path,
             )
-        except ConfigError as exc:
-            failure = printable(str(exc))  # laid out in lines by ordo itself
-        except (OrdoError, OSError) as exc:
-            failure = f"{self._row.name}: {plain(str(exc))}"
-        except sqlite3.OperationalError as exc:
-            if not in_use(exc):
-                raise
-            failure = f"{self._row.name}: another program is using the history of ordo, so " + (
-                "ordo could not finish. The file may have been moved already. Run ordo doctor "
-                "in the terminal to find out."
-                if self._approve
-                else "your answer was not saved. Try again in a moment."
+        except (OrdoError, OSError, sqlite3.DatabaseError) as exc:
+            known = not_settled(
+                self._row, exc, approve=self._approve, journal_path=self._context.journal_path
             )
+            if not known:
+                raise
+            failure = known
         finally:
             self.ended.emit(settled, failure)
 
@@ -195,9 +188,12 @@ class _HistoryThread(QThread):
     #: What `work` returned, or `None` and what went wrong.
     ended = Signal(object, str)
 
-    def __init__(self, work: Callable[[], object], in_use_already: str, parent: QWidget) -> None:
+    def __init__(
+        self, work: Callable[[], object], journal_path: Path, in_use_already: str, parent: QWidget
+    ) -> None:
         super().__init__(parent)
         self._work = work
+        self._journal_path = journal_path
         self._in_use_already = in_use_already
 
     def run(self) -> None:
@@ -205,12 +201,11 @@ class _HistoryThread(QThread):
         failure = _WENT_WRONG
         try:
             result = self._work()
-        except (OrdoError, OSError) as exc:
-            failure = plain(str(exc))
-        except sqlite3.OperationalError as exc:
-            if not in_use(exc):
+        except (OrdoError, OSError, sqlite3.DatabaseError) as exc:
+            known = self._in_use_already if in_use(exc) else explain(exc, self._journal_path)
+            if not known:
                 raise
-            failure = self._in_use_already
+            failure = known
         finally:
             self.ended.emit(result, failure)
 
@@ -591,7 +586,7 @@ class PlanWindow(QWidget):
     ) -> None:
         self._offer_other_views(False)
         self.history.switch_off(off)
-        thread = _HistoryThread(work, in_use_already, self)
+        thread = _HistoryThread(work, self._context.journal_path, in_use_already, self)
         thread.ended.connect(then)
         self._thread = thread
         self._show_answers()

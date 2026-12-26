@@ -8,6 +8,8 @@ for what happened, without Qt.
 
 from __future__ import annotations
 
+import os
+import sqlite3
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -15,12 +17,13 @@ from ordo.cli.commands.organize import folder_for
 from ordo.cli.render import shorten
 from ordo.config.loader import load_config
 from ordo.config.models import Config
-from ordo.gui.plan import DELETED_FOR_GOOD, PlanRow, plain
+from ordo.errors import ConfigError
+from ordo.gui.plan import DELETED_FOR_GOOD, PlanRow, explain, in_use, plain
 from ordo.journal.store import Journal, PlannedOperation
 from ordo.pipeline.approval import ApprovalResult, approve_plan, reject_plan
 from ordo.pipeline.router import may_still_change
 
-__all__ = ["Settled", "settle"]
+__all__ = ["Settled", "not_settled", "settle"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +56,27 @@ def settle(row: PlanRow, *, approve: bool, config_path: Path, journal_path: Path
         else:
             result = approve_plan(operation, journal=journal, config=config)
     return _settled(row, operation, result, config)
+
+
+def not_settled(row: PlanRow, exc: Exception, *, approve: bool, journal_path: Path) -> str:
+    """What to say when `settle` ended in `exc`, or nothing if it is a mistake in ordo."""
+    if in_use(exc):
+        return f"{row.name}: another program is using the history of ordo, so " + (
+            "ordo could not finish. The file may have been moved already. Run ordo doctor "
+            "in the terminal to find out."
+            if approve
+            else "your answer was not saved. Try again in a moment."
+        )
+    known = explain(exc, journal_path)
+    if not known or isinstance(exc, ConfigError):
+        return known
+    if isinstance(exc, sqlite3.Error) and row.operation is not None:
+        # SQLite itself failed, which can happen after the move too.
+        here = os.path.lexists(row.operation.source_path)
+        known += (
+            " The file is still where it was." if here else " The file may have been moved already."
+        )
+    return f"{row.name}: {known}"
 
 
 def _settled(

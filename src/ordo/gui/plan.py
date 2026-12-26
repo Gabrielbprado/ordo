@@ -26,19 +26,26 @@ from ordo.cli.commands.organize import (
 from ordo.cli.render import shorten, source_label
 from ordo.config.loader import load_config
 from ordo.config.models import Config
-from ordo.errors import FileSystemError, HandledElsewhereError, OrdoError
+from ordo.errors import (
+    ConfigError,
+    FileSystemError,
+    HandledElsewhereError,
+    JournalError,
+    OrdoError,
+)
 from ordo.journal.store import Journal, PlannedOperation
 from ordo.pipeline.decision import Decision
 from ordo.pipeline.planner import PreviewOutcome, may_delete_source
 from ordo.pipeline.router import SkipReason
 from ordo.privacy.retention import enforce_retention
 from ordo.safety.firefox import listed_once
-from ordo.visible import one_line
+from ordo.visible import one_line, printable
 
 __all__ = [
     "DELETED_FOR_GOOD",
     "PlanRow",
     "PlanSummary",
+    "explain",
     "in_use",
     "plain",
     "plan_folder",
@@ -76,9 +83,34 @@ def words(code: str) -> str:
     return code.replace("_", " ")
 
 
-def in_use(exc: sqlite3.OperationalError) -> bool:
+def _error_code(exc: BaseException | None) -> int | None:
+    """The error of SQLite: the low byte is the error, the rest which kind of it."""
+    code: int | None = getattr(exc, "sqlite_errorcode", None)
+    return None if code is None else code & 0xFF
+
+
+def in_use(exc: Exception) -> bool:
     """Whether another program kept the history locked for too long."""
-    return exc.sqlite_errorcode & 0xFF == sqlite3.SQLITE_BUSY
+    return _error_code(exc) == sqlite3.SQLITE_BUSY
+
+
+def explain(exc: Exception, journal_path: Path) -> str:
+    """What went wrong, for the person, or nothing if it is a mistake in ordo."""
+    if isinstance(exc, ConfigError):
+        return printable(str(exc))  # laid out in lines by ordo itself
+    code = _error_code(exc.__cause__ if isinstance(exc, JournalError) else exc)
+    if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+        return (
+            "The history of ordo is damaged, so ordo could not finish. It is the file "
+            f"{plain(shorten(journal_path))}."
+        )
+    if code == sqlite3.SQLITE_READONLY:
+        return (
+            "ordo is not allowed to write to its history, so it could not finish. Check the "
+            f"permissions of the folder {plain(shorten(journal_path.parent))} "
+            "and of the files in it."
+        )
+    return plain(str(exc)) if isinstance(exc, (OrdoError, OSError)) else ""
 
 
 @dataclass(frozen=True, slots=True)

@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 from ordo.cli.commands import organize
 from ordo.cli.context import AppContext
 from ordo.cli.main import app
+from ordo.cli.render import shorten
 from ordo.errors import OrdoError
 from ordo.extract.probe import probe_file
 from ordo.extract.runner import ExtractionOutcome
@@ -1032,6 +1033,97 @@ class TestTheHistoryIsInUse:
         assert history() == {"pending": 1}
         CliRunner().invoke(app, ["doctor"])
         assert history() == {"applied": 1}
+
+
+class TestTheHistoryIsBroken:
+    """It cannot be read or written, and the window says so without a word of Python."""
+
+    DAMAGED = "The history of ordo is damaged, so ordo could not finish. It is the file "
+    NOT_ALLOWED = (
+        "ordo is not allowed to write to its history, so it could not finish. "
+        "Check the permissions of the folder "
+    )
+
+    @pytest.fixture(autouse=True)
+    def no_traceback(self, capfd: pytest.CaptureFixture[str]) -> Iterator[None]:
+        yield
+        assert "Traceback" not in capfd.readouterr().err
+
+    @staticmethod
+    def damage(*, whole: bool = False) -> None:
+        """Write over it: all of it, or all but the page that says what it is."""
+        journal = AppContext().journal_path
+        with closing(sqlite3.connect(journal)) as connection:
+            connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        content = journal.read_bytes()
+        kept = 0 if whole else 4096
+        journal.write_bytes(content[:kept] + b"x" * (len(content) - kept))
+
+    @pytest.mark.parametrize("whole", [False, True])
+    def test_a_damaged_one(self, window: PlanWindow, home: Path, whole: bool) -> None:
+        downloads = invented(home)
+        shown(window, downloads)
+        self.damage(whole=whole)
+        where = shorten(AppContext().journal_path)
+        assert where.startswith("~/")
+
+        row = answer(window, "setup.deb", Qt.Key.Key_A)
+        assert row[3] == "planned"
+        assert window.status.text().startswith(f"setup.deb: {self.DAMAGED}{where}.")
+        assert (downloads / "setup.deb").exists()
+        if not whole:
+            assert window.status.text().endswith(". The file is still where it was.")
+
+        assert past(window) == []
+        assert window.status.text() == f"{self.DAMAGED}{where}."
+        QTest.keyClick(window, Qt.Key.Key_P, Qt.KeyboardModifier.AltModifier)
+        until(window.history.isHidden)
+
+        shown(window, downloads)
+        assert window.status.text() == f"{self.DAMAGED}{where}."
+
+    def test_one_that_breaks_after_the_move(
+        self, window: PlanWindow, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        downloads = invented(home)
+        shown(window, downloads)
+
+        def broken(*_args: object, **_kwargs: object) -> None:
+            exc = sqlite3.DatabaseError("database disk image is malformed")
+            exc.sqlite_errorcode = sqlite3.SQLITE_CORRUPT
+            raise exc
+
+        monkeypatch.setattr("ordo.journal.store.Journal.mark_applied", broken)
+        answer(window, "setup.deb", Qt.Key.Key_A)
+
+        assert window.status.text().endswith(". The file may have been moved already.")
+        assert not (downloads / "setup.deb").exists()
+
+    @pytest.mark.parametrize("folder", [False, True])
+    def test_a_read_only_one(self, window: PlanWindow, home: Path, folder: bool) -> None:
+        downloads = scanned(home, "a.png")
+        (downloads / "b.png").write_text("b", encoding="utf-8")
+        shown(window, downloads)
+        past(window)
+        journal = AppContext().journal_path
+        closed = journal.parent if folder else journal
+        mode = closed.stat().st_mode
+        closed.chmod(0o500 if folder else 0o400)
+        try:
+            assert undo_first(window).startswith(f"{self.NOT_ALLOWED}{shorten(journal.parent)} ")
+            assert not (downloads / "a.png").exists()
+            QTest.keyClick(window, Qt.Key.Key_P, Qt.KeyboardModifier.AltModifier)
+            until(window.history.isHidden)
+            for key in (Qt.Key.Key_A, Qt.Key.Key_R):
+                window.status.clear()  # both say the same
+                assert answer(window, "b.png", key)[3] == "planned"
+                assert window.status.text().startswith(f"b.png: {self.NOT_ALLOWED}")
+            assert (downloads / "b.png").exists()
+        finally:
+            closed.chmod(mode)
+            for beside in journal.parent.glob("journal.sqlite3-*"):
+                beside.chmod(0o600)  # SQLite gives them the mode of the history
+        assert answer(window, "b.png", Qt.Key.Key_A)[3] == "moved"
 
 
 class TestTheButtons:
