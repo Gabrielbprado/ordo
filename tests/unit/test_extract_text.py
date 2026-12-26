@@ -253,18 +253,32 @@ class TestStrippingTags:
         assert strip_tags(markup) == text
 
 
+#: Four times the text takes about 4 times as long, and about 16 when the time
+#: grows with the square of the length.
+_TOO_MUCH = 9
+
+
 def _growth(work: Callable[[str], object], unit: str, end: str) -> float:
-    """How many times longer four times the text takes."""
+    """How many times longer four times the text takes.
 
-    def best(count: int) -> float:
-        spent = []
-        for _ in range(3):
-            start = time.process_time()
-            work(unit * count + end)
-            spent.append(time.process_time() - start)
-        return min(spent)
+    A busy machine only ever makes a measurement too long.  So the two lengths
+    take turns, each keeps its shortest time, and a result that is too much is
+    measured again, for up to a second, before it counts.
+    """
 
-    return best(12_000) / best(3_000)
+    def spent(text: str) -> float:
+        start = time.process_time()
+        work(text)
+        return time.process_time() - start
+
+    short, long = unit * 3_000 + end, unit * 12_000 + end
+    shorts, longs = [spent(short)], [spent(long)]
+    while len(longs) < 3 or (
+        min(longs) >= _TOO_MUCH * min(shorts) and sum(shorts) + sum(longs) < 1
+    ):
+        shorts.append(spent(short))
+        longs.append(spent(long))
+    return min(longs) / min(shorts)
 
 
 class TestTimeGrowsWithTheLength:
@@ -281,15 +295,15 @@ class TestTimeGrowsWithTheLength:
         ],
     )
     def test_marks_that_are_never_closed(self, unit: str, end: str, unfinished: bool) -> None:
-        assert _growth(lambda text: strip_tags(text, unfinished=unfinished), unit, end) < 9
+        assert _growth(lambda text: strip_tags(text, unfinished=unfinished), unit, end) < _TOO_MUCH
 
     @pytest.mark.parametrize("start", ["<w:tab", "<w:p", "<"])
     def test_blanks_inside_a_tag(self, start: str) -> None:
-        assert _growth(lambda text: strip_tags(start + text), " ", "") < 9
+        assert _growth(lambda text: strip_tags(start + text), " ", "") < _TOO_MUCH
 
     @pytest.mark.parametrize("unit", ["\x01", "\u0600", "\u0301\u0316", "\u0f73"])
     def test_characters_that_are_deleted_or_put_in_order(self, unit: str) -> None:
-        assert _growth(clean_text, unit, "a") < 9
+        assert _growth(clean_text, unit, "a") < _TOO_MUCH
 
 
 class TestTruncating:
