@@ -819,7 +819,9 @@ class TestDeletingForGood:
         words.setWordWrap(True)
         seen = label.visibleRegion().boundingRect()
         needed = words.heightForWidth(label.width())
-        return seen.topLeft().isNull() and seen.width() == label.width() and seen.height() >= needed
+        return bool(
+            seen.topLeft().isNull() and seen.width() == label.width() and seen.height() >= needed
+        )
 
     @pytest.mark.parametrize("points", [10, 16, 20], indirect=True)
     def test_the_warning_is_whole_in_every_size(
