@@ -11,16 +11,18 @@ import errno
 import os
 import shutil
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from importlib import import_module
 from pathlib import Path
 
 import pytest
 
+from ordo.errors import LastCopyError
 from ordo.journal.reconcile import reconcile
 from ordo.journal.store import Journal, OperationRecord, PlannedOperation
 from ordo.pipeline.undo import undo_operation
-from ordo.safety.fsops import HASH_ALGORITHM, hash_file
+from ordo.safety.fsops import HASH_ALGORITHM, confirm_kept, hash_file
+from ordo.trash import trash_file
 
 CONTENT = "conteudo da nota fiscal"
 
@@ -246,6 +248,181 @@ class TestCrashBetweenCopyAndSourceRemoval:
 
         assert source.exists(), "a file that is no longer the recorded one is not ours to remove"
         assert source.read_text(encoding="utf-8") == "o usuario reescreveu este arquivo"
+
+
+class TestCrashWhileRecovering:
+    """`ordo doctor` was cleaning up, and was itself stopped."""
+
+    @pytest.fixture
+    def trashed(
+        self, journal: Journal, workspace: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+    ) -> Path:
+        """Where it had just sent the source."""
+        downloads, documents = workspace
+        source = downloads / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        place(
+            journal,
+            pending_operation(journal, source, documents / "nota.pdf"),
+            documents / "nota.pdf",
+        )
+        went_to: list[Path] = []
+
+        def stop(_source: Path, _kept_at: Path, trashed_at: Path, *_: str) -> None:
+            went_to.append(trashed_at)
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as patch:
+            patch.setattr(RECONCILE, "confirm_kept", stop)
+            with pytest.raises(KeyboardInterrupt):
+                reconcile(journal, duplicate_disposal="trash")
+        assert not source.exists()
+        return went_to[0]
+
+    @pytest.mark.parametrize("name_is", ["free", "taken", "a folder", "a link"])
+    def test_the_next_run_knows_where_the_source_is(
+        self, journal: Journal, workspace: tuple[Path, Path], trashed: Path, name_is: str
+    ) -> None:
+        downloads, documents = workspace
+        source = downloads / "nota.pdf"
+        other = downloads / "outra.pdf"
+        other.write_text("outra coisa", encoding="utf-8")
+        if name_is == "taken":
+            other.rename(source)
+        elif name_is == "a folder":
+            source.mkdir()
+        elif name_is == "a link":
+            source.symlink_to(other)
+
+        report = reconcile(journal, duplicate_disposal="trash")
+
+        record = journal.recent(limit=1)[0]
+        assert (record.state, record.trash_path) == ("applied", trashed)
+        original_at = None if name_is == "free" else trashed
+        assert [result.original_at for result in report.completed] == [original_at]
+
+        result = undo_operation(record, journal=journal)
+        assert result.restored_to is not None
+        assert result.restored_to.read_text(encoding="utf-8") == CONTENT
+        assert not (documents / "nota.pdf").exists()
+        if name_is != "free":
+            assert result.restored_to != source
+            assert source.is_dir() or source.read_text(encoding="utf-8") == "outra coisa"
+
+    def test_a_copy_that_goes_away_meanwhile_is_not_reported_as_there(
+        self,
+        journal: Journal,
+        workspace: tuple[Path, Path],
+        trashed: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Right after it was looked at.  The file in the trash does not stand in for it."""
+        copy = workspace[1] / "nota.pdf"
+        record = journal.recent(limit=1)[0]
+        journal.mark_claimed(record.id, destination=copy, deduplicated=True, trash_path=trashed)
+        monkeypatch.setattr(RECONCILE, "confirm_kept", lambda *_: copy.unlink())
+
+        report = reconcile(journal, duplicate_disposal="trash")
+
+        assert not report.completed
+        assert [str(trashed) in result.detail for result in report.unresolved] == [True]
+        assert journal.recent(limit=1)[0].state == "failed"
+        assert trashed.read_text(encoding="utf-8") == CONTENT
+
+
+class TestWhileAnotherProcessPutsAFileBack:
+    """`ordo doctor` finds a finished copy that has not got its name yet.
+
+    On FAT it has the date of the original in every way.  Here `now` is later.
+    """
+
+    @pytest.fixture
+    def leftover(self, journal: Journal, workspace: tuple[Path, Path]) -> Path:
+        """What an interrupted copy of another file from the same folder left there."""
+        downloads, documents = workspace
+        other = downloads / "outra.pdf"
+        other.write_text(CONTENT.upper(), encoding="utf-8")
+        pending_operation(journal, other, documents / "outra.pdf")
+        leftover = downloads / ".ordo-tmp-deadbeef"
+        leftover.write_text(CONTENT.upper()[:5], encoding="utf-8")
+        return leftover
+
+    @staticmethod
+    def doctor_after(
+        copying: str, journal: Journal, patch: pytest.MonkeyPatch, *, running: int | None = None
+    ) -> list[Path]:
+        """Run it once the function `copying` is done; the files that it removes."""
+        hold = Journal.hold
+        module, _, name = copying.rpartition(".")
+        real: Callable[..., object] = getattr(import_module(module), name)
+        removed: list[Path] = []
+
+        def copy(*args: object) -> object:
+            made = real(*args)
+            report = reconcile(journal, now=time.time() + 7200)
+            assert len(report.rolled_back) == 1
+            removed.extend(report.removed_temp_files)
+            return made
+
+        def link(*_args: object, **_options: object) -> None:
+            raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))
+
+        # What another process holding it looks like from here.
+        patch.setattr(Journal, "hold", lambda self, row: row != running and hold(self, row))
+        patch.setattr(copying, copy)
+        patch.setattr(os, "link", link)
+        return removed
+
+    def test_an_undo_gets_to_its_end(
+        self,
+        journal: Journal,
+        workspace: tuple[Path, Path],
+        leftover: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        source, destination = workspace[0] / "nota.pdf", workspace[1] / "nota.pdf"
+        destination.write_text(CONTENT, encoding="utf-8")
+        operation_id = pending_operation(journal, source, destination)
+        journal.mark_applied(operation_id, applied_path=destination)
+        record = journal.get(operation_id)
+        assert record is not None
+        removed = self.doctor_after("ordo.safety.fsops._copy_to_temp", journal, monkeypatch)
+
+        result = undo_operation(record, journal=journal)
+
+        assert (result.reversed_, result.refusal) == (True, None)
+        assert source.read_text(encoding="utf-8") == CONTENT
+        assert removed == [leftover]
+
+    def test_a_move_that_takes_the_file_out_of_the_trash_gets_to_its_end(
+        self,
+        journal: Journal,
+        workspace: tuple[Path, Path],
+        leftover: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The journal says that it runs, so nothing in the folder is touched."""
+        source, destination = workspace[0] / "nota.pdf", workspace[1] / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        record = journal.get(pending_operation(journal, source, destination))
+        assert record is not None
+        trashed = trash_file(
+            source,
+            before_move=lambda path: journal.mark_claimed(
+                record.id, destination=destination, deduplicated=True, trash_path=path
+            ),
+        ).trashed_path
+        removed = self.doctor_after(
+            "ordo.trash._copy_to_new_file", journal, monkeypatch, running=record.id
+        )
+
+        with pytest.raises(LastCopyError) as stopped:
+            confirm_kept(source, destination, trashed, record.content_hash, record.hash_algorithm)
+
+        assert stopped.value.trashed_at is None
+        assert source.read_text(encoding="utf-8") == CONTENT
+        assert removed == []
+        assert leftover.exists()
 
 
 class TestFileSomebodyElseSavedThere:
@@ -568,6 +745,51 @@ class TestTemporaryFileSweep:
 
         assert not orphan.exists()
         assert report.removed_temp_files == [orphan]
+
+    @pytest.mark.parametrize("content", ["", CONTENT[:5]], ids=["empty", "cut short"])
+    def test_one_in_the_folder_of_the_source_is_removed_too(
+        self, journal: Journal, workspace: tuple[Path, Path], content: str
+    ) -> None:
+        """`is_same_folder` makes an empty one there, and an undo makes a copy."""
+        downloads, documents = workspace
+        source = downloads / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        pending_operation(journal, source, documents / "nota.pdf")
+        orphan = downloads / ".ordo-tmp-deadbeef"
+        orphan.write_text(content, encoding="utf-8")
+
+        report = reconcile(journal, now=time.time() + 7200)
+
+        assert report.removed_temp_files == [orphan]
+        assert not orphan.exists()
+        assert source.read_text(encoding="utf-8") == CONTENT
+
+    @pytest.mark.parametrize("known", [True, False], ids=["known", "forgotten"])
+    def test_the_only_copy_in_the_folder_of_the_source_is_kept(
+        self, journal: Journal, workspace: tuple[Path, Path], known: bool
+    ) -> None:
+        """What an undo leaves if it is stopped, and the trash is emptied after that."""
+        downloads, documents = workspace
+        source = downloads / "nota.pdf"
+        source.write_text(CONTENT, encoding="utf-8")
+        operation_id = pending_operation(journal, source, documents / "nota.pdf")
+        journal.mark_applied(
+            operation_id,
+            applied_path=documents / "nota.pdf",
+            trash_path=downloads.parent / "trashed.pdf",
+        )
+        if not known:
+            assert journal.purge_older_than(0) == 1
+        temporary = source.rename(downloads / ".ordo-tmp-deadbeef")
+        other = downloads / "outra.pdf"
+        other.write_text(CONTENT.upper() * 2, encoding="utf-8")
+        pending_operation(journal, other, documents / "outra.pdf")
+
+        report = reconcile(journal, now=time.time() + 7200)
+
+        assert (report.only_copies if known else report.unknown_files) == [temporary]
+        assert report.removed_temp_files == []
+        assert temporary.read_text(encoding="utf-8") == CONTENT
 
     def test_leaves_recent_temporaries_alone(
         self, journal: Journal, workspace: tuple[Path, Path]

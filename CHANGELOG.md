@@ -314,6 +314,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`ordo doctor` says where the original is if another file took its name.** If
+  ordo was stopped right after it sent a duplicate to the trash, and a different
+  file was then saved under the old name, `doctor` said that nothing had been
+  moved. Now the de-duplication is recorded, and `doctor` and `ordo explain` show
+  the place in the trash. If the copy ordo had kept is gone too, they say that the
+  only copy ordo knows of is in the trash. `ordo undo` does not overwrite the new
+  file. `doctor` also looks for leftover `.ordo-tmp-*` files in the folder that an
+  interrupted move started from, and deletes only an empty one or the beginning of
+  a file that is still there.
+  ([#102](https://github.com/Gabrielbprado/ordo/issues/102))
 - **`ordo review` says when approving deletes a file for good.** With
   `duplicate_disposal = "unlink"`, a duplicate on the same device was deleted
   without a word before the question, and the last line said that everything

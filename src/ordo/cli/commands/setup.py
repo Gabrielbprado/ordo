@@ -792,6 +792,9 @@ def _check_journal(context: AppContext, config: Config) -> list[Check]:
             for result in report.completed
             if result.trashed_to and config.safety.duplicate_disposal == "unlink"
         ]
+        originals = [
+            shorten(result.original_at) for result in report.completed if result.original_at
+        ]
         checks.append(
             Check(
                 "reconciliation",
@@ -810,6 +813,12 @@ def _check_journal(context: AppContext, config: Config) -> list[Check]:
                         ". On another device than the file that was kept, so sent to the trash "
                         f"instead of being deleted: {', '.join(trashed)}"
                         if trashed
+                        else ""
+                    )
+                    + (
+                        ". Something else has the old name now, and the original is in the trash: "
+                        f"{', '.join(originals)}"
+                        if originals
                         else ""
                     )
                     + "".join(
