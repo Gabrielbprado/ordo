@@ -24,7 +24,7 @@ from typer.testing import CliRunner
 pytest.importorskip("PySide6.QtWidgets", exc_type=ModuleNotFoundError)
 
 from PySide6.QtCore import QEventLoop, QModelIndex, Qt, QTimer
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QAction, QFont
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -48,6 +48,7 @@ from ordo.gui import plan
 from ordo.gui import window as window_module
 from ordo.gui.menu import APP_ID, add_to_menu
 from ordo.gui.settle import settle
+from ordo.gui.widgets import selected_rows
 from ordo.gui.window import PlanWindow, create_application
 from ordo.journal.store import Journal
 from ordo.safety import firefox
@@ -284,7 +285,10 @@ class TestThePlan:
 class TestWhatGoesWrong:
     def test_a_folder_that_is_gone(self, window: PlanWindow, home: Path) -> None:
         shown(window, home / "gone")
-        assert window.status.text() == "cannot read ~/gone: No such file or directory"
+        assert window.status.text() == (
+            "cannot read ~/gone: No such file or directory. If it is on a disk that is not "
+            "connected, connect it and choose the folder again."
+        )
         assert window.choose.isEnabled()
 
     def test_a_configuration_that_broke_meanwhile(self, window: PlanWindow, home: Path) -> None:
@@ -1181,13 +1185,15 @@ class TestTheButtons:
         assert window.table.currentIndex().row() == 1
         assert window.approve.isEnabled()
 
-    def test_there_is_none_for_all_of_the_files(self, window: PlanWindow) -> None:
+    def test_none_answers_about_what_is_not_selected(self, window: PlanWindow) -> None:
         texts = {button.text() for button in window.findChildren(QPushButton)}
         assert texts == {
             "Choose &folder…",
+            "Configured f&olders",
             "&Cancel",
             "&Approve",
             "&Reject",
+            "Select a&ll",
             "&History",
             "&Undo",
         }
@@ -1537,6 +1543,272 @@ class TestSeveralAtOnce:
         assert window.approve.isEnabled()
 
 
+def warn_about(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
+    monkeypatch.setattr(
+        plan,
+        "_warning",
+        lambda _, operation, *__: "Look first." if operation.source_path.name in names else "",
+    )
+
+
+def selected(window: PlanWindow) -> list[str]:
+    return [window.model.rows[number].name for number in selected_rows(window.table)]
+
+
+class TestSelectAll:
+    def test_it_selects_what_can_be_approved_together_and_says_what_it_left(
+        self, window: PlanWindow, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        warn_about(monkeypatch, "001.png")
+        downloads = pictures(home, 6)
+        (downloads / "locked.qwerty").write_text("x", encoding="utf-8")
+        shown(window, downloads)
+        answer(window, "003.png", Qt.Key.Key_R)
+        answer(window, "004.png", Qt.Key.Key_A)
+        window.table.clearSelection()
+
+        QTest.mouseClick(window.select_all, Qt.MouseButton.LeftButton)
+
+        assert selected(window) == ["000.png", "002.png", "005.png", "locked.qwerty"]
+        assert window.status.text() == (
+            "Selected 4 of the 7 files in the list. Left out of Approve: 1 with a warning and "
+            "1 that you rejected. Answer one at a time. Nothing to approve: 1."
+        )
+        assert window.approve.text() == "&Approve 4"
+        assert history() == {"applied": 1, "rejected": 1}, "selecting answers nothing"
+
+        press(window, Qt.Key.Key_A)
+        until(lambda: "Moved 4 of 4 files." in window.status.text())
+        assert sorted(path.name for path in downloads.iterdir()) == ["001.png", "003.png"]
+
+    def test_with_the_keyboard(self, window: PlanWindow, home: Path) -> None:
+        shown(window, pictures(home, 3))
+        window.table.setFocus()
+        for button in (window.approve, window.reject, window.select_all):
+            focused = window.focusWidget()
+            assert focused is not None
+            QTest.keyClick(focused, Qt.Key.Key_Tab)
+            assert window.focusWidget() is button
+        QTest.keyClick(window.select_all, Qt.Key.Key_Space)
+        assert window.approve.text() == "&Approve 3"
+        assert window.focusWidget() is window.table
+
+        QTest.keyClick(window.table, Qt.Key.Key_Down)
+        assert window.approve.text() == "&Approve"
+        press(window, Qt.Key.Key_L)
+        until(lambda: window.approve.text() == "&Approve 3")
+
+    def test_there_is_nothing_to_select(
+        self, window: PlanWindow, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assert not window.select_all.isEnabled(), "without a plan"
+        warn_about(monkeypatch, "000.png", "001.png")
+        shown(window, pictures(home, 2))
+        assert selected(window) == ["000.png"]
+        window.select_all.click()
+        assert selected(window) == ["000.png"], "as it was"
+        assert window.status.text() == (
+            "Nothing was selected: no move here can be approved together with others. "
+            "Left out of Approve: 2 with a warning. Answer one at a time."
+        )
+
+    def test_files_that_are_not_in_the_list_yet_are_not_passed_over_in_silence(
+        self, window: PlanWindow, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        slow = _SlowFiles(monkeypatch)
+        window.show_plan(pictures(home, 4))
+        until(slow.reading.is_set)
+        assert not window.select_all.isEnabled()
+        press(window, Qt.Key.Key_L)
+        press(window, Qt.Key.Key_C)
+        until(lambda: window.status.text() == "Stopping after the current file…")
+        slow.go_on.set()
+        until(lambda: not window.busy)
+        assert window.model.rowCount() == 1
+        window.select_all.click()
+        assert window.status.text() == (
+            "Selected 1 of the 1 files in the list. "
+            "The plan is not complete, so the folder may have more files than this list."
+        )
+        shown(window, home / "Downloads")
+        window.select_all.click()
+        assert window.status.text() == "Selected 4 of the 4 files in the list."
+
+    def test_the_ones_out_of_sight_are_pointed_out(self, window: PlanWindow, home: Path) -> None:
+        shown(window, pictures(home, 60))
+        window.select_all.click()
+        assert window.status.text() == (
+            "Selected 60 of the 60 files in the list. Scroll to see them all."
+        )
+        assert len(selected(window)) == 60
+
+
+class TestTheConfiguredFolder:
+    @staticmethod
+    def configure(home: Path, *folders: str, off: str = "") -> None:
+        config = home / ".config" / "ordo" / "config.toml"
+        head, _, rest = config.read_text(encoding="utf-8").partition("[[watch]]")
+        _, _, rest = rest.partition("\n[[")
+        watched = "\n".join(
+            f'[[watch]]\npath = "{folder}"\nenabled = {str(folder != off).lower()}\n'
+            for folder in folders
+        )
+        config.write_text(f"{head}{watched}\n[[{rest}", encoding="utf-8")
+
+    @pytest.fixture
+    def gui(
+        self, qt: QApplication, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> Callable[[Callable[[PlanWindow], None]], None]:
+        """Run `ordo gui`, and hand its window over once it is on the screen."""
+
+        def run(then: Callable[[PlanWindow], None]) -> None:
+            problems: list[BaseException] = []
+
+            class Shown(PlanWindow):
+                def showEvent(self, event: Any) -> None:  # noqa: N802
+                    super().showEvent(event)
+                    QTimer.singleShot(50, self.look)
+
+                def look(self) -> None:
+                    try:
+                        then(self)
+                    except BaseException as exc:
+                        problems.append(exc)
+                    self.close()
+
+            monkeypatch.setattr(window_module, "PlanWindow", Shown)
+            monkeypatch.setattr(window_module, "create_application", lambda _platform: qt)
+            invoke("gui")
+            if problems:
+                raise problems[0]
+
+        return run
+
+    def test_one_is_opened_with_its_plan_and_nothing_is_moved(self, gui: Any, home: Path) -> None:
+        downloads = invented(home)
+        edit_config(home, ('mode = "shadow"', 'mode = "auto"'))
+        before = tree(downloads), tree(home / "Documents")
+
+        def look(window: PlanWindow) -> None:
+            until(lambda: window.model.rowCount() == 6 and not window.busy)
+            assert window.folder.text() == "~/Downloads"
+            assert "Nothing was moved." in window.status.text()
+            assert window.focusWidget() is window.table
+
+        gui(look)
+
+        assert (tree(downloads), tree(home / "Documents")) == before
+        assert history() == {}
+
+    def test_several_are_two_keys_away(self, gui: Any, home: Path) -> None:
+        pictures(home, 2)
+        (home / "Tom & Ana").mkdir()
+        (home / "Off").mkdir()
+        self.configure(home, "~/Downloads", "~/Tom & Ana", "~/Off", "~/Downloads", off="~/Off")
+
+        def look(window: PlanWindow) -> None:
+            assert not window.busy
+            assert window.folder.text() == ""
+            assert "Choose one of your 2 configured folders" in window.status.text()
+            assert window.focusWidget() is window.configured
+            menu = window.configured.menu()
+            names = [action.text() for action in menu.actions()]
+            assert names == ["~/Downloads", "~/Tom && Ana"]
+
+            def choose() -> None:
+                QTest.keyClick(menu, Qt.Key.Key_Down)
+                QTest.keyClick(menu, Qt.Key.Key_Return)
+
+            QTimer.singleShot(200, choose)
+            QTest.keyClick(window.configured, Qt.Key.Key_Space)  # returns once it is closed
+            until(lambda: not window.busy and window.folder.text() != "")
+            assert window.folder.text() == "~/Downloads"
+            assert window.model.rowCount() == 2
+
+        gui(look)
+        assert len(list((home / "Downloads").iterdir())) == 2
+
+    def test_there_may_be_none(self, gui: Any, home: Path) -> None:
+        config = home / ".config" / "ordo" / "config.toml"
+        self.configure(home, "~/Downloads", off="~/Downloads")
+
+        def look(window: PlanWindow) -> None:
+            assert not window.busy
+            assert window.configured.isHidden()
+            assert window.status.text().startswith("Choose a folder to see")
+
+        gui(look)
+        assert "enabled = false" in config.read_text(encoding="utf-8")
+
+    def test_one_that_is_not_there_is_explained_and_can_be_tried_again(
+        self, gui: Any, home: Path
+    ) -> None:
+        """As with a disk that is not connected."""
+        self.configure(home, "~/disk/Inbox")
+
+        def look(window: PlanWindow) -> None:
+            until(lambda: "cannot read" in window.status.text())
+            assert window.isVisible()
+            assert window.status.text() == (
+                "cannot read ~/disk/Inbox: No such file or directory. If it is on a disk that "
+                "is not connected, connect it and choose the folder again."
+            )
+            (home / "disk" / "Inbox").mkdir(parents=True)
+            (home / "disk" / "Inbox" / "a.png").write_text("a", encoding="utf-8")
+            (again,) = [a for a in window.configured.menu().actions() if isinstance(a, QAction)]
+            again.trigger()
+            until(lambda: window.model.rowCount() == 1 and not window.busy)
+
+        gui(look)
+
+    @pytest.mark.skipif(os.getuid() == 0, reason="root reads everything")
+    @pytest.mark.parametrize("closed", ["Downloads", "."])
+    def test_one_that_may_not_be_read_is_explained(self, gui: Any, home: Path, closed: str) -> None:
+        (home / "outer" / "Downloads").mkdir(parents=True)
+        self.configure(home, "~/outer/Downloads")
+
+        def look(window: PlanWindow) -> None:
+            until(lambda: "cannot read" in window.status.text())
+            assert window.status.text() == "cannot read ~/outer/Downloads: Permission denied"
+            assert window.choose.isEnabled()
+
+        (home / "outer" / closed).chmod(0)
+        try:
+            gui(look)
+        finally:
+            (home / "outer" / closed).chmod(0o700)
+
+    def test_the_window_comes_before_the_plan_and_answers_meanwhile(
+        self, gui: Any, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """However long the folder takes."""
+        slow = _SlowFiles(monkeypatch)
+        pictures(home, 50)
+
+        def look(window: PlanWindow) -> None:
+            assert window.isVisible()
+            until(slow.reading.is_set)
+            assert "0 of 50" in window.status.text()
+            press(window, Qt.Key.Key_C)
+            until(lambda: window.status.text() == "Stopping after the current file…")
+            slow.go_on.set()
+            until(lambda: not window.busy)
+            assert "Cancelled" in window.status.text()
+
+        try:
+            gui(look)
+        finally:
+            slow.go_on.set()
+        assert slow.files == 1
+
+    def test_nothing_starts_in_a_window_that_was_closed(
+        self, window: PlanWindow, home: Path
+    ) -> None:
+        window.close()
+        window.open_configured()
+        assert not window.busy
+
+
 def scanned(home: Path, *names: str) -> Path:
     """A folder whose files were moved by `ordo scan --apply`, the last one last."""
     edit_config(home, ('mode = "shadow"', 'mode = "auto"'))
@@ -1618,7 +1890,8 @@ class TestTheHistory:
         assert past(window) == [("b.png", "moved"), ("a.png", "moved")]
         assert window.status.text() == (
             "2 operation(s) in the history, the newest first. "
-            "Undo puts the file of the selected one back, if there is a way."
+            "Undo puts the files of the selected ones back, if there is a way. "
+            "Select several with Shift or Ctrl."
         )
         assert undo_first(window) == "Put b.png back in ~/Downloads."
 
@@ -1772,7 +2045,7 @@ class TestTheHistory:
         assert "File: a.png\n" in view.details.toPlainText()
         assert not view.undo.isEnabled()
         QTest.keyClick(window, Qt.Key.Key_U, Qt.KeyboardModifier.AltModifier)
-        view.undo_asked.emit(1)
+        view.undo_asked.emit([1])
         # Neither a plan nor an answer can start.
         assert not window.switch.isEnabled()
         assert not window.choose.isEnabled()
@@ -1871,7 +2144,7 @@ class TestTheHistory:
 
         QTest.keyClick(view.table, Qt.Key.Key_Up)
         visited = []
-        for _ in range(12):
+        for _ in range(14):
             current = window.focusWidget()
             assert current is not None
             visited.append(current)
@@ -1882,6 +2155,7 @@ class TestTheHistory:
             view.hint,
             view.details,
             window.choose,
+            window.configured,
             window.folder,
             window.switch,
             window.status,
@@ -1891,6 +2165,153 @@ class TestTheHistory:
         until(lambda: (downloads / "b.png").exists() and not window.busy)
         QTest.keyClick(window, Qt.Key.Key_P, Qt.KeyboardModifier.AltModifier)
         until(view.isHidden)
+
+
+class _UndoByStep:
+    """`undo` for a group, which waits to be let go before each file."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.at = ""
+        self._go_on = threading.Semaphore(0)
+        monkeypatch.setattr(group_module, "undo", self)
+
+    def __call__(self, row: history_module.HistoryRow, **kwargs: Any) -> Any:
+        self.at = row.name
+        assert self._go_on.acquire(timeout=PATIENCE)
+        return history_module.undo(row, **kwargs)
+
+    def go_on(self, files: int = 1) -> None:
+        self._go_on.release(files)
+
+
+class TestUndoingSeveral:
+    @pytest.fixture
+    def step(self, monkeypatch: pytest.MonkeyPatch) -> Iterator[_UndoByStep]:
+        step = _UndoByStep(monkeypatch)
+        yield step
+        step.go_on(1000)
+
+    @staticmethod
+    def all_of(window: PlanWindow) -> None:
+        window.history.table.setFocus()
+        QTest.keyClick(window.history.table, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+
+    def test_with_the_keyboard_alone(self, window: PlanWindow, home: Path) -> None:
+        downloads = scanned(home, "a.png", "b.png", "c.png")
+        shown(window, downloads)
+        past(window)
+        view = window.history
+        QTest.keyClick(view.table, Qt.Key.Key_Down, Qt.KeyboardModifier.ShiftModifier)
+        assert view.undo.text() == "&Undo 2"
+        assert view.hint.text() == "Undo puts 2 files back, the last one that moved first."
+        assert view.undo.accessibleDescription() == view.hint.text()
+        assert view.details.toPlainText() == "2 lines selected."
+        press(window, Qt.Key.Key_U)
+        until(lambda: "Put back 2 of 2 files." in window.status.text())
+        assert view.details.toPlainText() == (
+            "Put back:\n  Put c.png back in ~/Downloads.\n  Put b.png back in ~/Downloads."
+        )
+        assert listed(window) == [("c.png", "undone"), ("b.png", "undone"), ("a.png", "moved")]
+        assert sorted(path.name for path in downloads.iterdir()) == ["b.png", "c.png"]
+        assert history() == {"applied": 1, "undone": 2}
+        assert not view.undo.isEnabled()
+        assert window.focusWidget() is view.table
+        assert window.cancel.isHidden()
+
+    def test_one_that_cannot_go_back_stays_with_its_reason(
+        self, window: PlanWindow, home: Path
+    ) -> None:
+        downloads = scanned(home, "a.png", "b.png", "c.png")
+        shown(window, pictures(home, 1))
+        answer(window, "000.png", Qt.Key.Key_R)
+        (filed,) = (home / "Documents").rglob("*b.png")
+        filed.write_text("changed since", encoding="utf-8")
+
+        past(window)
+        self.all_of(window)
+        view = window.history
+        assert view.undo.text() == "&Undo 3"
+        assert "Nothing to undo: 1." in view.hint.text()
+        press(window, Qt.Key.Key_U)
+        until(lambda: "Put back 2 of 3 files. Not put back: 1." in window.status.text())
+
+        said = view.details.toPlainText()
+        assert "Not put back:\n  b.png: " in said
+        assert "has changed since ordo moved it" in said
+        assert "Nothing to undo:\n  000.png: You rejected this move" in said
+        assert filed.read_text(encoding="utf-8") == "changed since"
+        assert {path.name for path in downloads.iterdir()} == {"000.png", "a.png", "c.png"}
+        assert listed(window)[2] == ("b.png", "moved")
+        view.table.selectRow(2)
+        assert "Not undone: " in view.details.toPlainText()
+        assert view.undo.isEnabled(), "it can be tried again"
+
+    def test_a_stop_in_the_middle_leaves_the_rest(
+        self, window: PlanWindow, home: Path, step: _UndoByStep
+    ) -> None:
+        scanned(home, "a.png", "b.png", "c.png", "d.png")
+        past(window)
+        self.all_of(window)
+        press(window, Qt.Key.Key_U)
+        until(lambda: window.status.text() == "Putting back 1 of 4: d.png…")
+        assert window.cancel.isVisible()
+        assert window.cancel.text() == "&Stop"
+        assert not window.history.undo.isEnabled()
+        assert "Stop finishes the current one" in window.history.hint.text()
+        assert not window.switch.isEnabled()
+        press(window, Qt.Key.Key_U)
+        window.history.undo_asked.emit([0, 1])
+        step.go_on()
+        until(lambda: step.at == "c.png")
+        press(window, Qt.Key.Key_S)
+        until(lambda: window.status.text() == "Stopping after the current file…")
+        step.go_on()
+        until(lambda: not window.busy)
+        assert "Put back 2 of 4 files. Stopped. Left as before: 2." in window.status.text()
+        assert history() == {"applied": 2, "undone": 2}
+        assert window.history.undo.text() == "&Undo 2"
+        press(window, Qt.Key.Key_U)
+        step.go_on(2)
+        until(lambda: "Put back 2 of 2 files." in window.status.text())
+
+    def test_closing_in_the_middle_finishes_the_current_file_only(
+        self, window: PlanWindow, home: Path, step: _UndoByStep
+    ) -> None:
+        downloads = scanned(home, "a.png", "b.png", "c.png")
+        past(window)
+        self.all_of(window)
+        press(window, Qt.Key.Key_U)
+        step.go_on()
+        until(lambda: step.at == "b.png")
+        window.close()
+        assert not window.isVisible()
+        assert not window.wait(50)
+        step.go_on(3)
+        assert window.wait(int(PATIENCE * 1000))
+        assert sorted(path.name for path in downloads.iterdir()) == ["b.png", "c.png"]
+        assert history() == {"applied": 1, "undone": 2}
+
+    def test_a_mistake_in_ordo_says_what_was_done_before_it(
+        self,
+        window: PlanWindow,
+        home: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capfd: pytest.CaptureFixture[str],
+    ) -> None:
+        def broken(row: history_module.HistoryRow, **kwargs: Any) -> Any:
+            if row.name == "b.png":
+                raise ValueError("invented")
+            return history_module.undo(row, **kwargs)
+
+        monkeypatch.setattr(group_module, "undo", broken)
+        scanned(home, "a.png", "b.png", "c.png")
+        past(window)
+        self.all_of(window)
+        press(window, Qt.Key.Key_U)
+        until(lambda: "went wrong" in window.status.text() and not window.busy)
+        assert "ValueError: invented" in capfd.readouterr().err
+        assert "Put back 1 of 3 files. Not finished: 1." in window.status.text()
+        assert "Left as before: 1." in window.status.text()
 
 
 class TestTheKeyboard:
@@ -1928,7 +2349,7 @@ class TestTheKeyboard:
         # And Tab goes through all of the window, and out of the list and the text.
         window.table.selectRow(1)
         visited = []
-        for _ in range(12):
+        for _ in range(14):
             current = window.focusWidget()
             assert current is not None
             visited.append(current)
@@ -1937,9 +2358,11 @@ class TestTheKeyboard:
             window.table,
             window.approve,
             window.reject,
+            window.select_all,
             window.hint,
             window.details,
             window.choose,
+            window.configured,
             window.folder,
             window.switch,
             window.status,
@@ -2286,3 +2709,55 @@ class TestTheProgram:
         assert "Put a.png back in ~/Downloads." in out
         assert (downloads / "a.png").exists()
         assert history() == {"undone": 1}
+
+    #: Undoes three moves together, and is in the middle of the second when it is `ready`.
+    UNDO_GROUP = """
+    from ordo.gui import history
+    real = history.undo_operation
+    calls = []
+    def slow(record, **kwargs):
+        calls.append(record)
+        if len(calls) == 2:
+            print("ready", flush=True)
+            time.sleep(2.5)
+        return real(record, **kwargs)
+    history.undo_operation = slow
+    shown.show_history()
+    def undo():
+        if shown.busy:
+            return
+        timer.stop()
+        shown.history.table.selectAll()
+        shown.history.undo.click()
+    timer = QTimer(shown)
+    timer.timeout.connect(undo)
+    timer.start(20)
+"""
+
+    @pytest.mark.parametrize("one", [signal.SIGINT, signal.SIGKILL])
+    def test_a_signal_in_the_middle_of_undoing_several(
+        self, home: Path, one: signal.Signals
+    ) -> None:
+        """The history says what happened, and what is left can be undone afterwards."""
+        downloads = scanned(home, "a.png", "b.png", "c.png")
+        with opened(self.UNDO_GROUP) as program:
+            assert program.stdout is not None
+            assert program.stdout.readline() == "ready\n"
+            program.send_signal(one)
+            out, err = program.communicate(timeout=60)
+        assert "Traceback" not in err
+        there = sorted(path.name for path in downloads.iterdir())
+        if one == signal.SIGINT:
+            assert program.returncode == 0, out + err
+            assert "finishing the undo of the current file, and leaves the others" in out + err
+            assert "After Ctrl+C, run ordo undo 2." in out + err
+            assert "Put back 2 of 3 files. Stopped. Left as before: 1." in out
+            assert "Put b.png back in ~/Downloads." in out
+            assert there == ["b.png", "c.png"]
+            assert history() == {"applied": 1, "undone": 2}
+        else:
+            assert there == ["c.png"]
+            assert history() == {"applied": 2, "undone": 1}
+        invoke("undo", "--since", "1h")
+        assert sorted(path.name for path in downloads.iterdir()) == ["a.png", "b.png", "c.png"]
+        assert history() == {"undone": 3}

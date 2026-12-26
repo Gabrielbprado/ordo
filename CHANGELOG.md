@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   history and its own undo. One that changed or failed stays where it is and does
   not stop the others, and **Stop** finishes the current file and leaves the rest.
   ([#117](https://github.com/Gabrielbprado/ordo/issues/117))
+- **Less to do in the window.** **Select all** selects every move that can be
+  approved together, and says how many it left out and why. With one folder in the
+  configuration the window opens with its plan, and with several **Configured
+  folders** lists them; opening moves nothing. **History** can undo several moves
+  at once, the last one that moved first: one that cannot go back stays where it
+  is, with its reason, and **Stop** leaves the rest as they are.
+  ([#128](https://github.com/Gabrielbprado/ordo/issues/128))
 
 ### Fixed
 
