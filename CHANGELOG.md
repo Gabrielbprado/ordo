@@ -18,9 +18,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ordo init --yes` writes for those folders. Nothing is created before you press
   Create, and no file is moved.
   ([#116](https://github.com/Gabrielbprado/ordo/issues/116))
+- **Approve or reject several moves at once in the window.** Select rows with the
+  mouse or the keyboard, `Ctrl+A` included, and the buttons say how many moves
+  they answer. A move with a warning is never approved as part of a group: the
+  window names it and you answer it by itself. Each file has its own line in the
+  history and its own undo. One that changed or failed stays where it is and does
+  not stop the others, and **Stop** finishes the current file and leaves the rest.
+  ([#117](https://github.com/Gabrielbprado/ordo/issues/117))
 
 ### Fixed
 
+- In the window, **Undo** no longer looks available while an approval is
+  finishing, and a history that is damaged or read-only is explained in plain
+  words. With a read-only history, **Undo** put the file back and then could not
+  record it; now the file stays where it is.
 - `ordo init` without `--force` no longer replaces a configuration that another
   program created while it was asking its questions.
 - Pressing Ctrl+C, closing the terminal or killing ordo while a document was
