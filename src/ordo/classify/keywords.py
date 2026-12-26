@@ -323,7 +323,7 @@ _PUBLISHED: Final = re.compile(
 )
 #: "Dear Anna," on a line of its own, folded: a letter, whatever it tells.
 _GREETS: Final = re.compile(
-    r"^\W*(?:(?:my|minha|meu) )?(?:dear(?:est)?|querid\w+|car[oa]|prezad\w+|hi|hello|ola|oi)\b"
+    r"^[^\w\n]*(?:(?:my|minha|meu) )?(?:dear(?:est)?|querid\w+|car[oa]|prezad\w+|hi|hello|ola|oi)\b"
     r"[^.\n]{0,40}$",
     re.MULTILINE,
 )

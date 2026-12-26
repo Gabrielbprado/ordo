@@ -255,6 +255,15 @@ def test_a_letter_is_no_book(monkeypatch: pytest.MonkeyPatch, greeting: str) -> 
     assert read_words(f"{greeting}\n\n{told}") is None
 
 
+def test_blank_lines_cost_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Looking for a greeting once took 22 seconds on a page like this one.
+    _the_models_say(monkeypatch, _opinion("reading", 1.0))
+    told = "The lemon tree froze in the night, and the cat sleeps on top of the television. " * 2
+    before = time.process_time()
+    assert read_words(told + "\n" * 32_000) is not None
+    assert time.process_time() - before < 5
+
+
 def test_a_manual_gives_orders(monkeypatch: pytest.MonkeyPatch) -> None:
     _the_models_say(monkeypatch, _opinion("manuals", 1.0))
     said = "The fan is white and quiet, with a cable of two metres and three speeds. " * 2
