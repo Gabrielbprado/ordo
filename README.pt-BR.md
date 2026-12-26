@@ -50,8 +50,9 @@ falta da fase 5.
 - **Ele consegue perguntar antes de mover.** O modo assistido enfileira cada
   movimentação; o `ordo review` mostra o que ele decidiu e por quê, um arquivo
   de cada vez. O arquivo é relido e reconferido na hora em que você aprova, não
-  na hora em que ele entrou na fila — e um *não* fica registrado, então a mesma
-  movimentação não é proposta de novo.
+  na hora em que ele entrou na fila — e um *não* fica registrado no modo
+  assistido, então a mesma movimentação não é proposta de novo (no modo `auto`,
+  esses arquivos são movidos mesmo assim).
 - **Só texto sai de um arquivo.** A extração tem teto de 4000 caracteres, os
   parsers externos rodam com limites de memória, CPU e relógio numa sessão
   própria, e um binário nunca é encaminhado a lugar nenhum.

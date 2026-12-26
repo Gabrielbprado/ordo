@@ -47,7 +47,8 @@ and let you work through the queue one file at a time. The daemon that watches f
 - **It can ask before it moves.** Assisted mode queues every move; `ordo review`
   shows what it decided and why, one file at a time. A file is re-read and
   re-verified at the moment you approve it, not at the moment it was queued —
-  and a *no* is remembered, so the same move is not proposed again.
+  and a *no* is remembered in assisted mode, so the same move is not proposed
+  again (`auto` moves those files anyway).
 - **Only text ever leaves a file.** Extraction is capped at 4000 characters,
   external parsers run with memory, CPU and wall-clock limits in their own
   session, and a binary is never forwarded to anything.
