@@ -58,7 +58,7 @@ def pending_operation(
             source_path=source,
             planned_path=destination,
             content_hash=digest,
-            hash_algorithm="blake3" if len(digest) == 64 else "sha256",
+            hash_algorithm=HASH_ALGORITHM,
             size_bytes=size,
             mtime_ns=probe.stat().st_mtime_ns,
             category="nf",
@@ -693,13 +693,7 @@ class TestTemporaryFileSweep:
         downloads, documents = workspace
         source = downloads / "nota.pdf"
         source.write_text(CONTENT, encoding="utf-8")
-        operation_id = pending_operation(journal, source, documents / "nota.pdf")
-        with journal.transaction() as cursor:
-            # As the executor records it, so that a digest is compared.
-            cursor.execute(
-                "UPDATE operations SET hash_algorithm = ? WHERE id = ?",
-                (HASH_ALGORITHM, operation_id),
-            )
+        pending_operation(journal, source, documents / "nota.pdf")
         temporary = documents / ".ordo-tmp-deadbeef"
         temporary.write_text(content, encoding="utf-8")
 

@@ -307,6 +307,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([#96](https://github.com/Gabrielbprado/ordo/issues/96))
 - **A trash that cannot be used no longer ends a scan with a traceback.** The file
   stays where it is, the reason is shown, and the scan goes on.
+- **Installing or removing `fast-hash` no longer breaks `ordo undo`.** Every hash
+  in the history was compared with one made by the algorithm of the current
+  installation, so undo refused every earlier move and said that the file had
+  changed. Now the algorithm recorded with each hash is used. If that is `blake3`
+  and it is not installed, ordo changes nothing, says that it could not compare,
+  and that installing `ordo-files[fast-hash]` makes it possible. The same goes
+  for a file in the trash, for the recovery of an interrupted move and for
+  `ordo review --approve`. A plan or a rejection recorded with `sha256` is found
+  again after installing the extra.
 - **`ordo undo` no longer brings back another file from the trash.** If the trash
   had been emptied and another file with the same name was in it, undo restored
   that one. Now it compares the content with what was recorded, and if they
