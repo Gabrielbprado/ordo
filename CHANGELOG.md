@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Ctrl+C while a document was being read closed ordo and left `pdftotext`,
+  `pdftoppm` or `tesseract` running by itself until it was done. ordo now stops
+  the program it started before it goes away.
+  ([#113](https://github.com/Gabrielbprado/ordo/issues/113))
+
+## [0.1.0.dev6] - 2026-12-26
+
 ### Added
 
 - **Filesystem safety core.** `resolve_safe_destination` is the single funnel
@@ -242,8 +251,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ordo looks for phrases it knows, and when they settle nothing it weighs every word on
   the page, with weights that come in the package, unless the page has fewer than 20
   words. The same weights can leave in triage what only looks like a bill, an identity
-  document or a manual. Receipts are not filed by their words: they wait in triage, because an unpaid bill filed as a receipt is a forgotten
-  bill. A rule of yours or the model can still file them.
+  document or a manual. Receipts are not filed by their words: they wait in triage,
+  because an unpaid bill filed as a receipt is a forgotten bill. A rule of yours or
+  the model can still file them.
   `ordo explain` names the words that decided. `ordo init` now suggests a category for
   books and articles, `leitura`; an earlier configuration needs it added by hand, see
   [CONFIG.md](CONFIG.md#which-categories-work-without-a-model). In `auto` mode, files
@@ -784,7 +794,3 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `history --since` and `purge --older-than` ended in a traceback for a very large
   number. Nothing is undone or erased in that case.
   ([#61](https://github.com/Gabrielbprado/ordo/issues/61))
-- Ctrl+C while a document was being read closed ordo and left `pdftotext`,
-  `pdftoppm` or `tesseract` running by itself until it was done. ordo now stops
-  the program it started before it goes away.
-  ([#113](https://github.com/Gabrielbprado/ordo/issues/113))
