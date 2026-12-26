@@ -501,7 +501,8 @@ def _report(result: ApprovalResult) -> int:
         console.print(
             styled(
                 ("•", "dim"),
-                f" #{result.operation_id} rejected; ordo will not propose this again.",
+                f" #{result.operation_id} rejected; "
+                "ordo will not propose this again in assisted mode.",
             )
         )
     elif result.outcome == "requeued":
