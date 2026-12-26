@@ -25,7 +25,7 @@ from ordo.cli.template import render_config
 from ordo.config.defaults import SUGGESTED_CATEGORIES, SUGGESTED_RULES
 from ordo.config.loader import parse_config
 from ordo.config.models import Config, is_loopback
-from ordo.errors import ConfigError, ConsentError, JournalError, OrdoError
+from ordo.errors import ConfigError, ConfigExistsError, ConsentError, JournalError, OrdoError
 from ordo.extract.builtins.ocr import OCR_NAME, OCR_TOOL, TESSERACT_HINT
 from ordo.extract.builtins.pdf import PDF_TOOL, POPPLER_HINT
 from ordo.extract.registry import Registry, build_registry
@@ -38,10 +38,19 @@ from ordo.privacy.consent import RELAY_NOTE, describe_mismatch, load_consent
 from ordo.privacy.retention import enforce_retention
 from ordo.safety.forbidden import forbidden_reason
 from ordo.safety.fsops import ensure_directory
+from ordo.safety.naming import CANNOT_LINK
 from ordo.trash import trash_root_for
 from ordo.visible import one_line
 
-__all__ = ["doctor_command", "init_command"]
+__all__ = [
+    "build_config",
+    "create_destinations",
+    "doctor_command",
+    "init_command",
+    "suggested_categories",
+    "suggested_folders",
+    "write_config",
+]
 
 _USER_DIRS = Path(".config/user-dirs.dirs")
 
@@ -105,6 +114,48 @@ def xdg_user_dir(name: str, fallback: str, *, home: Path | None = None) -> Path:
     return home / fallback
 
 
+def suggested_folders(home: Path) -> tuple[Path, Path]:
+    """The folder to look at, and the one for organized files, as the desktop names them."""
+    return (
+        xdg_user_dir("DOWNLOAD", "Downloads", home=home),
+        xdg_user_dir("DOCUMENTS", "Documents", home=home),
+    )
+
+
+def suggested_categories(documents: Path) -> list[tuple[str, str, Path, str]]:
+    return [
+        (slug, label, documents / relative, description)
+        for slug, label, relative, description in SUGGESTED_CATEGORIES
+    ]
+
+
+def build_config(
+    *,
+    home: Path,
+    watch: Path,
+    documents: Path,
+    categories: list[tuple[str, str, Path, str]],
+) -> tuple[Config, bytes]:
+    """The configuration for these folders, and the file that says so.
+
+    It touches nothing.  Raises `ConfigError` if ordo could not load that file
+    afterwards, so that what is there stays until there is something to put in
+    its place.
+    """
+    slugs = {slug for slug, _, _, _ in categories}
+    body = render_config(
+        home=home,
+        watch_paths=[watch],
+        triage=documents / "_triagem",
+        categories=categories,
+        rules=[rule for rule in SUGGESTED_RULES if rule[1] in slugs],
+    )
+    try:
+        return parse_config(body), body.encode()
+    except UnicodeEncodeError as exc:
+        raise ConfigError(str(exc)) from exc
+
+
 def init_command(
     context: AppContext,
     *,
@@ -115,8 +166,7 @@ def init_command(
     home = Path.home()
 
     if context.config_path.exists() and not force:
-        error(f"{context.config_path} already exists. Use --force to overwrite it.")
-        raise typer.Exit(code=1)
+        raise _already_there(context.config_path)
 
     console.print(styled(("ordo setup", "bold"), "\n"))
     console.print(
@@ -128,45 +178,37 @@ def init_command(
         )
     )
 
-    downloads = xdg_user_dir("DOWNLOAD", "Downloads", home=home)
-    documents = xdg_user_dir("DOCUMENTS", "Documents", home=home)
-
+    downloads, documents = suggested_folders(home)
     if not accept_defaults:
         downloads = _ask_folder("Folder to watch", downloads, home=home)
         documents = _ask_folder("Where organized files should go", documents, home=home)
 
-    chosen = _choose_categories(documents, accept_defaults=accept_defaults)
-    slugs = {slug for slug, _, _, _ in chosen}
-    rules = [rule for rule in SUGGESTED_RULES if rule[1] in slugs]
+    chosen = suggested_categories(documents)
+    if not accept_defaults:
+        chosen = _choose_categories(chosen)
 
-    body = render_config(
-        home=home,
-        watch_paths=[downloads],
-        triage=documents / "_triagem",
-        categories=chosen,
-        rules=rules,
-    )
-
-    # Checked before it is written, so that what is there stays until ordo has
-    # something it can load to put in its place.
     try:
-        config = parse_config(body)
-        content = body.encode()
-    except (ConfigError, UnicodeEncodeError) as exc:
+        config, content = build_config(
+            home=home, watch=downloads, documents=documents, categories=chosen
+        )
+    except ConfigError as exc:
         error(
             f"No configuration was written, because ordo could not load it afterwards.\n\n{exc}",
             multiline=True,
         )
         raise typer.Exit(code=1) from exc
 
-    _write_config(context.config_path, content)
+    try:
+        write_config(context.config_path, content, replace=force)
+    except ConfigExistsError as exc:
+        raise _already_there(context.config_path) from exc
     console.print(
         styled(
             "\n", ("✓", "green"), f" configuration written to {one_line(str(context.config_path))}"
         )
     )
 
-    created = _create_destinations(config.allowed_roots)
+    created = create_destinations(config.allowed_roots)
     console.print(styled(("✓", "green"), f" {created} destination folder(s) ready"))
 
     _report_classifier_availability()
@@ -184,8 +226,17 @@ def init_command(
     )
 
 
-def _write_config(path: Path, content: bytes) -> None:
-    """Put `content` at `path` whole, or leave what was there."""
+def _already_there(path: Path) -> typer.Exit:
+    error(f"{path} already exists. Use --force to overwrite it.")
+    return typer.Exit(code=1)
+
+
+def write_config(path: Path, content: bytes, *, replace: bool) -> None:
+    """Put `content` at `path` whole, or leave what was there.
+
+    Without `replace`, what was there stays even if it got there a moment ago,
+    and `ConfigExistsError` is raised.
+    """
     path = path.resolve()  # a link, as people who keep their settings in git have, stays one
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{os.getpid()}")
@@ -194,33 +245,50 @@ def _write_config(path: Path, content: bytes) -> None:
             file.write(content)
             file.flush()
             os.fsync(file.fileno())
+        if not replace:
+            _put_where_nothing_is(path, temporary)
+            return
         if path.exists():
             shutil.copymode(path, temporary)
         temporary.replace(path)
-    except BaseException:
+    finally:
         temporary.unlink(missing_ok=True)
-        raise
+
+
+def _put_where_nothing_is(path: Path, temporary: Path) -> None:
+    """Give the content of `temporary` the name `path`, unless something has it.
+
+    The system decides, so that nobody can take the name between a look and this.
+    """
+    try:
+        try:
+            path.hardlink_to(temporary)
+        except OSError as exc:
+            if exc.errno not in CANNOT_LINK:
+                raise
+            path.touch(exist_ok=False)  # takes the name, where files have only one
+            temporary.replace(path)
+    except FileExistsError as exc:
+        msg = f"{path} already exists, and it was left as it is"
+        raise ConfigExistsError(msg) from exc
 
 
 def _choose_categories(
-    documents: Path, *, accept_defaults: bool
+    suggested: list[tuple[str, str, Path, str]],
 ) -> list[tuple[str, str, Path, str]]:
-    chosen: list[tuple[str, str, Path, str]] = []
-    if not accept_defaults:
-        console.print(
-            styled("\n", ("Suggested categories", "bold"), " (the closed set of destinations):")
+    console.print(
+        styled("\n", ("Suggested categories", "bold"), " (the closed set of destinations):")
+    )
+    return [
+        category
+        for category in suggested
+        if Confirm.ask(
+            Text(one_line(f"  {category[1]} → {category[2]}")), default=True, console=console
         )
-
-    for slug, label, relative, description in SUGGESTED_CATEGORIES:
-        destination = documents / relative
-        if accept_defaults or Confirm.ask(
-            Text(one_line(f"  {label} → {destination}")), default=True, console=console
-        ):
-            chosen.append((slug, label, destination, description))
-    return chosen
+    ]
 
 
-def _create_destinations(roots: tuple[Path, ...]) -> int:
+def create_destinations(roots: tuple[Path, ...]) -> int:
     for root in roots:
         ensure_directory(root, allowed_roots=roots)
     return len(roots)

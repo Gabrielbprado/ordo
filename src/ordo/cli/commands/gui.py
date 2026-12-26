@@ -12,7 +12,7 @@ import typer
 from ordo import SOURCE
 from ordo.cli.context import AppContext
 from ordo.cli.render import console, error, shorten, warn
-from ordo.errors import NoWindowError, OrdoError
+from ordo.errors import NoConfigError, NoWindowError, OrdoError
 from ordo.gui.menu import add_to_menu, remove_from_menu, this_program
 from ordo.gui.platform import missing_library
 from ordo.visible import one_line
@@ -37,12 +37,19 @@ _MESSAGE_LINES = 20
 def gui_command(context: AppContext, *, from_menu: bool = False) -> int:
     """Open the window, and return when it is closed.
 
-    Opened `from_menu`, there is no terminal to read an error in, so a window
-    shows it too.
+    Without a configuration, the window offers to create one.  Opened `from_menu`,
+    there is no terminal to read an error in, so a window shows it too.
     """
     try:
-        _ = context.config  # a missing configuration is said here, as in every command
-        code: int = _load_window().run_window(context)
+        try:
+            _ = context.config
+        except NoConfigError as missing:
+            try:
+                code: int = _load_window().run_window(context, set_up=True)
+            except NoWindowError:
+                raise missing from None  # comes first, as in every command
+        else:
+            code = _load_window().run_window(context)
     except Exception as exc:
         if from_menu:
             with suppress(NoWindowError):  # then there is no way to show it

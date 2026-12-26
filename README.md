@@ -128,11 +128,14 @@ ordo stats                # which layer is doing the work
 Prefer a window? `ordo gui` opens one where you pick a folder and see the same
 plan as `ordo scan`: each file, its new name, where it would go and why. You
 approve or reject each move there, one at a time, and a file moves only when you
-approve its move, in any mode. **History** lists what ordo did, in the window or
-in the terminal, and **Undo** puts the file of the selected line back, one at a
-time. To undo several at once, use `ordo undo` in the terminal. The window is
-optional and needs Qt, which a normal install does not bring: with `pipx` on
-Ubuntu 24.04, ordo takes 27 MB on disk without the window and 275 MB with it.
+approve its move, in any mode. If you have not run `ordo init`, the window first
+asks which folder to look at and where organized files go, and creates the
+configuration when you press **Create**. **History** lists what ordo did, in the
+window or in the terminal, and **Undo** puts the file of the selected line back,
+one at a time. To undo several at once, use `ordo undo` in the terminal. The
+window is optional and needs Qt, which a normal install does not bring: with
+`pipx` on Ubuntu 24.04, ordo takes 27 MB on disk without the window and 275 MB
+with it.
 
 ```bash
 # --force adds the window to the ordo you installed above; from scratch, leave it out

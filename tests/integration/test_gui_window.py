@@ -65,7 +65,8 @@ def qt() -> QApplication:
 
 
 @pytest.fixture
-def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def new_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Of somebody who has never used ordo."""
     root = tmp_path / "home"
     (root / "Downloads").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(root))
@@ -73,8 +74,13 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("XDG_DATA_HOME", str(root / ".local" / "share"))
     monkeypatch.setenv("ORDO_STATE_DIR", str(root / ".local" / "share" / "ordo"))
     monkeypatch.setenv("COLUMNS", "10000")
-    invoke("init", "--yes")
     return root
+
+
+@pytest.fixture
+def home(new_home: Path) -> Path:
+    invoke("init", "--yes")
+    return new_home
 
 
 @pytest.fixture
@@ -1582,7 +1588,7 @@ class TestTheKeyboard:
             closed.chmod(0o700)
 
 
-#: Opens the window as `ordo gui` does.  `{first}` runs once it is on the screen.
+#: Opens the window as `ordo gui` does.  `{first}` runs once `{window}` is on the screen.
 PROGRAM = """
 import sys, time
 from pathlib import Path
@@ -1593,19 +1599,19 @@ from ordo.gui import plan, window
 def first(shown):
     {first}
 
-show = window.PlanWindow.show
+show = window.{window}.show
 def show_and_say_so(self):
     show(self)
     QTimer.singleShot(0, lambda: first(self))
-window.PlanWindow.show = show_and_say_so
+window.{window}.show = show_and_say_so
 sys.argv = ["ordo", "gui"]
 main()
 """
 
 
-def opened(first: str) -> subprocess.Popen[str]:
+def opened(first: str, window: str = "PlanWindow") -> subprocess.Popen[str]:
     return subprocess.Popen(
-        [sys.executable, "-c", PROGRAM.format(first=first)],
+        [sys.executable, "-c", PROGRAM.format(first=first, window=window)],
         env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -1649,17 +1655,6 @@ class TestOpenedFromTheMenu:
         assert isinstance(result.exception, OrdoError)  # which the terminal gets too
         (text,) = texts
         return text
-
-    def test_without_a_configuration(self, qt: QApplication, home: Path) -> None:
-        (home / ".config" / "ordo" / "config.toml").unlink()
-        folder = invented(home)
-        before = tree(folder)
-
-        what, advice = self.said(qt)
-
-        assert what == "ordo did not open, and no file was moved."
-        assert "ordo init" in advice
-        assert tree(folder) == before
 
     def test_with_a_configuration_that_is_not_valid(self, qt: QApplication, home: Path) -> None:
         edit_config(home, ('mode = "shadow"', 'mode = "<b>nope</b>"'))
