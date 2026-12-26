@@ -14,7 +14,7 @@ import typer
 from typer.core import TyperGroup
 
 from ordo import __version__
-from ordo.cli.commands.gui import gui_command
+from ordo.cli.commands.gui import gui_command, menu_command
 from ordo.cli.commands.inspect import extract_command
 from ordo.cli.commands.organize import run_command, scan_command
 from ordo.cli.commands.privacy import consent_command, export_command, purge_command
@@ -165,9 +165,21 @@ def scan(
 
 
 @app.command("gui")
-def gui(ctx: typer.Context) -> None:
+def gui(
+    ctx: typer.Context,
+    add_to_menu: Annotated[
+        bool, typer.Option("--add-to-menu", help="Add ordo to the applications menu.")
+    ] = False,
+    remove_from_menu: Annotated[
+        bool, typer.Option("--remove-from-menu", help="Take ordo out of the applications menu.")
+    ] = False,
+    from_menu: Annotated[bool, typer.Option("--from-menu", hidden=True)] = False,
+) -> None:
     """Open a window to see the plan for a folder, and approve or reject each move."""
-    raise typer.Exit(code=gui_command(ctx.obj))
+    if add_to_menu or remove_from_menu:
+        menu_command(ctx.obj, add=add_to_menu, remove=remove_from_menu)
+        return
+    raise typer.Exit(code=gui_command(ctx.obj, from_menu=from_menu))
 
 
 @app.command("history")

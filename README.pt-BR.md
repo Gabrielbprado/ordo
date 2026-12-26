@@ -146,6 +146,10 @@ pipx install --force "ordo-files[gui] @ git+https://github.com/Gabrielbprado/ord
 ordo gui
 ```
 
+Para abrir pelo menu de aplicativos, sem terminal, rode
+`ordo gui --add-to-menu`. O `ordo gui --remove-from-menu` tira do menu; rode esse
+comando antes de desinstalar o ordo.
+
 Só em X11, a janela também precisa do `libxcb-cursor0`: `sudo apt install libxcb-cursor0`.
 
 O `ordo review` também mostra a fila, ou devolve um arquivo a ela:
