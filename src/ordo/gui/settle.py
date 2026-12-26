@@ -1,0 +1,143 @@
+"""Approving or rejecting one move of the plan, for the window.
+
+Nothing here moves a file.  `ordo.pipeline.approval` does, after the checks of
+`ordo review`, and records it where `ordo history` and `ordo undo` look.  What is
+here is the last look at whether the file is still being written, and the words
+for what happened, without Qt.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from ordo.cli.commands.organize import folder_for
+from ordo.cli.render import shorten
+from ordo.config.loader import load_config
+from ordo.config.models import Config
+from ordo.gui.plan import DELETED_FOR_GOOD, PlanRow, plain
+from ordo.journal.store import Journal, PlannedOperation
+from ordo.pipeline.approval import ApprovalResult, approve_plan, reject_plan
+from ordo.pipeline.router import may_still_change
+
+__all__ = ["Settled", "settle"]
+
+
+@dataclass(frozen=True, slots=True)
+class Settled:
+    """The row as it is now, and what to tell the person."""
+
+    row: PlanRow
+    message: str
+
+
+def settle(row: PlanRow, *, approve: bool, config_path: Path, journal_path: Path) -> Settled:
+    """Do what the person answered about the move of `row`.
+
+    The configuration is read again, so what it allows now is what counts.  Its
+    `mode` does not: the person is looking at this very move and has answered.
+    """
+    operation = row.operation
+    if operation is None:
+        return Settled(row, row.hint)
+    config = load_config(config_path)
+    if approve and config.safety.duplicate_disposal == "unlink" and not row.warning:
+        return _not_warned(row)
+    with Journal(journal_path) as journal:
+        if not approve:
+            result = reject_plan(operation, journal=journal, config=config)
+        elif may_still_change(
+            operation.source_path, folder_for(config, operation.source_path.parent)
+        ):
+            return _not_moved(row, "it may still be changing. Try again in a moment.")
+        else:
+            result = approve_plan(operation, journal=journal, config=config)
+    return _settled(row, operation, result, config)
+
+
+def _settled(
+    row: PlanRow, operation: PlannedOperation, result: ApprovalResult, config: Config
+) -> Settled:
+    if result.outcome == "rejected":
+        message = (
+            f"Rejected. {row.name} stays where it is, and ordo remembers this until the "
+            "file or its destination changes."
+        )
+        if config.mode == "auto":
+            message += (
+                " Your configuration is in auto mode, where ordo scan --apply moves it anyway."
+            )
+        return Settled(row.rejected(), message)
+    if result.final_path is None:
+        # What the file is called comes first in the sentence, so not again here.
+        reason = (result.refusal or "").replace(str(operation.source_path), "it")
+        return _not_moved(row, plain(reason))
+
+    row = replace(
+        row,
+        new_name=plain(result.final_path.name),
+        destination=plain(shorten(result.final_path.parent)),
+        operation=None,
+        warning="",
+    )
+    if result.outcome == "in_place":
+        hint = "It was already where it belongs, so nothing was moved."
+        return Settled(replace(row, state="in place", hint=hint), f"{row.name}: {hint}")
+
+    undo = f"To put it back, run ordo undo {result.operation_id} in the terminal."
+    if not result.deduplicated:
+        message = f"Moved {row.name} to {row.destination} as {row.new_name}. {undo}"
+        hint = f"This file was moved. {undo}"
+    elif result.trashed_instead:
+        hint = (
+            "The same file was already there, on another device, so this one went to the "
+            f"trash. {undo}"
+        )
+        message = f"{row.name}: {hint}"
+    elif config.safety.duplicate_disposal == "trash":
+        hint = f"The same file was already there, so this one went to the trash. {undo}"
+        message = f"{row.name}: {hint}"
+    else:
+        hint = (
+            "The same file was already there, so this one was deleted, as your configuration says."
+        )
+        message = f"{row.name}: {hint}"
+    if result.left_at is not None:
+        message += (
+            " Another program changed the original or may still be writing to it, so there is "
+            f"still a file at {plain(shorten(result.left_at))}."
+        )
+    return Settled(replace(row, state="moved", hint=hint), message)
+
+
+def _not_warned(row: PlanRow) -> Settled:
+    """Approve could delete this file for good, and the plan did not say so."""
+    reason = (
+        "your configuration now deletes a file for good if the same file is already "
+        "at its destination, on the same device, and this plan did not say so."
+    )
+    return Settled(
+        replace(
+            row,
+            state="not moved",
+            reason=reason,
+            hint="Approve and Reject are off because your configuration has changed. "
+            "Choose the folder again for a new plan.",
+            operation=None,
+        ),
+        f"{row.name} was not moved: {reason} Choose the folder again for a new plan.",
+    )
+
+
+def _not_moved(row: PlanRow, reason: str) -> Settled:
+    """The move did not happen.  It can be tried again, with the same checks."""
+    return Settled(
+        replace(
+            row,
+            state="not moved",
+            reason=reason,
+            hint="Approve tries again. For a new plan, choose the folder again.",
+            warning=DELETED_FOR_GOOD if row.warning else "",
+        ),
+        f"{row.name} was not moved: {reason}",
+    )

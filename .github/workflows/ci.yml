@@ -91,4 +91,9 @@ jobs:
         # /dev/shm is a tmpfs on GitHub's runners, so the cross-filesystem
         # fixture in tests/conftest.py runs rather than skipping — which is the
         # whole point of testing the move path here.
+        #
+        # `gui/window.py` cannot be loaded without Qt, so only the job that has
+        # it counts that file.  The rest of `gui` is counted everywhere.
+        env:
+          ORDO_COVERAGE_OMIT: ${{ contains(matrix.extras, 'gui') && 'nothing' || 'src/ordo/gui/window.py' }}
         run: uv run pytest --cov --cov-report=term-missing

@@ -24,6 +24,10 @@ Every validation error names the line and says what to write instead.
 | `assisted` | Moves are queued as `awaiting_approval`. Work through them with `ordo review`. |
 | `auto` | Moves are carried out; anything ordo is unsure about goes to triage. |
 
+The mode is about what ordo does without asking. In the window of `ordo gui` you
+answer about each move yourself, so a move you approve there is carried out in
+every mode, and a move you reject is recorded in every mode.
+
 Start in `shadow`. Change it once the decisions ordo recorded for a few days
 are the ones you would have made, and try `assisted` before `auto`.
 
@@ -524,7 +528,7 @@ decision, the category and the confidence are all kept either way.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `duplicate_disposal` | `"trash"` \| `"unlink"` | `"trash"` | What happens to the source when the destination already holds byte-identical content. |
+| `duplicate_disposal` | `"trash"` \| `"unlink"` | `"trash"` | What happens to the source when the destination already holds byte-identical content. `"unlink"` deletes it only if both files are on the same device. |
 | `cross_fs_source_disposal` | `"trash"` \| `"unlink"` | `"unlink"` | What happens to the source after a verified copy across devices. |
 
 The two defaults differ on purpose. A duplicate goes to the trash because
@@ -534,7 +538,17 @@ destination — a hash check ran before anything was removed — and keeping a
 second copy would fill the trash for no safety gain.
 
 Setting `duplicate_disposal = "unlink"` means `ordo undo` cannot restore a
-de-duplicated source: there is nothing left to restore.
+de-duplicated source that was deleted: there is nothing left to restore. The
+window of `ordo gui` then says so for each move, and moves nothing if this
+setting changed to `"unlink"` after the plan was made.
+
+Even with `"unlink"`, a duplicate on another device than the file it repeats goes
+to the trash, and ordo says so. An overlay or an `sshfs` mount can show one file
+as two, on two devices, and deleting one of those would delete both. The same
+holds for the source that an interrupted move left behind. ordo goes by the
+device number the system reports, so another disk, another partition and another
+btrfs subvolume all count as another device. If the file cannot go to the trash
+it stays where it is, and ordo says why.
 
 ## `[journal]`
 

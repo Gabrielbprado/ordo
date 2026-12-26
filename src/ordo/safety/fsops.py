@@ -30,7 +30,9 @@ The guarantees implemented here:
   for writing.  See `ordo.safety.writers`.
 * **Never mistake a file for its own duplicate.**  Matching content is only a
   duplicate when it is a second file.  Two names for one file are recognised by
-  device and inode, and neither name is removed.
+  device and inode, and neither name is removed.  An overlay or a network
+  mount can show one file as two, on two devices, so a duplicate on another
+  device always goes to the trash.  See `may_delete_duplicate`.
 """
 
 from __future__ import annotations
@@ -77,6 +79,7 @@ __all__ = [
     "hash_bytes",
     "hash_fd",
     "hash_file",
+    "may_delete_duplicate",
     "open_regular_file",
     "safe_move",
 ]
@@ -303,6 +306,16 @@ def _existing_entry(name: str, dir_fd: int | None) -> os.stat_result | None:
         return None
 
 
+def may_delete_duplicate(source: os.stat_result, kept: os.stat_result) -> bool:
+    """Whether `source` can be deleted for good because `kept` has the same content.
+
+    Only on one device do different inode numbers mean different files.  An
+    overlay or an `sshfs` mount shows a file of another folder under a device
+    number of its own, and deleting that file would delete both.
+    """
+    return source.st_dev == kept.st_dev
+
+
 def confirm_removable(
     source: Path,
     source_info: os.stat_result,
@@ -516,7 +529,9 @@ def safe_move(
     `destination` is the *preferred* path; if it is taken, a numbered variant
     is used and `renamed_to_avoid_collision` is set.  If the taken path already
     holds byte-identical content, the move becomes a de-duplication: the source
-    is disposed of and `deduplicated` is set.
+    is disposed of and `deduplicated` is set.  `on_duplicate_disposal` says how,
+    except that a source on another device than that content goes to the trash
+    whatever it says.
 
     If the taken path is the source itself, nothing happens at all and
     `already_in_place` is set.  That covers the same path, the same path
@@ -583,6 +598,7 @@ def safe_move(
                         _place,
                         source=source,
                         source_fd=source_fd,
+                        folder=destination.parent,
                         candidate=candidate,
                         dir_fd=dir_fd,
                         same_device=same_device,
@@ -737,6 +753,8 @@ def _settle_on_existing(
         or _hash_existing(final.name, dir_fd) != digest
     ):
         return None
+    if not may_delete_duplicate(source_info, existing):
+        disposal = "trash"
     if just_placed and disposal == "unlink":
         _flush_existing(final, dir_fd)
     trashed = _dispose(
@@ -813,6 +831,7 @@ def _place(
     *,
     source: Path,
     source_fd: int,
+    folder: Path,
     candidate: str,
     dir_fd: int,
     same_device: bool,
@@ -843,7 +862,7 @@ def _place(
             return None
         except OSError as exc:
             if exc.errno not in CANNOT_LINK:
-                msg = f"cannot link into place: {exc.strerror}"
+                msg = f"cannot write to the folder {folder}: {exc.strerror}"
                 raise FileSystemError(msg) from exc
             can_rename = exc.errno != errno.EXDEV
         else:

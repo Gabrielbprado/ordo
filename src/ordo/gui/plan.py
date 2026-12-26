@@ -10,8 +10,9 @@ decision about it.  With a model on, its answers are remembered as they are for
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ordo.classify.layer import build_content_layer
@@ -23,18 +24,31 @@ from ordo.cli.commands.organize import (
 )
 from ordo.cli.render import shorten, source_label
 from ordo.config.loader import load_config
+from ordo.config.models import Config
 from ordo.errors import FileSystemError, HandledElsewhereError, OrdoError
-from ordo.journal.store import Journal
+from ordo.journal.store import Journal, PlannedOperation
 from ordo.pipeline.decision import Decision
 from ordo.pipeline.planner import PreviewOutcome
 from ordo.pipeline.router import SkipReason
 from ordo.privacy.retention import enforce_retention
+from ordo.safety.firefox import listed_once
+from ordo.safety.fsops import may_delete_duplicate
 from ordo.visible import one_line
 
-__all__ = ["PlanRow", "PlanSummary", "plain", "plan_folder", "words"]
+__all__ = ["DELETED_FOR_GOOD", "PlanRow", "PlanSummary", "plain", "plan_folder", "words"]
 
 #: Qt starts a new line at these two, which a terminal does not.
 _LINE_BREAKS = {0x2028: "\\u2028", 0x2029: "\\u2029"}
+
+#: What Reject does, at the end of the hint of every move it is offered for.
+_REJECT = "Reject leaves it where it is, and ordo remembers that."
+
+#: Said about every move when `duplicate_disposal` is "unlink", because the same
+#: file can get there between the plan and the click.  `ordo undo` cannot help then.
+DELETED_FOR_GOOD = (
+    "If the same file is already at the destination by then, on the same device, "
+    "Approve deletes this one for good."
+)
 
 #: What a state means, for the ones whose name does not say why.
 _STATE_REASONS = {
@@ -67,6 +81,20 @@ class PlanRow:
     #: As in `ordo run`, for the details of one file.
     category: str = ""
     decided_by: str = ""
+    #: What Approve and Reject would do, or why there is nothing to approve.
+    hint: str = ""
+    #: The move the person can approve or reject, if there is one.
+    operation: PlannedOperation | None = None
+    #: That Approve may delete this file for good, if it may.
+    warning: str = ""
+
+    def rejected(self) -> PlanRow:
+        """This row once the person has said no to its move."""
+        return replace(
+            self,
+            state="rejected",
+            hint=f"You rejected this move. {self.hint.removesuffix(_REJECT)}".rstrip(),
+        )
 
 
 @dataclass(slots=True)
@@ -114,7 +142,7 @@ def plan_folder(
     folder = folder_for(config, directory)
     planned_targets: dict[Path, tuple[int, str]] = {}
     done = 0
-    with Journal(journal_path) as journal:
+    with Journal(journal_path) as journal, listed_once(directory):
         content = build_content_layer(
             config, journal, state_dir=state_dir, on_scan=lambda: on_scan(done, len(paths))
         )
@@ -146,8 +174,12 @@ def plan_folder(
                         summary.skipped[planned.code] = summary.skipped.get(planned.code, 0) + 1
                     continue
                 decision = planned.decision
+                rejected = journal.standing_rejection(planned.operation) is not None
                 preview = preview_file(
-                    planned.operation, journal=journal, planned_targets=planned_targets
+                    planned.operation,
+                    journal=journal,
+                    # A move that was rejected keeps no name from the others.
+                    planned_targets=dict(planned_targets) if rejected else planned_targets,
                 )
             except HandledElsewhereError:
                 summary.elsewhere += 1
@@ -157,24 +189,91 @@ def plan_folder(
                 on_row(_left_alone(path, "error", str(exc)))
                 continue
             summary.files += 1
-            on_row(_row(path, decision, preview))
+            row = _row(path, decision, preview, planned.operation, config)
+            on_row(row.rejected() if rejected and row.operation is not None else row)
     return summary
 
 
 def _left_alone(path: Path, state: str, reason: str) -> PlanRow:
-    return PlanRow(plain(path.name), "", "", words(state), plain(reason))
+    reason = plain(reason)
+    return PlanRow(
+        plain(path.name),
+        "",
+        "",
+        words(state),
+        reason,
+        hint=f"There is no move to approve or reject: {reason}",
+    )
 
 
-def _row(path: Path, decision: Decision, preview: PreviewOutcome) -> PlanRow:
+def _row(
+    path: Path,
+    decision: Decision,
+    preview: PreviewOutcome,
+    operation: PlannedOperation,
+    config: Config,
+) -> PlanRow:
     if preview.state == "in_use":
         return _left_alone(path, preview.state, preview.reason or "")
+    new_name = plain(preview.final_path.name)
+    destination = plain(shorten(preview.final_path.parent))
     parts = (_STATE_REASONS.get(preview.state), decision.detail, decision.reasoning)
     return PlanRow(
         name=plain(path.name),
-        new_name=plain(preview.final_path.name),
-        destination=plain(shorten(preview.final_path.parent)),
+        new_name=new_name,
+        destination=destination,
         state=words(preview.state),
         reason=plain(" ".join(part for part in parts if part)),
         category=plain(decision.category),
         decided_by=source_label(decision.decided_by),
+        hint=_hint(preview, operation, destination, new_name, config),
+        operation=None if preview.state == "in_place" else operation,
+        warning=_warning(preview, operation, config),
     )
+
+
+def _warning(preview: PreviewOutcome, operation: PlannedOperation, config: Config) -> str:
+    if preview.state == "in_place" or config.safety.duplicate_disposal != "unlink":
+        return ""
+    if _already_there(preview) and not _on_another_device(preview, operation):
+        return "The same file is already there, so Approve deletes this one for good."
+    return DELETED_FOR_GOOD
+
+
+def _already_there(preview: PreviewOutcome) -> bool:
+    """The same file may also be in this plan, and not have been approved."""
+    return preview.state == "duplicate" and os.path.lexists(preview.final_path)
+
+
+def _on_another_device(preview: PreviewOutcome, operation: PlannedOperation) -> bool:
+    """Whether `duplicate_disposal = "unlink"` would not delete this file now."""
+    try:
+        source, kept = operation.source_path.lstat(), preview.final_path.lstat()
+    except OSError:
+        return False
+    return not may_delete_duplicate(source, kept)
+
+
+def _hint(
+    preview: PreviewOutcome,
+    operation: PlannedOperation,
+    destination: str,
+    new_name: str,
+    config: Config,
+) -> str:
+    if preview.state == "in_place":
+        return "There is no move to approve or reject: it is already where it belongs."
+    for_good = config.safety.duplicate_disposal == "unlink"
+    approve = f"Approve moves this file to {destination} as {new_name}."
+    if preview.state == "collision":
+        approve += " If the name is free by then, it gets no number."
+    if _already_there(preview):
+        where = "already there"
+        if for_good:
+            if not _on_another_device(preview, operation):
+                return _REJECT  # `_warning` says the rest
+            where = "already there, on another device"
+        approve = f"The same file is {where}, so Approve puts this one in the trash."
+    elif preview.state == "duplicate" and not for_good:
+        approve += " If the same file is there by then, Approve puts this one in the trash."
+    return f"{approve} {_REJECT}"

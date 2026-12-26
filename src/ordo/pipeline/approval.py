@@ -1,4 +1,4 @@
-"""Settling an operation that assisted mode queued.
+"""Settling an operation that assisted mode queued, or that a person was shown.
 
 Assisted mode's whole value is the gap between deciding and doing — and a gap
 is a place where the world changes.  In `auto` the record handed to
@@ -16,19 +16,23 @@ Two rules hold throughout, and they are the two `undo` holds:
   has to be read-only against the journal, because `ordo review --list` and
   `ordo doctor` both ask that question — and an evaluation that changed state
   would mean looking at the queue drains it.
+
+`approve_plan` and `reject_plan` are for the window, where the person answers
+while looking at the plan.  It is the answer `ordo review` asks for, so it goes
+through the same queue with the same checks, and it counts in every mode.
 """
 
 from __future__ import annotations
 
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
 from ordo.config.models import Config
 from ordo.errors import OrdoError, SafetyError
-from ordo.journal.store import Journal, OperationRecord
-from ordo.pipeline.executor import apply_operation
+from ordo.journal.store import Journal, OperationRecord, PlannedOperation
+from ordo.pipeline.executor import apply_operation, execute
 from ordo.safety.fsops import hash_file
 from ordo.safety.paths import resolve_safe_destination
 
@@ -36,7 +40,9 @@ __all__ = [
     "ApprovalOutcome",
     "ApprovalResult",
     "approve_operation",
+    "approve_plan",
     "reject_operation",
+    "reject_plan",
     "requeue_operation",
     "stale_reason",
 ]
@@ -52,13 +58,16 @@ ApprovalOutcome = Literal["applied", "in_place", "rejected", "requeued", "refuse
 class ApprovalResult:
     """The outcome of trying to settle one queued operation."""
 
-    operation_id: int
+    #: `None` when a plan was refused before anything was recorded.
+    operation_id: int | None
     outcome: ApprovalOutcome
     final_path: Path | None = None
     deduplicated: bool = False
     #: Where a file is still sitting because another program changed it
     #: during the move, or may still be writing to it.
     left_at: Path | None = None
+    #: As in `ExecutionResult`.
+    trashed_instead: bool = False
     refusal: str | None = None
 
     @property
@@ -68,12 +77,12 @@ class ApprovalResult:
 
 
 def stale_reason(
-    record: OperationRecord,
+    record: OperationRecord | PlannedOperation,
     *,
     config: Config,
     verify_content: bool = True,
 ) -> str | None:
-    """Why this queued operation can no longer be carried out, or `None`.
+    """Why this operation can no longer be carried out, or `None`.
 
     Read-only in every sense: it touches neither the journal nor the
     filesystem beyond `lstat` and a hash.
@@ -92,14 +101,16 @@ def stale_reason(
     )
 
 
-def _source_reason(record: OperationRecord, *, verify_content: bool) -> str | None:
+def _source_reason(
+    record: OperationRecord | PlannedOperation, *, verify_content: bool
+) -> str | None:
     """Why the file itself is no longer the one that was queued, or `None`."""
     try:
         info = record.source_path.lstat()
     except OSError:
         return (
             f"{record.source_path} is no longer there; "
-            "it was moved, renamed or removed after ordo queued this"
+            "it was moved, renamed or removed after ordo planned this"
         )
 
     if stat.S_ISLNK(info.st_mode):
@@ -112,14 +123,14 @@ def _source_reason(record: OperationRecord, *, verify_content: bool) -> str | No
     # That is what makes skipping the hash here safe rather than a shortcut.
     if info.st_size != record.size_bytes:
         return (
-            f"{record.source_path} has changed since ordo queued this "
+            f"{record.source_path} has changed since ordo planned this "
             f"({record.size_bytes} bytes then, {info.st_size} now)"
         )
 
     return _content_reason(record) if verify_content else None
 
 
-def _content_reason(record: OperationRecord) -> str | None:
+def _content_reason(record: OperationRecord | PlannedOperation) -> str | None:
     """Why the bytes are no longer the bytes that were queued, or `None`.
 
     Never mtime: `cp -p`, rsync and several editors preserve it, and the
@@ -133,13 +144,15 @@ def _content_reason(record: OperationRecord) -> str | None:
 
     if digest != record.content_hash:
         return (
-            f"{record.source_path} has changed since ordo queued this; "
+            f"{record.source_path} has changed since ordo planned this; "
             "approving would file a document ordo has not read"
         )
     return None
 
 
-def _destination_reason(record: OperationRecord, *, config: Config) -> str | None:
+def _destination_reason(
+    record: OperationRecord | PlannedOperation, *, config: Config
+) -> str | None:
     """Why where it was going is no longer where it would go, or `None`."""
     try:
         root = config.destination_for(record.category)
@@ -195,7 +208,53 @@ def approve_operation(
     stale = stale_reason(record, config=config)
     if stale is not None:
         return ApprovalResult(record.id, outcome="refused", refusal=stale)
+    return _carry_out(record, journal=journal, config=config)
 
+
+def approve_plan(
+    operation: PlannedOperation,
+    *,
+    journal: Journal,
+    config: Config,
+) -> ApprovalResult:
+    """Carry out a move that a person approved in the plan they were shown.
+
+    A refusal records nothing.  The person may have rejected this same move
+    before; approving it is the newer answer, so it is the one that counts.
+
+    Raises `HandledElsewhereError` as `execute` does.
+    """
+    journal.ensure_not_handled_elsewhere(operation.source_path)
+    stale = stale_reason(operation, config=config)
+    if stale is not None:
+        return ApprovalResult(None, outcome="refused", refusal=stale)
+
+    record = _queued(operation, journal=journal, config=config)
+    if record.state == "rejected" and not journal.mark_requeued(record.id):
+        return ApprovalResult(
+            record.id,
+            outcome="refused",
+            refusal="something else settled this operation first",
+        )
+    return _carry_out(record, journal=journal, config=config)
+
+
+def _queued(operation: PlannedOperation, *, journal: Journal, config: Config) -> OperationRecord:
+    """The row that asks about this move, as `assisted` mode would record it.
+
+    It is the rejected one if the person already said no.
+    """
+    asked = replace(
+        operation,
+        mode="assisted",
+        reasoning=operation.reasoning if config.privacy.keep_reasoning else "",
+    )
+    assisted = config.model_copy(update={"mode": "assisted"})
+    return execute(asked, journal=journal, config=assisted).record
+
+
+def _carry_out(record: OperationRecord, *, journal: Journal, config: Config) -> ApprovalResult:
+    """Take the operation out of the queue and move the file."""
     if not journal.claim_for_approval(record.id):
         return ApprovalResult(
             record.id,
@@ -219,6 +278,7 @@ def approve_operation(
         final_path=result.final_path,
         deduplicated=result.deduplicated,
         left_at=record.source_path if result.source_left else None,
+        trashed_instead=result.trashed_instead,
     )
 
 
@@ -241,6 +301,19 @@ def reject_operation(record: OperationRecord, *, journal: Journal) -> ApprovalRe
             record.id, outcome="refused", refusal="this operation is no longer queued"
         )
     return ApprovalResult(record.id, outcome="rejected")
+
+
+def reject_plan(
+    operation: PlannedOperation,
+    *,
+    journal: Journal,
+    config: Config,
+) -> ApprovalResult:
+    """Decline a move in the plan a person was shown, and remember that."""
+    record = _queued(operation, journal=journal, config=config)
+    if record.state == "rejected":
+        return ApprovalResult(record.id, outcome="rejected")
+    return reject_operation(record, journal=journal)
 
 
 def requeue_operation(record: OperationRecord, *, journal: Journal) -> ApprovalResult:

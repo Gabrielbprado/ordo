@@ -1,9 +1,9 @@
 """XDG Trash implementation.
 
-ordo never deletes.  Every removal it performs ends up somewhere the user's
-file manager can list and restore, which is what makes the rest of the system
-safe to run unattended: the worst outcome of a bad decision is an extra step
-to undo it, never a lost file.
+A file that ordo sends here ends up somewhere the user's file manager can list
+and restore, which is what makes the rest of the system safe to run unattended:
+the worst outcome of a bad decision is an extra step to undo it, never a lost
+file.
 
 This follows the freedesktop.org Trash specification v1.0:
 
@@ -233,14 +233,21 @@ def trash_file(
     trash_root = trash_root_for(path, data_home=data_home)
     deleted_at = now or datetime.now().astimezone()
 
-    file_path, info_path = _reserve(trash_root, path.name)
-
     info = (
         "[Trash Info]\n"
         f"Path={_encode_original(path, trash_root, data_home)}\n"
         f"DeletionDate={deleted_at.strftime('%Y-%m-%dT%H:%M:%S')}\n"
     )
-    info_path.write_text(info, encoding="utf-8")
+    try:
+        file_path, info_path = _reserve(trash_root, path.name)
+        try:
+            info_path.write_text(info, encoding="utf-8")
+        except OSError:
+            info_path.unlink(missing_ok=True)
+            raise
+    except OSError as exc:
+        msg = f"cannot trash {path}: {exc}"
+        raise TrashError(msg) from exc
 
     if before_move is not None:
         try:

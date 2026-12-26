@@ -595,6 +595,9 @@ class SafetyConfig(_Strict):
     duplicate goes to the trash because nothing verified its content is
     needed elsewhere, while the source of a verified cross-device copy is
     unlinked because its bytes are provably preserved at the destination.
+
+    `duplicate_disposal = "unlink"` only deletes a duplicate that is on the same
+    device as the file it repeats.  See `ordo.safety.fsops.may_delete_duplicate`.
     """
 
     duplicate_disposal: Literal["trash", "unlink"] = "trash"

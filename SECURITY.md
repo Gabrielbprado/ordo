@@ -88,8 +88,9 @@ These are guarantees, so a way around any of them is a bug worth reporting:
 - Names are claimed with `link()`, `O_EXCL` or a rename that refuses to replace,
   so the kernel rejects a collision with no check-then-act window. Sources are
   opened `O_NOFOLLOW` and referred to through `/proc/self/fd` afterwards.
-- Removals go to the XDG trash. A cross-device move removes the source only
-  after the destination's hash has been verified.
+- A duplicate goes to the XDG trash. With `duplicate_disposal = "unlink"` it is
+  deleted, but only if both files are on the same device. A cross-device move
+  removes the source only after the destination's hash has been verified.
 - Office documents are read without an XML parser at all, and image metadata
   without an image decoder, so whole classes of parser attack are inapplicable
   rather than mitigated. Archive members are listed, never decompressed.

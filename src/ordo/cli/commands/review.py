@@ -22,10 +22,12 @@ from ordo.cli.render import (
     error,
     operations_table,
     queue_table,
+    say_trashed_instead,
     shorten,
     styled,
     warn_source_left,
     warn_undo_left,
+    warn_undone_from_trash,
 )
 from ordo.errors import OrdoError
 from ordo.journal.store import OperationRecord, OperationState
@@ -212,6 +214,8 @@ def undo_command(
         )
         if result.left_at is not None:
             warn_undo_left(result.left_at, result.left_reason)
+        if result.missing_at is not None:
+            warn_undone_from_trash(result.missing_at)
 
     summary = f"\n{len(targets) - len(refused)} of {len(targets)} operation(s) undone"
     if not refused:
@@ -458,6 +462,8 @@ def _report(result: ApprovalResult) -> int:
         )
         if result.left_at is not None:
             warn_source_left(result.left_at)
+        if result.trashed_instead:
+            say_trashed_instead()
     elif result.outcome == "in_place":
         console.print(
             styled(

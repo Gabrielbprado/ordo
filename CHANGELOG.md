@@ -250,11 +250,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   says so too. `ordo doctor` tells you when `tesseract` is missing.
   ([#4](https://github.com/Gabrielbprado/ordo/issues/4))
 - **`ordo gui` shows the plan in a window.** Pick a folder and see what `ordo
-  scan` would do with each file: its new name, where it would go and why. The
-  window moves nothing and records no operation. It needs Qt, which comes only
-  with the optional `gui` extra; without it, the command says how to install it.
-  A missing screen or system library is named in the terminal, where Qt alone
-  would end the process with an abort.
+  scan` would do with each file: its new name, where it would go and why. It
+  needs Qt, which comes only with the optional `gui` extra; without it, the
+  command says how to install it. A missing screen or system library is named in
+  the terminal, where Qt alone would end the process with an abort.
+- **Approve or reject each move in the window.** Nothing moves without that
+  click, which counts in every mode and changes no setting. The file is checked
+  again first, as in `ordo review`: one that changed, is gone or is still being
+  written stays, and the window says why. Moves appear in `ordo history` and are
+  taken back with `ordo undo`, and a rejection is remembered. With
+  `duplicate_disposal = "unlink"`, every move says first that the file is deleted
+  for good if the same file is already there, on the same device, on a line of
+  its own that is never cut off.
 
 ### Changed
 
@@ -296,12 +303,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is still `ordo`, the import is still `ordo`, and extractors still register
   under `ordo.extractors`. Nothing is published yet, so both READMEs now give
   the command that works today, which installs from the repository.
+- **The README says how to let ordo move files.** It starts by only taking notes, so
+  `--apply` moved nothing for somebody following the README. It also says
+  when a file is removed for good, and what `ordo undo` cannot bring back.
 
 ### Fixed
 
 - `ordo doctor` no longer suggests `ordo extract --redact` while
   `[extract] enabled = false`, where that command refuses to run, and it names the
   right package for `pdftotext` on Fedora: `poppler-utils`.
+- **`duplicate_disposal = "unlink"` no longer deletes the only copy of a file.**
+  If the destination was the folder of the file itself, seen through an overlay
+  or an `sshfs` mount, ordo took the file for its own duplicate and deleted it,
+  and `ordo undo` could not help. Now `"unlink"` deletes a duplicate only if both
+  files are on the same device. On two devices it goes to the trash, ordo says
+  so, and `ordo undo` brings it back. That includes the source that an
+  interrupted move between two disks left behind. If the trash cannot take the
+  file, it stays where it is and ordo says why. Tried with an overlay and with
+  `sshfs`; other network disks were not tried.
+  ([#96](https://github.com/Gabrielbprado/ordo/issues/96))
+- **A trash that cannot be used no longer ends a scan with a traceback.** The file
+  stays where it is, the reason is shown, and the scan goes on.
+- **`ordo undo` no longer brings back another file from the trash.** If the trash
+  had been emptied and another file with the same name was in it, undo restored
+  that one. Now it compares the content with what was recorded, and if they
+  differ it changes nothing and says where that file is.
 - Commands no longer fail when a legacy output encoding cannot represent a
   character. JSON preserves the original data; `extract --raw` warns on stderr
   if characters were replaced. Non-strict output handlers chosen with
@@ -702,6 +728,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   goes for a home folder that does not exist, as in `~nobody-here/a.json`.
   ([#69](https://github.com/Gabrielbprado/ordo/issues/69),
   [#84](https://github.com/Gabrielbprado/ordo/issues/84))
+- **`ordo export --output` says "readable only by you" only when it is true.** Some
+  disks, such as a USB stick in FAT or exFAT, accept the request for a private file
+  and do not keep it. The export is still written in full, and a warning now says
+  that other people who use the computer may be able to read it.
 - **A period that is too long is reported in a sentence.** `undo --since`,
   `history --since` and `purge --older-than` ended in a traceback for a very large
   number. Nothing is undone or erased in that case.

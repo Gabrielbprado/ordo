@@ -35,6 +35,7 @@ __all__ = [
     "extraction_panel",
     "operations_table",
     "queue_table",
+    "say_trashed_instead",
     "shorten",
     "source_label",
     "state_style",
@@ -158,6 +159,19 @@ def warn_source_left(path: Path) -> None:
     )
 
 
+def say_trashed_instead(names: Sequence[str] = ()) -> None:
+    """Say that `duplicate_disposal = "unlink"` did not delete these duplicates.
+
+    Without names it is the one file that the line before was about.
+    """
+    who = f"{len(names)} file(s)" if names else "This file"
+    which = f": {_some_of(names)}" if names else ""
+    console.print(
+        f"{who} went to the trash instead of being deleted, because the same file was "
+        f"already there, on another device{which}."
+    )
+
+
 def warn_undo_left(path: Path, reason: str | None) -> None:
     """Say that a file is still at the path an undo has just brought one back from.
 
@@ -173,18 +187,31 @@ def warn_undo_left(path: Path, reason: str | None) -> None:
     warn(f"there is still a file at {shorten(path)}: {reason.replace(str(path), 'it')}.")
 
 
+def warn_undone_from_trash(missing_at: Path) -> None:
+    """Say that an undo found nothing at `missing_at` and used the trash instead."""
+    warn(
+        f"this file came from the trash, because it was no longer at {shorten(missing_at)}. "
+        "There may be another copy of it, where it was moved to or on a disk that is not "
+        "connected."
+    )
+
+
 def warn_unfinished(names: Sequence[str]) -> None:
     """Say which files were left alone because they may still be changing."""
-    shown = ", ".join(one_line(name) for name in names[:_NAMES_SHOWN])
-    if len(names) > _NAMES_SHOWN:
-        shown += f" and {len(names) - _NAMES_SHOWN} more"
     console.print(
         Text.assemble(
             ("warning: ", "bold yellow"),
-            f"{len(names)} file(s) may still be changing and were left where they are: {shown}. "
-            "Run this command again later to include them.",
+            f"{len(names)} file(s) may still be changing and were left where they are: "
+            f"{_some_of(names)}. Run this command again later to include them.",
         )
     )
+
+
+def _some_of(names: Sequence[str]) -> str:
+    shown = ", ".join(one_line(name) for name in names[:_NAMES_SHOWN])
+    if len(names) > _NAMES_SHOWN:
+        shown += f" and {len(names) - _NAMES_SHOWN} more"
+    return shown
 
 
 def shorten(path: Path, *, home: Path | None = None) -> str:
