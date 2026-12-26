@@ -86,7 +86,7 @@ def move(journal: Journal, source: Path, destination: Path, disposal: str) -> No
         mode="auto",
         categories=(Category(slug="software", label="S", destination=destination.parent),),
         triage=Triage(destination=destination.parent / "Triage"),
-        safety=SafetyConfig(duplicate_disposal=disposal),
+        safety=SafetyConfig.model_validate({"duplicate_disposal": disposal}),
     )
     result = execute(planned(source, destination), journal=journal, config=config)
     assert not result.moved
