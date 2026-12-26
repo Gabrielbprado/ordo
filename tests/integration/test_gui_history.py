@@ -23,7 +23,7 @@ from ordo.gui.history import History, HistoryRow, Undone, read_history, undo
 from ordo.gui.plan import plan_folder
 from ordo.gui.settle import settle
 from ordo.journal.store import Journal
-from ordo.pipeline.undo import UndoResult, undo_operation
+from ordo.pipeline.undo import UndoResult
 
 CONFIG = """
 version = 1
@@ -390,14 +390,14 @@ class TestTheHistoryIsInUse:
     def test_the_file_was_back_by_then(
         self, home: Path, moved: Path, other: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        real = undo_operation
+        real = Journal.mark_undone
 
-        def lock_first(*args: Any, **kwargs: Any) -> Any:
+        def lock_first(journal: Journal, operation_id: int) -> None:
             other.execute("BEGIN IMMEDIATE")
-            return real(*args, **kwargs)
+            real(journal, operation_id)
 
         with monkeypatch.context() as now:
-            now.setattr(history, "undo_operation", lock_first)
+            now.setattr(Journal, "mark_undone", lock_first)
             undone = undo_it()
         assert undone.message == (
             "photo.png was not put back: another program is using the history of ordo, so ordo "

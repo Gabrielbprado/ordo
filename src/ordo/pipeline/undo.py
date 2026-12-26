@@ -47,7 +47,8 @@ def undo_operation(record: OperationRecord, *, journal: Journal) -> UndoResult:
     """Put the file back where it came from, if that is still safe to do.
 
     Returns a refusal instead of raising for the ordinary "this is no longer
-    reversible" cases, so a bulk undo can report each one and carry on.
+    reversible" cases, so a bulk undo can report each one and carry on.  Raises
+    before touching anything if the journal could not take note of it.
     """
     if record.state != "applied":
         return UndoResult(
@@ -56,6 +57,7 @@ def undo_operation(record: OperationRecord, *, journal: Journal) -> UndoResult:
             refusal=f"only applied operations can be undone; this one is {record.state}",
         )
 
+    journal.check_writable()  # better to know before the file is back
     undo = _undo_deduplication if record.deduplicated else _undo_move
     try:
         result = undo(record)

@@ -28,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- With a read-only history, `ordo undo` put the file back, ended in a traceback
+  and left the history as it was. It now says what is wrong in one sentence,
+  before it touches any file.
+  ([#122](https://github.com/Gabrielbprado/ordo/issues/122))
 - In the window, **Undo** no longer looks available while an approval is
   finishing, and a history that is damaged or read-only is explained in plain
   words. With a read-only history, **Undo** put the file back and then could not

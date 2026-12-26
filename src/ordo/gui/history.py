@@ -85,10 +85,8 @@ def read_history(journal_path: Path) -> History:
 def undo(row: HistoryRow, *, journal_path: Path) -> Undone:
     """Undo the operation of `row`, as it is in the history by now."""
     with Journal(journal_path) as journal:
-        with journal.transaction() as cursor:
-            # Changes nothing.  If ordo cannot write here, because another program keeps
-            # it locked or it is read-only, better to know before the file is back.
-            cursor.execute("UPDATE operations SET state = state WHERE 0")
+        with journal.transaction():
+            pass  # if another program keeps it locked, better to know before the file is back
         record = journal.get(row.number)
         if record is None:
             return _not_undone(row, "it is no longer in the history of ordo")
