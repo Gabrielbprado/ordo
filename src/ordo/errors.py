@@ -9,6 +9,8 @@ is allowed to recover from, usually by routing the file to triage.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 
 class OrdoError(Exception):
     """Base class for every error raised by ordo."""
@@ -85,6 +87,18 @@ class SourceInUseError(SourceChangedError):
 
     Raised instead of removing it, because what is written next would be lost.
     """
+
+
+class LastCopyError(FileSystemError):
+    """What looked like a duplicate is the only copy, or may be.
+
+    `trashed_at` is where the file is if it was in the trash by then and could
+    not be put back.  Without it, the file is where it was.
+    """
+
+    def __init__(self, message: str, *, trashed_at: Path | None = None) -> None:
+        super().__init__(message)
+        self.trashed_at = trashed_at
 
 
 class TrashError(OrdoError):

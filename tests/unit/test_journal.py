@@ -20,6 +20,7 @@ from ordo.journal.store import (
     OperationState,
     PlannedOperation,
 )
+from ordo.safety.fsops import hash_file
 
 
 @pytest.fixture
@@ -637,3 +638,32 @@ class TestMovesInFlight:
 
         with pytest.raises(JournalError, match="no longer in progress"):
             journal.mark_claimed(record.id, destination=tmp_path / "x", deduplicated=False)
+
+
+@pytest.mark.parametrize("known", [False, True])
+def test_a_file_is_read_once_for_all_the_records_of_one_algorithm(
+    journal: Journal, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, known: bool
+) -> None:
+    source = tmp_path / "Downloads" / "nota.pdf"
+    source.parent.mkdir()
+    source.write_bytes(b"invented")
+    read: list[str] = []
+
+    def count(path: Path, algorithm: str) -> tuple[str, int]:
+        read.append(algorithm)
+        return hash_file(path, algorithm)
+
+    monkeypatch.setattr("ordo.journal.store.hash_file", count)
+    size = len(b"invented")
+    first = hash_file(source, "sha256")[0] if known else "0" * 64
+    ids = [
+        journal.record(planned(tmp_path, content_hash=digest, size_bytes=size), state="rejected").id
+        for digest in (first, "1" * 64, "2" * 64)
+    ]
+
+    found = journal.standing_rejection(
+        planned(tmp_path, content_hash="b" * 64, hash_algorithm="blake3", size_bytes=size)
+    )
+
+    assert (found.id if found else None) == (ids[0] if known else None)
+    assert read == ["sha256"]

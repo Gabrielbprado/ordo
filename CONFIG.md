@@ -518,6 +518,13 @@ device number the system reports, so another disk, another partition and another
 btrfs subvolume all count as another device. If the file cannot go to the trash
 it stays where it is, and ordo says why.
 
+With both settings, a file on another device than its duplicate is first checked
+for being that same file, seen through another mount. To find out, ordo puts an
+empty hidden file in the folder of the source, looks for it in the destination,
+and removes it. If it shows up there, or if ordo cannot tell, the source stays
+where it is. After sending a duplicate to the trash, ordo reads the copy it kept
+again, and brings the file back if that copy is gone.
+
 ## `[journal]`
 
 | Key | Type | Default | Meaning |

@@ -149,21 +149,27 @@ class OperationRecord:
         return self.applied_path or self.planned_path
 
 
-def _same_content(record: OperationRecord, operation: PlannedOperation) -> bool:
+def _same_content(
+    record: OperationRecord, operation: PlannedOperation, digests: dict[str, str | None]
+) -> bool:
     """Whether both are about the same content.
 
     If the optional `blake3` was installed or removed in between, the file is
     read again, with the algorithm of the record.  Without that algorithm the
-    answer is no, and ordo asks again.
+    answer is no, and ordo asks again.  `digests` keeps what was read, by
+    algorithm, for the next record.
     """
-    if record.hash_algorithm == operation.hash_algorithm:
+    algorithm = record.hash_algorithm
+    if algorithm == operation.hash_algorithm:
         return record.content_hash == operation.content_hash
     if record.size_bytes != operation.size_bytes:
         return False
-    try:
-        return hash_file(operation.source_path, record.hash_algorithm)[0] == record.content_hash
-    except OrdoError:
-        return False
+    if algorithm not in digests:
+        try:
+            digests[algorithm] = hash_file(operation.source_path, algorithm)[0]
+        except OrdoError:
+            digests[algorithm] = None
+    return digests[algorithm] == record.content_hash
 
 
 def _to_record(row: sqlite3.Row) -> OperationRecord:
@@ -449,7 +455,10 @@ class Journal:
                 (str(operation.source_path), str(operation.planned_path), state),
             ).fetchall()
         records = map(_to_record, rows)
-        return next((record for record in records if _same_content(record, operation)), None)
+        digests: dict[str, str | None] = {}
+        return next(
+            (record for record in records if _same_content(record, operation, digests)), None
+        )
 
     def claim_for_approval(self, operation_id: int) -> bool:
         """Take an operation out of the queue and into the crash window.

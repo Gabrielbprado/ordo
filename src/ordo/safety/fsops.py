@@ -32,7 +32,10 @@ The guarantees implemented here:
   duplicate when it is a second file.  Two names for one file are recognised by
   device and inode, and neither name is removed.  An overlay or a network
   mount can show one file as two, on two devices, so a duplicate on another
-  device always goes to the trash.  See `may_delete_duplicate`.
+  device always goes to the trash.  See `may_delete_duplicate`.  It does not
+  go if the other copy turns out to be the file itself, and it comes back if
+  that copy is gone once it is there.  See `refuse_last_copy` and
+  `confirm_kept`.
 """
 
 from __future__ import annotations
@@ -53,13 +56,17 @@ from ordo import SOURCE
 from ordo.errors import (
     FileSystemError,
     HashUnavailableError,
+    LastCopyError,
+    OrdoError,
     PathEscapeError,
     SafetyError,
     SourceChangedError,
     SourceInUseError,
     SymlinkError,
+    TrashError,
 )
 from ordo.safety.forbidden import forbidden_reason
+from ordo.safety.mounts import is_same_folder
 from ordo.safety.naming import (
     CANNOT_LINK,
     flush_name,
@@ -68,13 +75,14 @@ from ordo.safety.naming import (
 )
 from ordo.safety.paths import numbered_variants
 from ordo.safety.writers import no_writers
-from ordo.trash import trash_file
+from ordo.trash import restore_from_trash, trash_file
 
 __all__ = [
     "HASH_ALGORITHM",
     "MoveClaim",
     "MoveOutcome",
     "SourceDisposal",
+    "confirm_kept",
     "confirm_removable",
     "ensure_directory",
     "fd_path",
@@ -83,6 +91,7 @@ __all__ = [
     "hash_file",
     "may_delete_duplicate",
     "open_regular_file",
+    "refuse_last_copy",
     "safe_move",
 ]
 
@@ -335,6 +344,76 @@ def may_delete_duplicate(source: os.stat_result, kept: os.stat_result) -> bool:
     return source.st_dev == kept.st_dev
 
 
+def refuse_last_copy(source: Path, source_info: os.stat_result, kept_at: Path) -> None:
+    """Raise `LastCopyError` if `kept_at` leads to `source`, by way of another mount.
+
+    To be called before `source` goes to the trash as a duplicate of `kept_at`.
+    An overlay that already holds a copy of its own under that name looks the
+    same, and the source then stays without need.
+    """
+    try:
+        shown = is_same_folder(source.parent, kept_at.parent)
+    except OSError as exc:
+        msg = (
+            f"{source} was left in place, because ordo cannot tell whether {kept_at} "
+            f"is a second copy or the same file: {exc.strerror}"
+        )
+        raise LastCopyError(msg) from exc
+    if shown and _leads_to(source.with_name(kept_at.name), source_info):
+        msg = (
+            f"{source} was left in place: {kept_at} is in the same folder, seen through "
+            "another mount, so ordo takes it for the same file"
+        )
+        raise LastCopyError(msg)
+
+
+def confirm_kept(
+    source: Path, kept_at: Path, trashed_at: Path, digest: str, algorithm: str
+) -> None:
+    """Make sure of the copy at `kept_at`, now that `source` is in the trash.
+
+    `digest` is what it has to hold.  If it is gone, or cannot be read, the file
+    at `trashed_at` goes back to `source`, over nothing, and `LastCopyError` is
+    raised.  That one has its `trashed_at` set if the file could not go back.
+    """
+    if _is_kept(source, kept_at, digest, algorithm):
+        return
+    gone = f"{kept_at} could not be read any more once {source} was in the trash"
+    try:
+        restore_from_trash(trashed_at, destination=source)
+    except TrashError as exc:
+        msg = f"{gone}, so the only copy ordo knows of is in the trash, at {trashed_at}: {exc}"
+        raise LastCopyError(msg, trashed_at=trashed_at) from exc
+    msg = f"{gone}, so ordo put the file back"
+    raise LastCopyError(msg)
+
+
+def _is_kept(source: Path, kept_at: Path, digest: str, algorithm: str) -> bool:
+    """Whether `kept_at` holds `digest` and does so without `source`.
+
+    Opening a file makes a network mount ask its server, whatever it remembers
+    about names and dates.  An overlay may still open a file that is gone, so if
+    it shows the folder of the source, that folder is asked instead.
+    """
+    try:
+        if hash_file(kept_at, algorithm)[0] != digest:
+            return False
+        return not is_same_folder(source.parent, kept_at.parent) or os.path.lexists(
+            source.with_name(kept_at.name)
+        )
+    except HashUnavailableError:
+        raise
+    except (OSError, OrdoError):
+        return False
+
+
+def _leads_to(path: Path, info: os.stat_result) -> bool:
+    try:
+        return os.path.samestat(path.lstat(), info)
+    except OSError:
+        return False
+
+
 def confirm_removable(
     source: Path,
     source_info: os.stat_result,
@@ -550,7 +629,8 @@ def safe_move(
     holds byte-identical content, the move becomes a de-duplication: the source
     is disposed of and `deduplicated` is set.  `on_duplicate_disposal` says how,
     except that a source on another device than that content goes to the trash
-    whatever it says.
+    whatever it says.  `LastCopyError` is raised if that content turns out to be
+    the source itself, or is gone once the source is in the trash.
 
     If the taken path is the source itself, nothing happens at all and
     `already_in_place` is set.  That covers the same path, the same path
@@ -776,22 +856,22 @@ def _settle_on_existing(
         disposal = "trash"
     if just_placed and disposal == "unlink":
         _flush_existing(final, dir_fd)
-    trashed = _dispose(
+    confirm = partial(
+        confirm_removable,
         source,
-        disposal,
-        MoveClaim(final, deduplicated=True),
-        on_claim,
-        partial(
-            confirm_removable,
-            source,
-            source_info,
-            final,
-            existing,
-            source_fd=source_fd,
-            in_use=in_use,
-            dir_fd=dir_fd,
-        ),
+        source_info,
+        final,
+        existing,
+        source_fd=source_fd,
+        in_use=in_use,
+        dir_fd=dir_fd,
     )
+    if disposal == "trash":
+        confirm()
+        refuse_last_copy(source, source_info, final)
+    trashed = _dispose(source, disposal, MoveClaim(final, deduplicated=True), on_claim, confirm)
+    if trashed is not None:
+        confirm_kept(source, final, trashed, digest, HASH_ALGORITHM)
     return replace(
         outcome,
         cross_filesystem=source_info.st_dev != os.fstat(dir_fd).st_dev,
