@@ -116,6 +116,25 @@ def recover_from_the_trash(
     assert [result.noteworthy for result in report.rolled_back] == [True]
 
 
+def another_file_came(journal: Journal, source: Path, destination: Path, disposal: str) -> None:
+    """As above, and then something else was saved under the name that got free."""
+    destination.read_bytes()
+    row = journal.record(planned(source, destination), state="pending")
+    trashed = trash_file(
+        source,
+        before_move=lambda trashed: journal.mark_claimed(
+            row.id, destination=destination, deduplicated=True, trash_path=trashed
+        ),
+    ).trashed_path
+    source.write_bytes(b"somebody else's")
+    report = reconcile(journal, duplicate_disposal=disposal)
+    assert not report.completed
+    only = f"the only copy ordo knows of is in the trash, at {trashed}"
+    assert [only in result.detail for result in report.unresolved] == [True]
+    assert source.read_bytes() == b"somebody else's"
+    trashed.replace(source)  # so that the test ends as the others do
+
+
 def assert_nothing_happened(journal: Journal, source: Path) -> None:
     assert source.read_bytes() == CONTENT
     record = journal.recent(limit=1)[0]
@@ -169,6 +188,9 @@ def test_the_only_copy_stays(
     with Journal(tmp_path / "journal.sqlite3") as journal:
         remove(journal, source, view / source.name, disposal)
         assert_nothing_happened(journal, source)
+        if shows_new_names and remove is not recover_from_the_trash:
+            # Known beforehand, so the file did not have to go and come back.
+            assert "was left in place" in (journal.recent(limit=1)[0].error or "")
 
 
 #: Exits with 77 if there can be no mount here, and prints nothing then.
@@ -190,7 +212,9 @@ with Journal(journal_path) as journal:
 
 
 @pytest.mark.parametrize("disposal", ["trash", "unlink"])
-@pytest.mark.parametrize("remove", ["move", "recover", "recover_from_the_trash"])
+@pytest.mark.parametrize(
+    "remove", ["move", "recover", "recover_from_the_trash", "another_file_came"]
+)
 def test_the_only_copy_stays_under_a_real_overlay(
     tmp_path: Path, source: Path, remove: str, disposal: str
 ) -> None:

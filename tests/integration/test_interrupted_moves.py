@@ -275,24 +275,98 @@ def test_an_identical_file_saved_after_the_interruption_stays(
     assert checked > 3
 
 
-@pytest.mark.parametrize("disposal", ["trash", "unlink"])
-def test_doctor_follows_the_configured_disposal(
-    tmp_path: Path,
-    other_fs: Path,
-    data_home: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    disposal: Disposal,
+@pytest.mark.parametrize("copy_is", ["kept", "gone"])
+def test_another_file_under_the_old_name_does_not_hide_the_trash(
+    tmp_path: Path, downloads_root: Path, copy_is: str
 ) -> None:
+    existing = {"nota.pdf": CONTENT}
+    checked = 0
+    for label, scene in every_interruption(tmp_path, downloads_root, "trash", existing=existing):
+        if scene.source.exists():
+            continue  # it had not reached the trash yet
+        checked += 1
+        scene.source.write_bytes(OTHER)
+        if copy_is == "gone":
+            scene.existing.unlink()
+
+        with Journal(scene.journal_path) as journal:
+            trashed = latest(journal).trash_path
+            assert trashed is not None, label
+            report = reconcile(journal, duplicate_disposal="trash")
+            record = latest(journal)
+            assert not report.rolled_back, label
+            if copy_is == "kept":
+                assert [result.original_at for result in report.completed] == [trashed], label
+                assert (record.state, record.deduplicated) == ("applied", True), label
+                assert record.trash_path == trashed, label
+                refusal = undo_operation(record, journal=journal).refusal
+                assert refusal is not None, label
+                assert str(trashed) in refusal, label
+            else:
+                only = f"the only copy ordo knows of is in the trash, at {trashed}"
+                assert [only in result.detail for result in report.unresolved] == [True], label
+                assert only in (record.error or ""), label
+            assert trashed.read_bytes() == CONTENT, label
+
+            assert scene.source.read_bytes() == OTHER, label
+            scene.source.unlink()
+            if copy_is == "kept":
+                assert undo_operation(record, journal=journal).reversed_, label
+                assert scene.source.read_bytes() == CONTENT, label
+    assert checked > 1
+
+
+@pytest.fixture
+def home(tmp_path: Path, data_home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A home with the configuration that `ordo init` writes."""
     home = tmp_path / "home"
     (home / "Downloads").mkdir(parents=True)
-    state = data_home / "ordo"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
-    monkeypatch.setenv("ORDO_STATE_DIR", str(state))
+    monkeypatch.setenv("ORDO_STATE_DIR", str(data_home / "ordo"))
     monkeypatch.setenv("COLUMNS", "10000")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
-    runner = CliRunner()
-    assert runner.invoke(app, ["init", "--yes"]).exit_code == 0
+    assert CliRunner().invoke(app, ["init", "--yes"]).exit_code == 0
+    (data_home / "ordo").mkdir(parents=True, exist_ok=True)
+    return home
+
+
+@pytest.mark.parametrize("copy_is", ["kept", "gone"])
+def test_doctor_and_explain_say_where_the_original_is(
+    home: Path, data_home: Path, copy_is: str
+) -> None:
+    source, documents = home / "Downloads" / "scan.pdf", home / "Documents"
+    source.write_bytes(CONTENT)
+    documents.mkdir(exist_ok=True)
+    scene = Scene(source, documents, data_home / "ordo" / "journal.sqlite3", "trash")
+    scene.existing.write_bytes(CONTENT)
+    assert killed_during(scene, lambda _name, _at, when: when == "after" and not source.exists())
+    source.write_bytes(OTHER)
+    if copy_is == "gone":
+        scene.existing.unlink()
+
+    trashed = data_home / "Trash" / "files" / "scan.pdf"
+    expected = {
+        "doctor": f"the original is in the trash: {trashed}",
+        "explain": f"in the trash  {trashed}",
+        "undo": f"the file is still in the trash, at {trashed}",
+    }
+    if copy_is == "gone":
+        only = f"the only copy ordo knows of is in the trash, at {trashed}"
+        expected = {"doctor": only, "explain": only, "undo": "nothing to undo"}
+    for command, words in expected.items():
+        args = {"doctor": [], "explain": ["1"], "undo": ["--last"]}[command]
+        said = CliRunner().invoke(app, [command, *args]).output
+        assert words in said
+        assert "untouched" not in said
+    assert source.read_bytes() == OTHER
+    assert trashed.read_bytes() == CONTENT
+
+
+@pytest.mark.parametrize("disposal", ["trash", "unlink"])
+def test_doctor_follows_the_configured_disposal(
+    home: Path, other_fs: Path, data_home: Path, disposal: Disposal
+) -> None:
     config = home / ".config" / "ordo" / "config.toml"
     text = config.read_text(encoding="utf-8")
     assert 'duplicate_disposal = "trash"' in text
@@ -304,13 +378,12 @@ def test_doctor_follows_the_configured_disposal(
     source = other_fs / "scan.pdf"
     source.write_bytes(CONTENT)
     documents = home / "Documents"
-    state.mkdir(parents=True, exist_ok=True)
-    scene = Scene(source, documents, state / "journal.sqlite3", disposal)
+    scene = Scene(source, documents, data_home / "ordo" / "journal.sqlite3", disposal)
     # Stopped with the copy in place and the source not yet removed.
     assert killed_during(scene, lambda name, _at, when: (name, when) == ("link", "after"))
     assert source.exists()
 
-    result = runner.invoke(app, ["doctor"])
+    result = CliRunner().invoke(app, ["doctor"])
 
     assert result.exit_code == 0, result.output
     assert not source.exists()

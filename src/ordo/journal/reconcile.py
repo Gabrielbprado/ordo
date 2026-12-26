@@ -77,6 +77,8 @@ class ReconcileResult:
     left_at: Path | None = None
     #: Where a source that was still there went, if it was trashed just now.
     trashed_to: Path | None = None
+    #: Where the source is in the trash, if another file has its old name now.
+    original_at: Path | None = None
     #: The operation is undone, and `detail` says something the user should know.
     noteworthy: bool = False
 
@@ -127,7 +129,8 @@ def reconcile(
     copy that never got its name, so that one is reported until it is dealt with.
     """
     report = ReconcileReport()
-    #: The operations that were interrupted, by the folder they were filing into.
+    #: The operations that were interrupted, by the folders they were filing from
+    #: and into.
     interrupted: dict[Path, list[OperationRecord]] = {}
     in_progress: set[Path] = set()
 
@@ -142,7 +145,8 @@ def reconcile(
             # It may have finished between being listed and being held.
             record = journal.get(listed.id)
             if record is not None and record.state == "pending":
-                interrupted.setdefault(record.planned_path.parent, []).append(record)
+                for folder in {record.source_path.parent, record.planned_path.parent}:
+                    interrupted.setdefault(folder, []).append(record)
                 _resolve_one(journal, record, report, duplicate_disposal=duplicate_disposal)
         except LastCopyError as exc:
             # As a move that was not interrupted ends.
@@ -183,8 +187,14 @@ def _resolve_one(
     source_exists = record.source_path.is_file() and not record.source_path.is_symlink()
     placed = _placed_copy(record)
     landed_at = placed[0] if placed is not None else None
+    trashed_at = _in_the_trash(record)
+    replaced = (
+        source_exists
+        and trashed_at is not None
+        and _holds_content(record, record.source_path) is None
+    )
 
-    if source_exists:
+    if source_exists and not replaced:
         if placed is None or _is_only_name(record.source_path, placed[1]):
             # Nothing was written, or what was written never verified, or what
             # is at the destination is not known to be ordo's.  The source is
@@ -224,17 +234,13 @@ def _resolve_one(
         )
         return
 
-    if (
-        record.trash_path is not None
-        and record.applied_path is not None
-        and _holds_content(record, record.trash_path)
-    ):
+    if trashed_at is not None:
         # Stopped after the source went to the trash, and maybe before the
         # other copy was looked at again.
         confirm_kept(
             record.source_path,
-            record.applied_path,
-            record.trash_path,
+            record.final_path,
+            trashed_at,
             record.content_hash,
             record.hash_algorithm,
         )
@@ -242,7 +248,14 @@ def _resolve_one(
     if placed is not None:
         # The move completed; only the bookkeeping was lost.
         journal.mark_applied(record.id, applied_path=placed[0], trash_path=record.trash_path)
-        report.completed.append(ReconcileResult(record.id, "completed", f"already at {landed_at}"))
+        report.completed.append(
+            ReconcileResult(
+                record.id,
+                "completed",
+                f"already at {landed_at}",
+                original_at=trashed_at if replaced else None,
+            )
+        )
         return
 
     original = _original_copy(record)
@@ -253,12 +266,19 @@ def _resolve_one(
         journal.mark_applied(
             record.id, applied_path=original, deduplicated=True, trash_path=record.trash_path
         )
-        report.completed.append(ReconcileResult(record.id, "completed", f"already at {original}"))
+        report.completed.append(
+            ReconcileResult(
+                record.id,
+                "completed",
+                f"already at {original}",
+                original_at=trashed_at if replaced else None,
+            )
+        )
         return
 
-    unnamed = _unnamed_copy(record, record.final_path.parent)
-    if unnamed is not None:
-        message = f"{record.source_path} is gone; its content is in {unnamed}"
+    found_at = _unnamed_copy(record, record.final_path.parent) or trashed_at
+    if found_at is not None:
+        message = f"{record.source_path} is gone; its content is in {found_at}"
         journal.mark_failed(record.id, message)
         report.unresolved.append(ReconcileResult(record.id, "unresolved", message))
         return
@@ -273,6 +293,13 @@ def _resolve_one(
     )
     journal.mark_failed(record.id, message)
     report.unresolved.append(ReconcileResult(record.id, "unresolved", message))
+
+
+def _in_the_trash(record: OperationRecord) -> Path | None:
+    """Where the source is in the trash, if the operation got that far."""
+    if record.trash_path is None or _holds_content(record, record.trash_path) is None:
+        return None
+    return record.trash_path
 
 
 def _placed_copy(record: OperationRecord) -> tuple[Path, os.stat_result] | None:
@@ -475,7 +502,7 @@ def _sweep_temp_files(
     """Report the last copies among the `.ordo-tmp-*` files, and delete abandoned ones.
 
     `interrupted` are the operations that were cut off while filing something
-    into this folder.  Without any, nothing here is deleted.
+    into this folder, or out of it.  Without any, nothing here is deleted.
 
     A temporary file that is only seconds old may belong to a move happening
     right now in another process, so only clearly abandoned ones are removed.

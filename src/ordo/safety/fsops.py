@@ -393,13 +393,15 @@ def _is_kept(source: Path, kept_at: Path, digest: str, algorithm: str) -> bool:
 
     Opening a file makes a network mount ask its server, whatever it remembers
     about names and dates.  An overlay may still open a file that is gone, so if
-    it shows the folder of the source, that folder is asked instead.
+    it shows the folder of the source, that folder is asked as well.  A file saved
+    there since, under the same name, is not that copy.
     """
     try:
         if hash_file(kept_at, algorithm)[0] != digest:
             return False
-        return not is_same_folder(source.parent, kept_at.parent) or os.path.lexists(
-            source.with_name(kept_at.name)
+        return (
+            not is_same_folder(source.parent, kept_at.parent)
+            or hash_file(source.with_name(kept_at.name), algorithm)[0] == digest
         )
     except HashUnavailableError:
         raise
