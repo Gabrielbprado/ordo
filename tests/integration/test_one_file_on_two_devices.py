@@ -1,9 +1,10 @@
-"""One file that the system shows as two, and `duplicate_disposal = "unlink"`.
+"""One file that the system shows as two.
 
 An overlay or an `sshfs` mount shows the files of another folder under a device
-number of its own.  A file there looks like a second copy, and deleting "the
-repeated one" deletes both.  So on two devices ordo uses the trash, says so, and
-`ordo undo` brings the file back.
+number of its own.  A file there looks like a second copy, and removing "the
+repeated one" removes both.  So ordo leaves such a file where it is, or puts it
+back, and says why.  With a real second copy on another device it uses the
+trash, says so, and `ordo undo` brings the file back.
 
 The mount is real in one test, which needs a system that lets a user make one.
 The others give the same answers as such a mount, or have a real second copy on
@@ -19,6 +20,7 @@ import sys
 from collections.abc import Callable, Iterator
 from importlib import import_module
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -28,10 +30,11 @@ from ordo.config.models import Category, Config, SafetyConfig, Triage
 from ordo.journal.reconcile import reconcile
 from ordo.journal.store import Journal, OperationRecord, PlannedOperation
 from ordo.pipeline.executor import execute
-from ordo.pipeline.undo import undo_operation
 from ordo.safety import fsops
 from ordo.safety.forbidden import FORBIDDEN_PREFIXES
 from ordo.safety.fsops import HASH_ALGORITHM, hash_file
+from ordo.safety.mounts import is_same_folder
+from ordo.trash import TrashEntry, trash_file
 
 CONTENT = b"an invented package"
 
@@ -78,24 +81,47 @@ def interrupted(journal: Journal, source: Path, destination: Path) -> None:
     )
 
 
-def move(journal: Journal, source: Path, destination: Path) -> None:
+def move(journal: Journal, source: Path, destination: Path, disposal: str) -> None:
     config = Config(
         mode="auto",
         categories=(Category(slug="software", label="S", destination=destination.parent),),
         triage=Triage(destination=destination.parent / "Triage"),
-        safety=SafetyConfig(duplicate_disposal="unlink"),
+        safety=SafetyConfig(duplicate_disposal=disposal),
     )
     result = execute(planned(source, destination), journal=journal, config=config)
-    assert result.deduplicated, result.error
+    assert not result.moved
+    assert not result.deduplicated
+    assert result.error
 
 
-def recover(journal: Journal, source: Path, destination: Path) -> None:
+def recover(journal: Journal, source: Path, destination: Path, disposal: str) -> None:
     interrupted(journal, source, destination)
-    assert len(reconcile(journal, duplicate_disposal="unlink").completed) == 1
+    report = reconcile(journal, duplicate_disposal=disposal)
+    assert [result.noteworthy for result in report.rolled_back] == [True]
 
 
-def latest(journal: Journal) -> OperationRecord:
-    return journal.recent(limit=1)[0]
+def recover_from_the_trash(
+    journal: Journal, source: Path, destination: Path, disposal: str
+) -> None:
+    """After a run that stopped with the source in the trash and nothing checked."""
+    destination.read_bytes()  # so that the system remembers the file
+    row = journal.record(planned(source, destination), state="pending")
+    trash_file(
+        source,
+        before_move=lambda trashed: journal.mark_claimed(
+            row.id, destination=destination, deduplicated=True, trash_path=trashed
+        ),
+    )
+    report = reconcile(journal, duplicate_disposal=disposal)
+    assert [result.noteworthy for result in report.rolled_back] == [True]
+
+
+def assert_nothing_happened(journal: Journal, source: Path) -> None:
+    assert source.read_bytes() == CONTENT
+    record = journal.recent(limit=1)[0]
+    assert record.state == "failed"
+    assert str(source) in (record.error or "")
+    assert record.trash_path is None
 
 
 @pytest.fixture
@@ -106,14 +132,23 @@ def source(tmp_path: Path) -> Path:
     return path
 
 
-@pytest.mark.parametrize("remove", [move, recover])
-def test_the_only_copy_is_not_deleted(
+@pytest.mark.parametrize("disposal", ["trash", "unlink"])
+@pytest.mark.parametrize("shows_new_names", [True, False])
+@pytest.mark.parametrize("remove", [move, recover, recover_from_the_trash])
+def test_the_only_copy_stays(
+    *,
     tmp_path: Path,
     source: Path,
     monkeypatch: pytest.MonkeyPatch,
-    remove: Callable[[Journal, Path, Path], None],
+    remove: Callable[[Journal, Path, Path, str], None],
+    shows_new_names: bool,
+    disposal: str,
 ) -> None:
-    """The destination is the folder of the source, seen through a mount."""
+    """The destination is the folder of the source, seen through a mount.
+
+    Some mounts remember what is in a folder and do not show a new file.  Those
+    are found out only once the source is in the trash.
+    """
     view = tmp_path / "software"
     view.symlink_to(source.parent)
     entry, holds = fsops._existing_entry, RECONCILE._holds_content
@@ -128,23 +163,19 @@ def test_the_only_copy_is_not_deleted(
 
     monkeypatch.setattr(fsops, "_existing_entry", existing_entry)
     monkeypatch.setattr(RECONCILE, "_holds_content", holds_content)
+    if not shows_new_names:
+        monkeypatch.setattr(fsops, "is_same_folder", lambda folder, other: False)
 
     with Journal(tmp_path / "journal.sqlite3") as journal:
-        remove(journal, source, view / source.name)
-        assert not source.exists()
-
-        monkeypatch.undo()
-        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data-home"))
-        assert undo_operation(latest(journal), journal=journal).reversed_
-
-    assert source.read_bytes() == CONTENT
+        remove(journal, source, view / source.name, disposal)
+        assert_nothing_happened(journal, source)
 
 
 #: Exits with 77 if there can be no mount here, and prints nothing then.
 UNDER_AN_OVERLAY = """
 import subprocess, sys
 from pathlib import Path
-sys.path[:0] = sys.argv[4:]
+sys.path[:0] = sys.argv[5:]
 source, view, journal_path = map(Path, sys.argv[1:4])
 options = f"lowerdir={source.parent}:{source.parent.parent / 'empty'}"
 if subprocess.run(["mount", "-t", "overlay", "overlay", "-o", options, view]).returncode:
@@ -154,13 +185,14 @@ assert seen.st_dev != real.st_dev, "the mount does not have a device number of i
 from ordo.journal.store import Journal
 from tests.integration import test_one_file_on_two_devices as tests
 with Journal(journal_path) as journal:
-    getattr(tests, REMOVE)(journal, source, view / source.name)
+    getattr(tests, REMOVE)(journal, source, view / source.name, sys.argv[4])
 """
 
 
-@pytest.mark.parametrize("remove", ["move", "recover"])
-def test_the_only_copy_is_not_deleted_under_a_real_overlay(
-    tmp_path: Path, source: Path, remove: str
+@pytest.mark.parametrize("disposal", ["trash", "unlink"])
+@pytest.mark.parametrize("remove", ["move", "recover", "recover_from_the_trash"])
+def test_the_only_copy_stays_under_a_real_overlay(
+    tmp_path: Path, source: Path, remove: str, disposal: str
 ) -> None:
     unshare = shutil.which("unshare")
     if unshare is None:
@@ -181,6 +213,7 @@ def test_the_only_copy_is_not_deleted_under_a_real_overlay(
             str(source),
             str(view),
             str(journal_path),
+            disposal,
             *sys.path,
             str(Path(__file__).parents[2]),
         ],
@@ -192,10 +225,44 @@ def test_the_only_copy_is_not_deleted_under_a_real_overlay(
     if done.returncode == 77:
         pytest.skip(f"no overlay here: {done.stderr.strip()}")
     assert done.returncode == 0, done.stderr
-    assert not source.exists()
     with Journal(journal_path) as journal:
-        assert undo_operation(latest(journal), journal=journal).reversed_
-    assert source.read_bytes() == CONTENT
+        assert_nothing_happened(journal, source)
+
+
+class TestIsSameFolder:
+    def test_one_device_needs_no_file(self, tmp_path: Path) -> None:
+        folder, other = tmp_path / "folder", tmp_path / "other"
+        folder.mkdir()
+        other.mkdir()
+        (tmp_path / "again").symlink_to(folder)
+        folder.chmod(0o500)
+
+        assert is_same_folder(folder, tmp_path / "again")
+        assert not is_same_folder(folder, other)
+
+    def test_a_folder_that_is_shown_on_another_device(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        folder, view = tmp_path / "folder", tmp_path / "view"
+        folder.mkdir()
+        view.symlink_to(folder)
+        real = Path.stat
+
+        def stat(path: Path, **options: bool) -> object:
+            info = real(path, **options)
+            return OnAnotherDevice(info) if path == view else info
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "stat", stat)
+            assert is_same_folder(folder, view)
+        assert list(folder.iterdir()) == []
+
+    def test_another_device_is_asked_and_nothing_stays_there(
+        self, tmp_path: Path, other_fs: Path
+    ) -> None:
+        assert not is_same_folder(tmp_path, other_fs)
+        assert list(tmp_path.iterdir()) == []
+        assert list(other_fs.iterdir()) == []
 
 
 CONFIG = """
@@ -277,7 +344,7 @@ def by_doctor(home: Path, source: Path, code: int = 0) -> str:
 Remove = Callable[..., str]
 
 
-class TestARealSecondCopy:
+class ARealSecondCopy:
     @pytest.fixture
     def far(self, other_fs: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
         """The destination, on another device, with the same file in it."""
@@ -303,6 +370,8 @@ class TestARealSecondCopy:
         )
         (home / "copies").symlink_to(folder)
 
+
+class TestARealSecondCopy(ARealSecondCopy):
     @pytest.mark.parametrize("remove", [by_run, by_scan, by_review, by_doctor])
     def test_on_another_device_goes_to_the_trash_and_says_so(
         self, home: Path, source: Path, far: Path, remove: Remove
@@ -356,6 +425,68 @@ class TestARealSecondCopy:
         assert "Not a directory" in said
         assert source.read_bytes() == CONTENT
         assert (far / "setup.deb").read_bytes() == CONTENT
+
+
+@pytest.mark.parametrize("disposal", ["trash", "unlink"])
+@pytest.mark.parametrize("remove", [by_run, by_scan, by_review, by_doctor])
+class TestACopyThatGoesWithTheSource(ARealSecondCopy):
+    """What looked like a second copy is gone once the source is in the trash."""
+
+    @staticmethod
+    def after_trashing(monkeypatch: pytest.MonkeyPatch, then: Callable[[Path], object]) -> None:
+        def trash(path: Path, **kwargs: Any) -> TrashEntry:
+            entry = trash_file(path, **kwargs)
+            then(path)
+            return entry
+
+        monkeypatch.setattr(fsops, "trash_file", trash)
+        monkeypatch.setattr(RECONCILE, "trash_file", trash)
+
+    def test_the_file_comes_back_and_the_reason_is_told(
+        self,
+        *,
+        home: Path,
+        source: Path,
+        far: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        remove: Remove,
+        disposal: str,
+    ) -> None:
+        self.prepare(home, far, remove, disposal)
+        self.after_trashing(monkeypatch, lambda path: (far / path.name).unlink())
+
+        said = remove(home, source, code=0 if remove is by_doctor else 1)
+
+        assert "so ordo put the file back" in said
+        assert "de-duplicated" not in said
+        assert "1 moved" not in said
+        assert source.read_bytes() == CONTENT
+        assert list((home / "xdg-data-home" / "Trash" / "files").iterdir()) == []
+        assert "nothing to undo" in ordo("undo", "--last")
+
+    def test_if_it_cannot_come_back_the_place_in_the_trash_is_told(
+        self,
+        *,
+        home: Path,
+        source: Path,
+        far: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        remove: Remove,
+        disposal: str,
+    ) -> None:
+        def another_file_comes(path: Path) -> None:
+            (far / path.name).unlink()
+            path.write_bytes(b"somebody else's")
+
+        self.prepare(home, far, remove, disposal)
+        self.after_trashing(monkeypatch, another_file_comes)
+
+        said = remove(home, source, code=1)
+
+        trashed = home / "xdg-data-home" / "Trash" / "files" / source.name
+        assert f"the only copy ordo knows of is in the trash, at {trashed}" in said
+        assert trashed.read_bytes() == CONTENT
+        assert source.read_bytes() == b"somebody else's"
 
 
 def test_a_copy_of_what_ordo_has_just_moved_is_deleted(home: Path, source: Path) -> None:

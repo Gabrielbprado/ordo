@@ -24,15 +24,17 @@ from functools import partial
 from pathlib import Path
 from typing import Literal
 
-from ordo.errors import HashUnavailableError, OrdoError, SourceChangedError
+from ordo.errors import HashUnavailableError, LastCopyError, OrdoError, SourceChangedError
 from ordo.journal.store import Journal, OperationRecord
 from ordo.safety.fsops import (
     HASH_ALGORITHM,
+    confirm_kept,
     confirm_removable,
     hash_fd,
     hash_file,
     may_delete_duplicate,
     open_regular_file,
+    refuse_last_copy,
 )
 from ordo.safety.mounts import filesystem_type
 from ordo.safety.naming import flush_name
@@ -75,6 +77,8 @@ class ReconcileResult:
     left_at: Path | None = None
     #: Where a source that was still there went, if it was trashed just now.
     trashed_to: Path | None = None
+    #: The operation is undone, and `detail` says something the user should know.
+    noteworthy: bool = False
 
 
 @dataclass(slots=True)
@@ -140,6 +144,15 @@ def reconcile(
             if record is not None and record.state == "pending":
                 interrupted.setdefault(record.planned_path.parent, []).append(record)
                 _resolve_one(journal, record, report, duplicate_disposal=duplicate_disposal)
+        except LastCopyError as exc:
+            # As a move that was not interrupted ends.
+            journal.mark_failed(listed.id, str(exc))
+            if exc.trashed_at is None:
+                report.rolled_back.append(
+                    ReconcileResult(listed.id, "rolled_back", str(exc), noteworthy=True)
+                )
+            else:
+                report.unresolved.append(ReconcileResult(listed.id, "unresolved", str(exc)))
         except HashUnavailableError as exc:
             # Whatever is there was not compared, so nothing was done.  The row
             # stays `pending`, and a pass that has the algorithm settles it.
@@ -166,6 +179,7 @@ def _resolve_one(
     *,
     duplicate_disposal: str,
 ) -> None:
+    """Raises `LastCopyError` if there turns out to be no second copy."""
     source_exists = record.source_path.is_file() and not record.source_path.is_symlink()
     placed = _placed_copy(record)
     landed_at = placed[0] if placed is not None else None
@@ -184,8 +198,10 @@ def _resolve_one(
         # The content reached the destination but the source was never
         # removed.  Verified by hash, so removing it now cannot lose anything.
         try:
-            detail, trashed = _dispose_leftover_source(record, *placed, duplicate_disposal)
+            detail, trashed = _dispose_leftover_source(journal, record, *placed, duplicate_disposal)
             left_at = None
+        except LastCopyError:
+            raise
         except SourceChangedError as exc:
             # It is no longer the file this record describes, or may not be for
             # long, so it is not ours to remove, and the move itself is over.
@@ -207,6 +223,21 @@ def _resolve_one(
             )
         )
         return
+
+    if (
+        record.trash_path is not None
+        and record.applied_path is not None
+        and _holds_content(record, record.trash_path)
+    ):
+        # Stopped after the source went to the trash, and maybe before the
+        # other copy was looked at again.
+        confirm_kept(
+            record.source_path,
+            record.applied_path,
+            record.trash_path,
+            record.content_hash,
+            record.hash_algorithm,
+        )
 
     if placed is not None:
         # The move completed; only the bookkeeping was lost.
@@ -319,10 +350,7 @@ def _is_same_file(path: Path, other: os.stat_result) -> bool:
 def _original_copy(record: OperationRecord) -> Path | None:
     """A destination holding the content that ordo cannot claim to have placed."""
     if record.applied_path is not None:
-        trashed = record.trash_path is not None and _holds_content(record, record.trash_path)
-        if _holds_content(record, record.applied_path) or (record.deduplicated and trashed):
-            return record.applied_path
-        return None
+        return record.applied_path if _holds_content(record, record.applied_path) else None
 
     # A row from a version that did not say which name it took, so every name
     # it could have taken is looked at.
@@ -370,14 +398,25 @@ def _is_only_name(source: Path, placed: os.stat_result) -> bool:
 
 
 def _dispose_leftover_source(
-    record: OperationRecord, placed: Path, kept: os.stat_result, disposal: str
+    journal: Journal, record: OperationRecord, placed: Path, kept: os.stat_result, disposal: str
 ) -> tuple[str, Path | None]:
     """Remove a source whose content is already verified at the destination.
 
     Returns what was done, and where the source went if it was trashed.  Raises
     `SourceChangedError` if it is not the file the move started from, stops
-    being it before it is removed, or may still be written to.
+    being it before it is removed, or may still be written to, and
+    `LastCopyError` if what is at the destination is not a second copy.
     """
+
+    def note(trashed_path: Path) -> None:
+        journal.mark_claimed(
+            record.id,
+            destination=placed,
+            deduplicated=False,
+            trash_path=trashed_path,
+            placed_inode=record.placed_inode,
+        )
+
     source = record.source_path
     fd = open_regular_file(source)
     try:
@@ -400,7 +439,9 @@ def _dispose_leftover_source(
         # mounted since.  The journal has the inode number of what was placed and
         # not its device, so it cannot tell that from a copy ordo made.
         if not linked and (disposal == "trash" or not may_delete_duplicate(opened, kept)):
-            trashed = trash_file(source, confirm=confirm).trashed_path
+            refuse_last_copy(source, opened, placed)
+            trashed = trash_file(source, before_move=note, confirm=confirm).trashed_path
+            confirm_kept(source, placed, trashed, digest, record.hash_algorithm)
             return f"leftover source sent to the trash at {trashed}", trashed
 
         confirm()
