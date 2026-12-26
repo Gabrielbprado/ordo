@@ -429,12 +429,15 @@ class PlanWindow(QWidget):
         self._thread = thread
         self._settling = number
         self._show_answers()
+        # The history may have taken the place of the plan since the button was pressed.
+        self.history.switch_off(f"Undo is off until ordo is done with {row.name}.")
         thread.start()
 
     def _settled(self, settled: Settled | None, failure: str) -> None:
         self._let_go()
         if settled is not None:
             self.model.replace(self._settling, settled.row)
+        self.history.switch_off("")
         self._show_details(self.table.currentIndex())
         self._say(settled.message if settled is not None else failure)
 

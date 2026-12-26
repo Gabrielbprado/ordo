@@ -1441,6 +1441,30 @@ class TestTheHistory:
         until(lambda: not window.busy)
         assert window.switch.isEnabled()
 
+    def test_undo_is_off_when_the_history_opens_just_before_a_move_starts(
+        self, window: PlanWindow, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """With its Alt key, Qt clicks Approve a moment after pressing it."""
+        downloads = scanned(home, "a.png")
+        (downloads / "b.png").write_text("b", encoding="utf-8")
+        shown(window, downloads)
+        slow = _SlowMove(monkeypatch)
+        view = window.history
+        try:
+            window.approve.pressed.emit()
+            past(window)
+            assert view.undo.isEnabled()
+            window.approve.clicked.emit()
+            until(slow.started.is_set)
+            assert not view.undo.isEnabled()
+            assert view.hint.text() == "Undo is off until ordo is done with b.png."
+            assert view.undo.accessibleDescription() == view.hint.text()
+        finally:
+            slow.go_on.set()
+        until(lambda: not window.busy)
+        assert view.undo.isEnabled()
+        assert not (downloads / "b.png").exists()
+
     def test_closing_hides_it_at_once_and_the_undo_is_finished(
         self, window: PlanWindow, home: Path, slow: _SlowUndo
     ) -> None:
