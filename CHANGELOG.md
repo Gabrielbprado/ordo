@@ -9,15 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Open the window from the applications menu.** `ordo gui --add-to-menu` creates
-  the shortcut, and only then; `--remove-from-menu` takes it out. A file with the
-  same name that ordo did not create is left alone. Opened from the menu, a window
-  says what is wrong with the configuration, as the terminal does.
-- **Set up ordo in the window.** Without a configuration, `ordo gui` asks which
-  folder to look at and where organized files go, and creates the file that
-  `ordo init --yes` writes for those folders. Nothing is created before you press
-  Create, and no file is moved.
-  ([#116](https://github.com/Gabrielbprado/ordo/issues/116))
 - **Approve or reject several moves at once in the window.** Select rows with the
   mouse or the keyboard, `Ctrl+A` included, and the buttons say how many moves
   they answer. A move with a warning is never approved as part of a group: the
@@ -34,16 +25,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   record it; now the file stays where it is.
 - On a disk without hard links, an empty `config.toml` no longer stays behind when
   the configuration could not be written.
+
+## [0.1.0.dev7] - 2026-12-26
+
+### Added
+
+- **Open the window from the applications menu.** `ordo gui --add-to-menu` creates
+  the shortcut, and only then; `--remove-from-menu` takes it out. A file with the
+  same name that ordo did not create is left alone. Opened from the menu, a window
+  says what is wrong with the configuration, as the terminal does.
+- **Set up ordo in the window.** Without a configuration, `ordo gui` asks which
+  folder to look at and where organized files go, and creates the file that
+  `ordo init --yes` writes for those folders. Nothing is created before you press
+  Create, and no file is moved.
+  ([#116](https://github.com/Gabrielbprado/ordo/issues/116))
+
+### Fixed
+
 - `ordo init` without `--force` no longer replaces a configuration that another
   program created while it was asking its questions.
 - Pressing Ctrl+C, closing the terminal or killing ordo while a document was
   being read left `pdftotext`, `pdftoppm` or `tesseract` running by itself
   until it was done. The program ordo started now goes away with it.
   ([#113](https://github.com/Gabrielbprado/ordo/issues/113))
-- If ordo was killed while it read a scanned PDF, the image of the page could
-  stay in the temporary folder, readable only by the owner of the account. This
-  no longer happens. Old folders called `ordo-ocr-*` in the temporary folder can
-  be deleted.
+- If ordo was killed, or its terminal was closed, while it read a scanned PDF, the
+  image of the page could stay in the temporary folder, readable only by the owner
+  of the account. This no longer happens. Old folders called `ordo-ocr-*` in the
+  temporary folder can be deleted.
 
 ## [0.1.0.dev6] - 2026-12-26
 
