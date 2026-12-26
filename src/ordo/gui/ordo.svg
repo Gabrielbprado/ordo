@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- X-Ordo-Shortcut=true: with this mark, `ordo gui` may replace or remove its copy. -->
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="#1f6f78"/>
+  <path d="M28 46a8 8 0 0 1 8-8h18l10 11h28a8 8 0 0 1 8 8v31a8 8 0 0 1-8 8H36a8 8 0 0 1-8-8z" fill="#f4f1e8"/>
+  <path d="M45 73l13 13 26-26" fill="none" stroke="#1f6f78" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

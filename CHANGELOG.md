@@ -272,6 +272,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the selected one back with the same checks as `ordo undo`: a file that
   changed or is gone is left alone, and a name that was taken meanwhile is not
   overwritten. A line with nothing to undo says why.
+- **Open the window from the applications menu.** `ordo gui --add-to-menu` creates
+  the shortcut, and only then; `--remove-from-menu` takes it out. A file with the
+  same name that ordo did not create is left alone. Opened from the menu, a window
+  says what is wrong with the configuration, as the terminal does.
 
 ### Changed
 

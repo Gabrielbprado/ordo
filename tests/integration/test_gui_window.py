@@ -25,16 +25,25 @@ pytest.importorskip("PySide6.QtWidgets", exc_type=ModuleNotFoundError)
 from PySide6.QtCore import QEventLoop, QModelIndex, Qt, QTimer
 from PySide6.QtGui import QFont
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog, QLabel, QPushButton, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QFileDialog,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QWidget,
+)
 
 from ordo.cli.commands import organize
 from ordo.cli.context import AppContext
 from ordo.cli.main import app
+from ordo.errors import OrdoError
 from ordo.extract.probe import probe_file
 from ordo.extract.runner import ExtractionOutcome
 from ordo.gui import history as history_module
 from ordo.gui import plan
 from ordo.gui import window as window_module
+from ordo.gui.menu import APP_ID
 from ordo.gui.settle import settle
 from ordo.gui.window import PlanWindow, create_application
 from ordo.journal.store import Journal
@@ -1601,6 +1610,60 @@ def opened(first: str) -> subprocess.Popen[str]:
         stderr=subprocess.PIPE,
         text=True,
     )
+
+
+class TestOpenedFromTheMenu:
+    """There is no terminal to read an error in, so a window shows it."""
+
+    @staticmethod
+    def said(qt: QApplication) -> tuple[str, str]:
+        """Open it, and close the message that comes instead of the window."""
+        texts: list[tuple[str, str]] = []
+
+        def read_and_close() -> None:
+            for box in qt.topLevelWidgets():
+                if isinstance(box, QMessageBox) and box.isVisible():
+                    texts.append((box.text(), box.informativeText()))
+                    assert box.textFormat() == Qt.TextFormat.PlainText
+                    box.close()
+
+        timer = QTimer()
+        timer.timeout.connect(read_and_close)
+        timer.start(20)
+        try:
+            result = CliRunner().invoke(app, ["gui", "--from-menu"])
+        finally:
+            timer.stop()
+        assert result.exit_code == 1
+        assert isinstance(result.exception, OrdoError)  # which the terminal gets too
+        (text,) = texts
+        return text
+
+    def test_without_a_configuration(self, qt: QApplication, home: Path) -> None:
+        (home / ".config" / "ordo" / "config.toml").unlink()
+        folder = invented(home)
+        before = tree(folder)
+
+        what, advice = self.said(qt)
+
+        assert what == "ordo did not open, and no file was moved."
+        assert "ordo init" in advice
+        assert tree(folder) == before
+
+    def test_with_a_configuration_that_is_not_valid(self, qt: QApplication, home: Path) -> None:
+        edit_config(home, ('mode = "shadow"', 'mode = "<b>nope</b>"'))
+        folder = invented(home)
+        before = tree(folder)
+
+        what, advice = self.said(qt)
+
+        assert what == "ordo did not open, and no file was moved."
+        assert "config.toml" in advice
+        assert "mode" in advice
+        assert tree(folder) == before
+
+    def test_the_desktop_finds_the_icon_by_the_name_of_the_shortcut(self, qt: QApplication) -> None:
+        assert qt.desktopFileName() == APP_ID
 
 
 class TestTheProgram:
