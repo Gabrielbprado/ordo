@@ -29,8 +29,9 @@ time. The daemon that watches folders continuously is what remains of phase 5.
 
 - **Nothing is ever overwritten.** Name collisions get an incremental suffix;
   identical content is de-duplicated instead of copied.
-- **Nothing is ever really deleted.** Every removal goes to the XDG trash, so
-  your file manager can restore it.
+- **A repeated file goes to the trash.** Your file manager or `ordo undo` can
+  restore it. ordo deletes it for good only if you ask for that in the
+  configuration, and only if both files are on the same device.
 - **Every write goes through one allow-list.** Paths outside the configured
   roots, and a hard-coded list of forbidden zones, are rejected before any
   syscall touches them.

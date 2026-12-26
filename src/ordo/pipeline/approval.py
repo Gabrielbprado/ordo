@@ -66,6 +66,8 @@ class ApprovalResult:
     #: Where a file is still sitting because another program changed it
     #: during the move, or may still be writing to it.
     left_at: Path | None = None
+    #: As in `ExecutionResult`.
+    trashed_instead: bool = False
     refusal: str | None = None
 
     @property
@@ -276,6 +278,7 @@ def _carry_out(record: OperationRecord, *, journal: Journal, config: Config) -> 
         final_path=result.final_path,
         deduplicated=result.deduplicated,
         left_at=record.source_path if result.source_left else None,
+        trashed_instead=result.trashed_instead,
     )
 
 

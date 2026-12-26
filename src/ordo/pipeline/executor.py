@@ -54,6 +54,9 @@ class ExecutionResult:
     #: The move succeeded, but another program had changed the original by
     #: then, or may still write to it, so what is at the old path was left there.
     source_left: bool = False
+    #: The source is a duplicate that was to be deleted, and went to the trash
+    #: because the same file is on another device.
+    trashed_instead: bool = False
     error: str | None = None
 
     @property
@@ -202,4 +205,9 @@ def _carry_out(record: OperationRecord, *, journal: Journal, config: Config) -> 
         final_path=outcome.destination,
         deduplicated=outcome.deduplicated,
         source_left=outcome.source_left,
+        trashed_instead=(
+            outcome.deduplicated
+            and outcome.trash_path is not None
+            and config.safety.duplicate_disposal == "unlink"
+        ),
     )

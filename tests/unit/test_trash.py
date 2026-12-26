@@ -77,6 +77,32 @@ class TestTrashFile:
         assert source.exists()
         assert list((data_home / "Trash" / "info").iterdir()) == []
 
+    def test_a_trash_that_cannot_be_made_is_a_reason(
+        self, downloads: Path, data_home: Path
+    ) -> None:
+        source = make_file(downloads, "nota.pdf")
+        (data_home / "Trash").write_text("not a folder", encoding="utf-8")
+
+        with pytest.raises(TrashError, match=r"cannot trash .*Not a directory"):
+            trash_file(source, data_home=data_home)
+
+        assert source.exists()
+
+    def test_a_full_disk_is_a_reason_and_leaves_nothing_behind(
+        self, downloads: Path, data_home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        source = make_file(downloads, "nota.pdf")
+
+        def full(*_: object, **__: object) -> None:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+        monkeypatch.setattr(Path, "write_text", full)
+        with pytest.raises(TrashError, match="No space left"):
+            trash_file(source, data_home=data_home)
+
+        assert source.exists()
+        assert list((data_home / "Trash" / "info").iterdir()) == []
+
     def test_info_records_the_deletion_date_without_a_timezone(
         self, downloads: Path, data_home: Path
     ) -> None:

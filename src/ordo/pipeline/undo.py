@@ -111,8 +111,10 @@ def _undo_move(record: OperationRecord) -> UndoResult:
     if unusable is not None:
         return UndoResult(record.id, reversed_=False, refusal=unusable)
 
-    if not os.path.lexists(current) and _is_back(record):
-        return UndoResult(record.id, reversed_=True, restored_to=record.source_path)
+    if not os.path.lexists(current):
+        done = _undo_without_the_filed_one(record)
+        if done is not None:
+            return done
 
     if not current.is_file() or current.is_symlink():
         return UndoResult(
@@ -157,6 +159,18 @@ def _undo_move(record: OperationRecord) -> UndoResult:
         left_at=current if outcome.source_left else None,
         left_reason=outcome.left_reason,
     )
+
+
+def _undo_without_the_filed_one(record: OperationRecord) -> UndoResult | None:
+    """Reverse a move whose file is not where ordo filed it, if that is possible."""
+    if _is_back(record):
+        return UndoResult(record.id, reversed_=True, restored_to=record.source_path)
+    if record.trash_path is not None:
+        # The source was still there when an interrupted run was cleaned up, and
+        # went to the trash.  The filed one was that same file on another mount,
+        # or somebody has deleted it since.
+        return _restore_from_trash(record, record.trash_path)
+    return None
 
 
 def _is_back(record: OperationRecord) -> bool:
@@ -207,16 +221,18 @@ def _undo_deduplication(record: OperationRecord) -> UndoResult:
             ),
         )
 
-    unusable = _unusable_folder(
-        leaving=record.trash_path.parent, returning_to=record.source_path.parent
-    )
+    return _restore_from_trash(record, record.trash_path)
+
+
+def _restore_from_trash(record: OperationRecord, trashed: Path) -> UndoResult:
+    unusable = _unusable_folder(leaving=trashed.parent, returning_to=record.source_path.parent)
     if unusable is not None:
         return UndoResult(record.id, reversed_=False, refusal=unusable)
 
-    restored = restore_from_trash(record.trash_path, destination=record.source_path)
+    restored = restore_from_trash(trashed, destination=record.source_path)
     return UndoResult(
         record.id,
         reversed_=True,
         restored_to=restored,
-        left_at=record.trash_path if os.path.lexists(record.trash_path) else None,
+        left_at=trashed if os.path.lexists(trashed) else None,
     )

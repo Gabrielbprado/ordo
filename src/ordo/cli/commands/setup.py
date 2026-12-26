@@ -691,7 +691,11 @@ def _check_trash() -> Check:
         root = trash_root_for(Path.home())
     except OrdoError as exc:  # pragma: no cover — only on a broken home
         return Check("trash", ok=False, detail=str(exc))
-    return Check("trash", ok=True, detail=f"{shorten(root)} — nothing is ever really deleted")
+    return Check(
+        "trash",
+        ok=True,
+        detail=f"{shorten(root)} — `ordo undo` can bring back what ordo sends here",
+    )
 
 
 def _check_neighbours(context: AppContext, config: Config) -> list[Check]:
@@ -751,6 +755,11 @@ def _check_journal(context: AppContext, config: Config) -> list[Check]:
         checks.append(Check("in progress", ok=True, detail=detail))
     if report.total:
         left = [shorten(result.left_at) for result in report.completed if result.left_at]
+        trashed = [
+            shorten(result.trashed_to)
+            for result in report.completed
+            if result.trashed_to and config.safety.duplicate_disposal == "unlink"
+        ]
         checks.append(
             Check(
                 "reconciliation",
@@ -765,6 +774,13 @@ def _check_journal(context: AppContext, config: Config) -> list[Check]:
                         if left
                         else ""
                     )
+                    + (
+                        ". On another device than the file that was kept, so sent to the trash "
+                        f"instead of being deleted: {', '.join(trashed)}"
+                        if trashed
+                        else ""
+                    )
+                    + "".join(f". Not settled: {result.detail}" for result in report.unresolved)
                 ),
             )
         )

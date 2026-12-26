@@ -31,6 +31,7 @@ from ordo.safety.fsops import (
     confirm_removable,
     hash_fd,
     hash_file,
+    may_delete_duplicate,
     open_regular_file,
 )
 from ordo.safety.mounts import filesystem_type
@@ -72,6 +73,8 @@ class ReconcileResult:
     #: The operation is settled, and a file another program changed, or may
     #: still be writing to, is still at the old path.
     left_at: Path | None = None
+    #: Where a source that was still there went, if it was trashed just now.
+    trashed_to: Path | None = None
 
 
 @dataclass(slots=True)
@@ -114,7 +117,7 @@ def reconcile(
     `duplicate_disposal` decides what happens to a source that survived a
     crash even though its content is already safe at the destination: unlink
     it (the default, since the bytes are provably preserved) or send it to the
-    trash.
+    trash.  One on another device than that content goes to the trash either way.
 
     Every folder the journal has filed something into is also looked at for a
     copy that never got its name, so that one is reported until it is dealt with.
@@ -188,7 +191,11 @@ def _resolve_one(
         journal.mark_applied(record.id, applied_path=placed[0], trash_path=trashed)
         report.completed.append(
             ReconcileResult(
-                record.id, "completed", f"landed at {landed_at}; {detail}", left_at=left_at
+                record.id,
+                "completed",
+                f"landed at {landed_at}; {detail}",
+                left_at=left_at,
+                trashed_to=trashed,
             )
         )
         return
@@ -360,7 +367,8 @@ def _dispose_leftover_source(
     fd = open_regular_file(source)
     try:
         opened = os.fstat(fd)
-        if not os.path.samestat(opened, kept):
+        linked = os.path.samestat(opened, kept)
+        if not linked:
             with no_writers(fd, source):
                 pass
         digest, _ = hash_fd(fd)
@@ -368,11 +376,15 @@ def _dispose_leftover_source(
             msg = f"left {source} in place: its content changed since the move began"
             raise SourceChangedError(msg)
         confirm = partial(confirm_removable, source, opened, placed, kept, source_fd=fd)
-        _flush_placed(placed, copied=not os.path.samestat(opened, kept))
+        _flush_placed(placed, copied=not linked)
 
         # A second link to the file that was just placed is not a copy worth
         # keeping, which is why `safe_move` never trashes one either.
-        if disposal == "trash" and not os.path.samestat(opened, kept):
+        #
+        # On another device it may be the source itself, shown by an overlay
+        # mounted since.  The journal has the inode number of what was placed and
+        # not its device, so it cannot tell that from a copy ordo made.
+        if not linked and (disposal == "trash" or not may_delete_duplicate(opened, kept)):
             trashed = trash_file(source, confirm=confirm).trashed_path
             return f"leftover source sent to the trash at {trashed}", trashed
 
