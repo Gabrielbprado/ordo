@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Ctrl+C while a document was being read closed ordo and left `pdftotext`,
-  `pdftoppm` or `tesseract` running by itself until it was done. ordo now stops
-  the program it started before it goes away.
+- Pressing Ctrl+C, closing the terminal or killing ordo while a document was
+  being read left `pdftotext`, `pdftoppm` or `tesseract` running by itself
+  until it was done. The program ordo started now goes away with it.
   ([#113](https://github.com/Gabrielbprado/ordo/issues/113))
 
 ## [0.1.0.dev6] - 2026-12-26

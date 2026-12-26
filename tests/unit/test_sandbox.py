@@ -25,7 +25,6 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -288,110 +287,103 @@ class TestInterruption:
     """Whatever ends the reading, the tool must not go on without ordo.
 
     The child is in a session of its own, so the Ctrl+C of a terminal never
-    reaches it.  Every tool here ignores `SIGTERM` and says `pronto` once it
-    does.  The proof is again the end of file on its output, read from a copy
-    because `run_tool` closes its own.
+    reaches it.  The tool here ignores `SIGTERM`, writes to a pipe of the
+    test's and says `pronto` once it has done both.  The proof is again the end
+    of file on that pipe.
+
+    Nothing here relies on what this process does with `SIGINT`: a script that
+    runs the tests in the background hands it over ignored.
     """
 
-    SCRIPT = 'trap "" TERM; echo pronto; exec sleep 30'
+    SCRIPT = 'trap "" TERM; exec > "$0"; echo pronto; exec sleep 30'
 
     @pytest.fixture
-    def output(self) -> Iterator[list[int]]:
-        copies: list[int] = []
-        yield copies
-        for copy in copies:
-            os.close(copy)
+    def pipe(self, tmp_path: Path) -> Path:
+        path = tmp_path / "saida"
+        os.mkfifo(path)
+        return path
 
-    def interrupt(self, sample: Path, expected: type[BaseException], output: list[int]) -> None:
-        handler = signal.getsignal(signal.SIGINT)
-        started = time.monotonic()
-        with pytest.raises(expected):
-            run_tool("sh", ["-c", self.SCRIPT], source=sample, limits=LIMITS)
-        assert time.monotonic() - started < 2, "nobody waits for the tool after an interruption"
-        assert signal.getsignal(signal.SIGINT) is handler
-
-        readable, _, _ = select.select(output, [], [], 1.0)
-        assert readable, "the tool is still running"
-        assert os.read(output[0], 64) == b""
+    @pytest.fixture
+    def output(self, pipe: Path) -> Iterator[int]:
+        fd = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)
+        yield fd
+        os.close(fd)
 
     @staticmethod
-    def once_ready(process: subprocess.Popen[bytes], output: list[int]) -> None:
-        assert process.stdout is not None
-        output.append(os.dup(process.stdout.fileno()))
-        assert os.read(output[0], 64) == b"pronto\n"
+    def said(output: int, seconds: float) -> bytes:
+        readable, _, _ = select.select([output], [], [], seconds)
+        assert readable, "the tool is running and says nothing"
+        return os.read(output, 64)
 
-    def test_ctrl_c_stops_the_tool(
-        self, sample: Path, output: list[int], monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("interruption", [KeyboardInterrupt, MemoryError])
+    def test_an_exception_stops_the_tool(
+        self,
+        sample: Path,
+        pipe: Path,
+        output: int,
+        interruption: type[BaseException],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        def drain(process: subprocess.Popen[bytes], **_: object) -> None:
-            self.once_ready(process, output)
-            signal.raise_signal(signal.SIGINT)
+        def drain(*_: object, **__: object) -> None:
+            assert self.said(output, 5.0) == b"pronto\n"
+            raise interruption
 
         monkeypatch.setattr(sandbox, "_drain", drain)
-        self.interrupt(sample, KeyboardInterrupt, output)
+        started = time.monotonic()
+        with pytest.raises(interruption):
+            run_tool("sh", ["-c", self.SCRIPT, str(pipe)], source=sample, limits=LIMITS)
+        assert time.monotonic() - started < 5, "nobody waits for an interrupted tool"
+        assert self.said(output, 1.0) == b""
 
-    def test_any_other_exception_stops_the_tool(
-        self, sample: Path, output: list[int], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        def drain(process: subprocess.Popen[bytes], **_: object) -> None:
-            self.once_ready(process, output)
-            raise MemoryError
+    def test_the_tool_dies_with_ordo(self, sample: Path, pipe: Path, output: int) -> None:
+        """`SIGKILL` leaves ordo no chance to clean up: only the kernel can."""
+        reader = (
+            "import sys; from pathlib import Path\n"
+            "from ordo.extract.base import ExtractLimits\n"
+            "from ordo.extract.sandbox import run_tool\n"
+            "script, pipe, sample = sys.argv[1:]\n"
+            "run_tool('sh', ['-c', script, pipe], source=Path(sample), limits=ExtractLimits())\n"
+        )
+        ordo = subprocess.Popen(
+            [sys.executable, "-c", reader, self.SCRIPT, str(pipe), str(sample)],
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+        )
+        try:
+            assert self.said(output, 20.0) == b"pronto\n"
+        finally:
+            ordo.kill()
+            ordo.wait()
+        assert self.said(output, 1.0) == b""
 
-        monkeypatch.setattr(sandbox, "_drain", drain)
-        self.interrupt(sample, MemoryError, output)
-
-    def test_a_second_ctrl_c_during_the_cleanup_stops_it_too(
-        self, sample: Path, output: list[int], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        def again(**_: object) -> None:
-            signal.raise_signal(signal.SIGINT)
-
-        def drain(process: subprocess.Popen[bytes], **_: object) -> None:
-            self.once_ready(process, output)
-            monkeypatch.setattr(process, "wait", again)
-            signal.raise_signal(signal.SIGINT)
-
-        monkeypatch.setattr(sandbox, "_drain", drain)
-        self.interrupt(sample, KeyboardInterrupt, output)
-
-    def test_ctrl_c_while_the_tool_is_being_started_stops_it(
-        self, sample: Path, output: list[int], monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """The child exists by then, and `run_tool` has no way to name it yet."""
-        popen = subprocess.Popen
-
-        def start(*args: Any, **options: Any) -> subprocess.Popen[bytes]:
-            process: subprocess.Popen[bytes] = popen(*args, **options)
-            self.once_ready(process, output)
-            signal.raise_signal(signal.SIGINT)
-            return process
-
-        monkeypatch.setattr(subprocess, "Popen", start)
-        self.interrupt(sample, KeyboardInterrupt, output)
-
-    def test_ctrl_c_is_not_lost_when_the_tool_does_not_start(
+    def test_a_tool_that_starts_too_late_does_not_run(
         self, sample: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        def start(*_: object, **__: object) -> None:
-            signal.raise_signal(signal.SIGINT)
-            raise PermissionError(13, "Permission denied")
+        """ordo may be gone before the child asks to go with it."""
+        monkeypatch.setattr(os, "getpid", lambda: -1)
+        result = run_tool("echo", ["rodou"], source=sample, limits=LIMITS)
+        assert result.stdout == b""
+        assert result.exit_code != 0
 
-        monkeypatch.setattr(subprocess, "Popen", start)
-        handler = signal.getsignal(signal.SIGINT)
-        with pytest.raises(KeyboardInterrupt):
-            run_tool("cat", [INPUT], source=sample, limits=LIMITS)
-        assert signal.getsignal(signal.SIGINT) is handler
-
-    def test_reading_leaves_the_handler_as_it_was(self, sample: Path) -> None:
-        handler = signal.getsignal(signal.SIGINT)
-        run_tool("cat", [INPUT], source=sample, limits=LIMITS)
-        assert signal.getsignal(signal.SIGINT) is handler
-
-    def test_a_thread_other_than_the_main_one_can_read(self, sample: Path) -> None:
-        """Only the main thread may set a handler, and the window reads in another."""
-        with ThreadPoolExecutor(1) as pool:
-            result = pool.submit(run_tool, "cat", [INPUT], source=sample, limits=LIMITS).result()
+    def test_a_kernel_that_refuses_does_not_stop_the_reading(
+        self, sample: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(sandbox, "_PR_SET_PDEATHSIG", 0x7FFFFFFF)
+        result = run_tool("cat", [INPUT], source=sample, limits=LIMITS)
         assert result.stdout == b"conteudo original\n"
+
+    def test_a_thread_that_reads_reads_to_the_end(self, sample: Path) -> None:
+        """The kernel watches the thread that started the tool, not the process.
+
+        The window reads outside the main thread, which is safe only because
+        that thread is still there, waiting, for as long as the tool runs.
+        """
+        script = "import time; time.sleep(0.5); print('fim')"
+        with ThreadPoolExecutor(4) as pool:
+            readings = [
+                pool.submit(run_tool, "python3", ["-I", "-c", script], source=sample, limits=LIMITS)
+                for _ in range(8)
+            ]
+        assert [reading.result().stdout for reading in readings] == [b"fim\n"] * 8
 
 
 class TestOutputCeiling:

@@ -21,9 +21,9 @@ the guarantee `safe_move` already relies on, obtained the same way.
 shelf life.**  `fork` copies only the calling thread, so a lock another thread
 happened to hold — the allocator's, the import lock, a logging handler's — is
 held forever in the child, and the callback can deadlock before it reaches
-`exec`.  Today ordo is a single-threaded CLI and the callback below allocates
-nothing, formats nothing and takes no lock: every value it needs is captured as
-a plain integer when the closure is built.  When the daemon grows an event
+`exec`.  Today ordo is a single-threaded CLI and the callback below formats
+nothing and takes no lock: all it needs, the one C function it calls included,
+is at hand when the closure is built.  When the daemon grows an event
 loop, the replacement is a tiny module exec'd as `python -I -m ...` that sets
 its own rlimits and then `execv`s the real tool — pure exec, no fork-time
 Python, at the cost of one interpreter start per call.  It is not built now
@@ -38,6 +38,7 @@ add a runtime dependency on systemd to a library that otherwise has none.
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import os
 import resource
 import selectors
@@ -45,12 +46,10 @@ import shutil
 import signal
 import stat as stat_module
 import subprocess
-import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from types import FrameType
 
 from ordo.errors import ExtractionError, FileSystemError
 from ordo.extract.base import ExtractLimits
@@ -87,6 +86,10 @@ _MAX_STDERR_BYTES = 8 * 1024
 _MAX_OPEN_FILES = 64
 
 _READ_CHUNK = 64 * 1024
+
+#: `prctl` option from `<linux/prctl.h>`: the signal the kernel sends a process
+#: when the thread that started it is gone.
+_PR_SET_PDEATHSIG = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,7 +147,13 @@ def _clean_env() -> dict[str, str]:
 
 
 def _limiter(limits: ExtractLimits) -> Callable[[], None]:
-    """Build the callback that confines the child, capturing only integers.
+    """Build the callback that confines the child, with all it needs at hand.
+
+    Before any limit, the child asks the kernel to kill it when ordo is gone.
+    It is in a session of its own, so neither Ctrl+C nor a closed terminal
+    reaches it, and no code of ordo's runs after a `SIGKILL`.  The request says
+    nothing about a parent that died before it was made, hence the look at who
+    the parent is now.  Where the kernel refuses, the reading goes on without.
 
     Each limit answers a specific way a parser can go wrong:
 
@@ -180,8 +189,16 @@ def _limiter(limits: ExtractLimits) -> Callable[[], None]:
     address_space = limits.max_memory_bytes
     cpu_seconds = limits.max_cpu_seconds
     file_size = limits.max_output_bytes
+    # Loaded here because loading takes locks, which the child must not; and
+    # with `PyDLL`, which does not let go of the interpreter lock to call.
+    prctl = ctypes.PyDLL(None).prctl
+    prctl.argtypes = [ctypes.c_int, ctypes.c_ulong]
+    ordo = os.getpid()
 
     def apply() -> None:  # pragma: no cover — runs in the forked child
+        prctl(_PR_SET_PDEATHSIG, signal.SIGKILL)
+        if os.getppid() != ordo:
+            os._exit(1)
         resource.setrlimit(resource.RLIMIT_AS, (address_space, address_space))
         resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds))
         resource.setrlimit(resource.RLIMIT_FSIZE, (file_size, file_size))
@@ -242,65 +259,6 @@ def _terminate(process: subprocess.Popen[bytes]) -> None:
         os.killpg(process.pid, signal.SIGKILL)
     with contextlib.suppress(subprocess.TimeoutExpired):
         process.wait(timeout=_GRACE_SECONDS)
-
-
-def _kill(process: subprocess.Popen[bytes]) -> None:
-    """Kill the child and everything it spawned, with nothing to wait for."""
-    with contextlib.suppress(ProcessLookupError):
-        os.killpg(process.pid, signal.SIGKILL)
-
-
-@contextlib.contextmanager
-def _running(start: Callable[[], subprocess.Popen[bytes]]) -> Iterator[subprocess.Popen[bytes]]:
-    """The child that `start` starts, which no exception leaves running.
-
-    The child is in a session of its own, so the Ctrl+C of a terminal reaches
-    only ordo.  An `except` alone would miss one that arrives while `Popen` is
-    starting the child, before there is anything to kill, and a second one that
-    arrives before the `except` has killed it.  So `SIGINT` kills the child
-    first and becomes an exception after that.
-
-    There is no `SIGTERM` first here, unlike in `_terminate`: whoever pressed
-    Ctrl+C is waiting, and nobody wants what the tool would still write.
-    """
-    process: subprocess.Popen[bytes] | None = None
-    early = False
-    before = signal.getsignal(signal.SIGINT)
-
-    def interrupted(signum: int, frame: FrameType | None) -> None:
-        nonlocal early
-        if process is None:
-            early = True
-            return
-        _kill(process)
-        # Before the exception, because a second one could skip the `finally`.
-        signal.signal(signal.SIGINT, before)
-        if callable(before):
-            before(signum, frame)
-
-    # Python handles signals in the main thread, whichever thread reads the file,
-    # and only that one may set a handler.  One that is not a function raises
-    # nothing: `SIGINT` is then ignored, or ends ordo without running any of this.
-    ours = callable(before) and threading.current_thread() is threading.main_thread()
-    if ours:
-        signal.signal(signal.SIGINT, interrupted)
-    try:
-        process = start()
-        with process:
-            try:
-                if early:
-                    interrupted(signal.SIGINT, None)
-                yield process
-            except BaseException:
-                _kill(process)
-                with contextlib.suppress(subprocess.TimeoutExpired):
-                    process.wait(timeout=_GRACE_SECONDS)
-                raise
-    finally:
-        if ours:
-            signal.signal(signal.SIGINT, before)
-        if early and process is None and callable(before):
-            before(signal.SIGINT, None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -453,32 +411,38 @@ def run_tool(
         handle = f"/proc/self/fd/{fd}"
         argv = [binary, *(handle if argument == INPUT else argument for argument in arguments)]
 
-        def start() -> subprocess.Popen[bytes]:
-            try:
-                # No shell, argv as a list, and `binary` already resolved to an
-                # absolute path inside the fixed tool path.  The bandit rules for
-                # this call are disabled for the whole module in pyproject, with
-                # the reasoning written there.
-                return subprocess.Popen(
-                    argv,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    env=_clean_env(),
-                    cwd="/",
-                    close_fds=True,
-                    pass_fds=(fd,),
-                    start_new_session=True,
-                    preexec_fn=_limiter(limits),
-                )
-            except OSError as exc:
-                msg = f"could not start {executable}: {exc.strerror}"
-                raise ExtractionError(msg) from exc
+        try:
+            # No shell, argv as a list, and `binary` already resolved to an
+            # absolute path inside the fixed tool path.  The bandit rules for
+            # this call are disabled for the whole module in pyproject, with
+            # the reasoning written there.
+            process = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=_clean_env(),
+                cwd="/",
+                close_fds=True,
+                pass_fds=(fd,),
+                start_new_session=True,
+                preexec_fn=_limiter(limits),
+            )
+        except OSError as exc:
+            msg = f"could not start {executable}: {exc.strerror}"
+            raise ExtractionError(msg) from exc
 
         deadline = started + budget
-        with _running(start) as process:
-            drained = _drain(process, deadline=deadline, max_stdout=limits.max_output_bytes)
-            timed_out = _settle(process, drained, deadline=deadline)
+        with process:
+            try:
+                drained = _drain(process, deadline=deadline, max_stdout=limits.max_output_bytes)
+                timed_out = _settle(process, drained, deadline=deadline)
+            except BaseException:
+                # `Popen` waits for the child on the way out, so without this
+                # an interrupted reading would sit there for the tool to finish.
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                raise
             exit_code = (
                 process.returncode if process.returncode is not None else -int(signal.SIGKILL)
             )
