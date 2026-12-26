@@ -1,5 +1,7 @@
 """What ordo has done, and undoing one move of it, for the window.
 
+Several at once are undone here too, one after the other: see `ordo.gui.group`.
+
 The rows are those of `ordo history`, so what was done in the terminal is here
 too.  Nothing here decides whether a file may go back: `ordo.pipeline.undo` does.
 What is here is the words for its answer, without Qt.
@@ -52,6 +54,9 @@ class HistoryRow:
     #: What Undo would do, or why there is nothing to undo.
     hint: str
     undoable: bool
+    #: When the file moved, as the journal has it, or nothing if it did not.  An
+    #: approved move may have been recorded long before that.
+    applied_at: str
     #: The rest, for the details of one row: a name for each value.
     more: tuple[tuple[str, str], ...]
 
@@ -69,6 +74,8 @@ class Undone:
 
     row: HistoryRow
     message: str
+    #: Why the file was not put back, or nothing if it was.
+    reason: str = ""
 
 
 def read_history(journal_path: Path) -> History:
@@ -110,7 +117,8 @@ def undo(row: HistoryRow, *, journal_path: Path) -> Undone:
 
 
 def _not_undone(row: HistoryRow, reason: str) -> Undone:
-    return Undone(row, f"{row.name} was not put back: {plain(reason).removesuffix('.')}.")
+    reason = f"{plain(reason).removesuffix('.')}."
+    return Undone(row, f"{row.name} was not put back: {reason}", reason)
 
 
 def _put_back(record: OperationRecord, result: UndoResult) -> str:
@@ -146,6 +154,7 @@ def _row(record: OperationRecord) -> HistoryRow:
         state="moved" if record.state == "applied" else words(record.state),
         hint=hint,
         undoable=undoable,
+        applied_at=record.applied_at or "",
         more=tuple((name, value) for name, value in more if value),
     )
 

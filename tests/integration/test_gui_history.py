@@ -10,6 +10,7 @@ import os
 import sqlite3
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,9 @@ from typer.testing import CliRunner
 
 from ordo.cli.context import AppContext
 from ordo.cli.main import app
+from ordo.gui import group as group_module
 from ordo.gui import history
+from ordo.gui.group import UndoGroup, about_undo, undo_group
 from ordo.gui.history import History, HistoryRow, Undone, read_history, undo
 from ordo.gui.plan import plan_folder
 from ordo.gui.settle import settle
@@ -435,3 +438,134 @@ def test_a_move_approved_in_the_window_names_the_button(home: Path) -> None:
         f"To put it back, select number {row.number} in History and press Undo."
     )
     assert row.undoable
+
+
+class TestSeveral:
+    """Undoing several at once, without the window."""
+
+    @staticmethod
+    def move(home: Path, *names: str) -> None:
+        for name in names:
+            (home / "Downloads" / name).write_text(name, encoding="utf-8")
+            terminal("scan", "--apply", str(home / "Downloads"))
+
+    @staticmethod
+    def undo_all(
+        rows: list[HistoryRow] | None = None,
+        *,
+        cancelled: Callable[[], bool] = lambda: False,
+    ) -> tuple[UndoGroup, dict[int, HistoryRow]]:
+        now = dict(enumerate(listed().rows if rows is None else rows))
+        group = UndoGroup(dict(now))
+        undo_group(
+            group,
+            journal_path=AppContext().journal_path,
+            on_file=lambda *_: None,
+            on_row=now.__setitem__,
+            cancelled=cancelled,
+        )
+        return group, now
+
+    def test_the_same_file_moved_twice_goes_back_the_way_it_came(self, home: Path) -> None:
+        self.move(home, "photo.png")
+        elsewhere = (f'destination = "{home}/Images"', f'destination = "{home}/Pictures"')
+        configure(home, "auto", elsewhere)
+        terminal("scan", "--apply", str(home / "Images"))
+        assert (home / "Pictures" / "photo.png").exists()
+
+        # The oldest one first in the selection makes no difference.
+        group, _ = self.undo_all(listed().rows[::-1])
+
+        assert group.back == [
+            "Put photo.png back in ~/Images.",
+            "Put photo.png back in ~/Downloads.",
+        ]
+        assert (home / "Downloads" / "photo.png").exists()
+        assert [row.state for row in listed().rows] == ["undone", "undone"]
+
+    def test_the_order_is_the_one_of_the_moves_and_not_of_the_plans(self, home: Path) -> None:
+        """One that waited in the queue moved after others that were recorded later."""
+        self.move(home, "a.png", "b.png")
+        newer, older = listed().rows
+        assert newer.applied_at > older.applied_at > ""
+        waited = replace(older, applied_at="9999-01-01T00:00:00+00:00")
+        assert list(UndoGroup({0: newer, 1: waited}).rows.values()) == [waited, newer]
+        same = replace(older, applied_at=newer.applied_at)
+        assert list(UndoGroup({0: same, 1: newer}).rows.values()) == [newer, same]
+
+    def test_one_that_is_gone_does_not_stop_the_others(self, home: Path) -> None:
+        self.move(home, "a.png", "b.png", "c.png")
+        (home / "Images" / "b.png").unlink()
+
+        group, now = self.undo_all()
+
+        assert group.summary() == (
+            "Put back 2 of 3 files. Not put back: 1. The box below says what became of each one."
+        )
+        (refused,) = group.refused
+        assert refused.startswith("b.png: ")
+        assert "is no longer there" in refused
+        assert dict(now[1].more)["Not undone"] in refused
+        assert [row.state for row in now.values()] == ["undone", "moved", "undone"]
+        assert sorted(path.name for path in (home / "Downloads").iterdir()) == ["a.png", "c.png"]
+
+        # Trying again says it once more, and only once.
+        _, again = self.undo_all(list(now.values()))
+        assert [name for name, _ in again[1].more].count("Not undone") == 1
+
+    def test_what_has_no_way_back_is_named_and_left_out(self, home: Path) -> None:
+        self.move(home, "a.png", "b.png")
+        terminal("undo", "--last")
+        group, hint, text = about_undo(dict(enumerate(listed().rows)))
+        assert [row.name for row in group.rows.values()] == ["a.png"]
+        assert hint == ("Undo puts 1 file back, the last one that moved first. Nothing to undo: 1.")
+        assert text == ("2 lines selected.\nNothing to undo:\n  b.png: This was already undone.")
+
+    def test_it_can_be_stopped_between_two(self, home: Path) -> None:
+        self.move(home, "a.png", "b.png", "c.png")
+        group, _ = self.undo_all(cancelled=iter([False, False, True]).__next__)
+        assert "Put back 2 of 3 files. Stopped. Left as before: 1." in group.summary()
+        assert [row.state for row in listed().rows] == ["undone", "undone", "moved"]
+
+    def test_a_history_in_use_ends_it_before_the_file_is_touched(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self.move(home, "a.png", "b.png", "c.png")
+        rows = listed().rows
+        monkeypatch.setattr("ordo.journal.store._BUSY_SECONDS", 0.05)
+        other = sqlite3.connect(AppContext().journal_path, isolation_level=None)
+
+        def locked_at_b(row: HistoryRow, **kwargs: Any) -> Undone:
+            if row.name == "b.png":
+                other.execute("BEGIN IMMEDIATE")
+            return undo(row, **kwargs)
+
+        monkeypatch.setattr(group_module, "undo", locked_at_b)
+        try:
+            group, _ = self.undo_all(rows)
+        finally:
+            other.close()
+        assert group.unfinished == [
+            "b.png: another program is using the history of ordo. Nothing was changed. "
+            "Try again in a moment."
+        ]
+        assert "Put back 1 of 3 files. Not finished: 1. Stopped. Left as before: 1." in (
+            group.summary()
+        )
+        assert (home / "Images" / "b.png").exists()
+        assert [row.state for row in listed().rows] == ["undone", "moved", "moved"]
+
+    @pytest.mark.skipif(os.getuid() == 0, reason="root writes everywhere")
+    def test_a_read_only_history_touches_no_file(self, home: Path) -> None:
+        self.move(home, "a.png", "b.png")
+        rows = listed().rows
+        journal = AppContext().journal_path
+        journal.chmod(0o400)
+        try:
+            group, _ = self.undo_all(rows)
+        finally:
+            journal.chmod(0o600)
+        assert group.tried == 1
+        assert "not allowed to write to its history" in group.unfinished[0]
+        assert sorted(path.name for path in (home / "Images").iterdir()) == ["a.png", "b.png"]
+        assert [row.state for row in listed().rows] == ["moved", "moved"]
