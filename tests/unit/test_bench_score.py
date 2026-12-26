@@ -244,7 +244,7 @@ class TestCommand:
         # With a classifier that reads nothing: these templates are not for a test to score.
         arguments = ["--renders", "1", "--held-out", "--classifier", f"{__name__}:by_length"]
         assert main(arguments) == 0
-        assert "HELD OUT: the figures to quote (200 templates)" in capsys.readouterr().out
+        assert "HELD OUT: the figures to quote (260 templates)" in capsys.readouterr().out
 
     def test_one_held_out_set_can_be_scored_alone(self, capsys: pytest.CaptureFixture[str]) -> None:
         # Again with the classifier that reads nothing, and for the same reason.
