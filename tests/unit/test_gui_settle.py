@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from ordo.cli.render import shorten
 from ordo.errors import FileSystemError
 from ordo.gui import settle as settle_module
 from ordo.gui.plan import DELETED_FOR_GOOD, PlanRow, PlanSummary, plan_folder
@@ -159,7 +160,7 @@ def test_an_original_that_had_to_stay_is_mentioned(
 
     monkeypatch.setattr(settle_module, "approve_plan", left)
     message = folder.settle(folder.row()).message
-    assert f"there is still a file at {folder.source}." in message
+    assert f"there is still a file at {shorten(folder.source)}." in message
 
 
 THERE = "The same file is already there, so Approve "
