@@ -814,6 +814,25 @@ class TestDeletingForGood:
         assert not (downloads / "setup.deb").exists()
         assert there.exists()
 
+    def test_the_warning_goes_with_the_plan_and_comes_back_with_it(
+        self, window: PlanWindow, home: Path
+    ) -> None:
+        edit_config(home, self.TO_UNLINK)
+        planned = {row[0]: row for row in shown(window, invented(home))}["setup.deb"]
+        self.put_a_copy_there(home, planned, "setup.deb")
+        select(window, "setup.deb")
+        answer(window, "setup.deb", Qt.Key.Key_R)
+        assert window.warning.isVisible()
+
+        past(window)
+        assert not window.warning.isVisible()
+        QTest.mouseClick(window.switch, Qt.MouseButton.LeftButton)
+
+        assert window.history.isHidden()
+        assert window.approve.isEnabled()
+        assert window.warning.isVisible()
+        assert window.warning.text().endswith(self.WARNING)
+
     def test_the_trash_is_not_announced_for_every_move(
         self, window: PlanWindow, home: Path
     ) -> None:
