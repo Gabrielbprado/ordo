@@ -2416,22 +2416,25 @@ class TestTheKeyboard:
         assert not window.busy
         assert window.folder.text() == ""
 
-    def test_it_opens_when_a_watched_folder_may_not_be_looked_at(
-        self, window: PlanWindow, home: Path
-    ) -> None:
-        closed = home / "closed"
-        (closed / "Downloads").mkdir(parents=True)
+    @pytest.fixture
+    def closed(self, home: Path) -> Iterator[Path]:
+        """The folder above the configured one may not be looked at."""
+        folder = home / "closed"
+        (folder / "Downloads").mkdir(parents=True)
         edit_config(home, ('path = "~/Downloads"', 'path = "~/closed/Downloads"'))
-        closed.chmod(0)
-        try:
-            QTest.keyClick(window, Qt.Key.Key_F, Qt.KeyboardModifier.AltModifier)
-            until(lambda: bool(window.findChildren(QFileDialog)))
-            dialog = window.findChildren(QFileDialog)[0]
-            until(dialog.isVisible)
-            assert dialog.directory().absolutePath() == str(home)
-            dialog.reject()
-        finally:
-            closed.chmod(0o700)
+        folder.chmod(0)
+        yield folder
+        folder.chmod(0o700)
+
+    def test_it_opens_when_a_watched_folder_may_not_be_looked_at(
+        self, closed: Path, window: PlanWindow, home: Path
+    ) -> None:
+        QTest.keyClick(window, Qt.Key.Key_F, Qt.KeyboardModifier.AltModifier)
+        until(lambda: bool(window.findChildren(QFileDialog)))
+        dialog = window.findChildren(QFileDialog)[0]
+        until(dialog.isVisible)
+        assert dialog.directory().absolutePath() == str(home)
+        dialog.reject()
 
 
 #: Opens the window as `ordo gui` does.  `{first}` runs once `{window}` is on the screen.
