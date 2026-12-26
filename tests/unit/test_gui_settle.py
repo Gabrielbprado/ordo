@@ -345,6 +345,23 @@ class TestTheSameFileIsThere:
         assert folder.source.exists()
 
 
+def test_a_warning_about_something_else_says_nothing_about_deleting(
+    folder: Folder, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It stays as it is, and is not taken for the one about deleting."""
+    monkeypatch.setattr("ordo.gui.plan._warning", lambda *_: "It is not what it looks like.")
+    row = folder.row()
+    folder.configure("shadow", "unlink")
+    assert folder.settle(row).row.state == "not moved"
+    assert folder.states() == {}
+
+    folder.configure("shadow")
+    folder.source.write_text("changed!", encoding="utf-8")
+    refused = folder.settle(row).row
+    assert refused.state == "not moved"
+    assert refused.warning == "It is not what it looks like."
+
+
 def test_a_rejection_in_auto_mode_says_what_scan_does(folder: Folder) -> None:
     folder.configure("auto")
     message = folder.settle(folder.row(), approve=False).message

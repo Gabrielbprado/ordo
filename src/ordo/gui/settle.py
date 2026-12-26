@@ -18,7 +18,15 @@ from ordo.cli.render import shorten
 from ordo.config.loader import load_config
 from ordo.config.models import Config
 from ordo.errors import ConfigError
-from ordo.gui.plan import DELETED_FOR_GOOD, PlanRow, explain, in_use, plain
+from ordo.gui.plan import (
+    DELETED_FOR_GOOD,
+    DELETED_NOW,
+    PlanRow,
+    explain,
+    in_use,
+    plain,
+    warns_of_deleting,
+)
 from ordo.journal.store import Journal, PlannedOperation
 from ordo.pipeline.approval import ApprovalResult, approve_plan, reject_plan
 from ordo.pipeline.router import may_still_change
@@ -44,7 +52,7 @@ def settle(row: PlanRow, *, approve: bool, config_path: Path, journal_path: Path
     if operation is None:
         return Settled(row, row.hint)
     config = load_config(config_path)
-    if approve and config.safety.duplicate_disposal == "unlink" and not row.warning:
+    if approve and config.safety.duplicate_disposal == "unlink" and not warns_of_deleting(row):
         return _not_warned(row)
     with Journal(journal_path) as journal:
         if not approve:
@@ -161,7 +169,7 @@ def _not_moved(row: PlanRow, reason: str) -> Settled:
             state="not moved",
             reason=reason,
             hint="Approve tries again. For a new plan, choose the folder again.",
-            warning=DELETED_FOR_GOOD if row.warning else "",
+            warning=row.warning.replace(DELETED_NOW, DELETED_FOR_GOOD),
         ),
         f"{row.name} was not moved: {reason}",
     )

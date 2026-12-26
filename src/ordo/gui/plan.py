@@ -43,12 +43,14 @@ from ordo.visible import one_line, printable
 
 __all__ = [
     "DELETED_FOR_GOOD",
+    "DELETED_NOW",
     "PlanRow",
     "PlanSummary",
     "explain",
     "in_use",
     "plain",
     "plan_folder",
+    "warns_of_deleting",
     "words",
 ]
 
@@ -64,6 +66,9 @@ DELETED_FOR_GOOD = (
     "If the same file is already at the destination by then, on the same device, "
     "Approve deletes this one for good."
 )
+
+#: The same, when the file was there already as the plan was made.
+DELETED_NOW = "The same file is already there, so Approve deletes this one for good."
 
 #: What a state means, for the ones whose name does not say why.
 _STATE_REASONS = {
@@ -130,7 +135,8 @@ class PlanRow:
     hint: str = ""
     #: The move the person can approve or reject, if there is one.
     operation: PlannedOperation | None = None
-    #: That Approve may delete this file for good, if it may.
+    #: What to know before approving, such as that it may delete this file for good.
+    #: A move with one is only approved by itself: see `ordo.gui.group`.
     warning: str = ""
 
     def rejected(self) -> PlanRow:
@@ -281,8 +287,13 @@ def _warning(preview: PreviewOutcome, operation: PlannedOperation, config: Confi
     if preview.state == "in_place" or config.safety.duplicate_disposal != "unlink":
         return ""
     if _already_there(preview) and may_delete_source(operation, preview.final_path):
-        return "The same file is already there, so Approve deletes this one for good."
+        return DELETED_NOW
     return DELETED_FOR_GOOD
+
+
+def warns_of_deleting(row: PlanRow) -> bool:
+    """Whether the person was told that Approve may delete this file for good."""
+    return DELETED_FOR_GOOD in row.warning or DELETED_NOW in row.warning
 
 
 def _already_there(preview: PreviewOutcome) -> bool:
