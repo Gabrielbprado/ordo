@@ -1,11 +1,12 @@
-"""What kind of filesystem a file is on."""
+"""What kind of filesystem a file is on, and what else shows the same folder."""
 
 from __future__ import annotations
 
 import os
+import uuid
 from pathlib import Path
 
-__all__ = ["filesystem_type"]
+__all__ = ["filesystem_type", "is_same_folder"]
 
 
 def filesystem_type(info: os.stat_result) -> str | None:
@@ -28,3 +29,30 @@ def filesystem_type(info: os.stat_result) -> str | None:
         if mount.split(b" ")[2:3] == [device]:
             return os.fsdecode(filesystem.split(b" ")[0])
     return None
+
+
+def is_same_folder(folder: Path, other: Path) -> bool:
+    """Whether what is put in `folder` also shows up in `other`.
+
+    An overlay or a network mount shows a folder again, on a device of its own.
+    Looking at a file that is known already does not reveal that: the kernel or
+    the mount may remember the answer, even for a file that has gone since.  So
+    on two devices an empty file is put in `folder` for a moment, under a name
+    that nobody has ever asked for, which leaves nothing to remember.
+
+    `False` is not a proof.  A mount that remembers whole folders, such as
+    `fuse-overlayfs`, does not show the new name.  Raises `OSError` if `folder`
+    cannot be written to or `other` cannot be read.
+    """
+    here, there = folder.stat(), other.stat()
+    if here.st_dev == there.st_dev:
+        return here.st_ino == there.st_ino
+    name = f".ordo-tmp-{uuid.uuid4().hex}"
+    os.close(os.open(folder / name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_CLOEXEC, 0o600))
+    try:
+        (other / name).lstat()
+    except FileNotFoundError:
+        return False
+    finally:
+        (folder / name).unlink(missing_ok=True)
+    return True

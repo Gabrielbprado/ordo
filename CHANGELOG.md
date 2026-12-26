@@ -317,6 +317,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ordo doctor` no longer suggests `ordo extract --redact` while
   `[extract] enabled = false`, where that command refuses to run, and it names the
   right package for `pdftotext` on Fedora: `poppler-utils`.
+- **The only copy of a file no longer goes to the trash as a duplicate of itself.**
+  If the destination was the folder of the file itself, seen through an overlay
+  or an `sshfs` mount, ordo said `moved` or `de-duplicated` and the trash held
+  the only copy. Now the file stays where it is and ordo says why. Once a
+  duplicate is in the trash, ordo also reads the copy it kept once more. If
+  that one is gone, the file comes back from the trash, or, if it cannot, ordo
+  says where in the trash it is. `ordo doctor` does the same after a crash.
+  Tried with overlays and with `sshfs`; other network disks were not tried.
+  ([#100](https://github.com/Gabrielbprado/ordo/issues/100))
 - **`duplicate_disposal = "unlink"` no longer deletes the only copy of a file.**
   If the destination was the folder of the file itself, seen through an overlay
   or an `sshfs` mount, ordo took the file for its own duplicate and deleted it,

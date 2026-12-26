@@ -6,6 +6,7 @@ import os
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -15,7 +16,9 @@ from ordo.gui.plan import DELETED_FOR_GOOD, PlanRow, PlanSummary, plan_folder
 from ordo.gui.settle import Settled, settle
 from ordo.journal.store import Journal
 from ordo.pipeline.approval import ApprovalResult
+from ordo.safety import fsops
 from ordo.safety.forbidden import FORBIDDEN_PREFIXES
+from ordo.trash import TrashEntry, trash_file
 
 CONFIG = """
 version = 1
@@ -291,6 +294,31 @@ class TestTheSameFileIsThere:
         )
         assert not folder.source.exists()
         assert there.exists()
+
+    @pytest.mark.parametrize("disposal", ["trash", "unlink"])
+    def test_it_was_the_file_itself(
+        self, folder: Folder, other_fs: Path, monkeypatch: pytest.MonkeyPatch, disposal: str
+    ) -> None:
+        """What was there is gone once this one is in the trash."""
+        allowed = tuple(prefix for prefix in FORBIDDEN_PREFIXES if str(prefix) != "/dev")
+        monkeypatch.setattr("ordo.safety.forbidden.FORBIDDEN_PREFIXES", allowed)
+        monkeypatch.setenv("XDG_DATA_HOME", str(folder.home / "data"))
+        folder.configure("shadow", disposal)
+        (folder.home / "Images").symlink_to(other_fs)
+        there = folder.put_there("invented")
+
+        def trash(path: Path, **kwargs: Any) -> TrashEntry:
+            entry = trash_file(path, **kwargs)
+            there.unlink()
+            return entry
+
+        monkeypatch.setattr(fsops, "trash_file", trash)
+
+        settled = folder.settle(folder.row())
+
+        assert settled.message.startswith("photo.png was not moved: ")
+        assert "ordo put the file back" in settled.message
+        assert folder.source.read_text(encoding="utf-8") == "invented"
 
     def test_nothing_happens_without_the_warning(self, folder: Folder) -> None:
         folder.put_there("invented")

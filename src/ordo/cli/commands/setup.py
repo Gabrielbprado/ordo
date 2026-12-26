@@ -812,6 +812,11 @@ def _check_journal(context: AppContext, config: Config) -> list[Check]:
                         if trashed
                         else ""
                     )
+                    + "".join(
+                        f". Not moved: {result.detail}"
+                        for result in report.rolled_back
+                        if result.noteworthy
+                    )
                     + "".join(f". Not settled: {result.detail}" for result in report.unresolved)
                 ),
             )
