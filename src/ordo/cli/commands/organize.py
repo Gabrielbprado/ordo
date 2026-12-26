@@ -484,11 +484,13 @@ def _print_next_step(
                 "them out. --apply follows that setting rather than overriding it.",
             )
         )
+        unlink = config.safety.duplicate_disposal == "unlink"
+        but = ', except a duplicate that "unlink" deletes for good' if unlink else ""
         console.print(
             Text(
                 f'To let ordo act, set mode = "assisted" (it asks first) or "auto" '
                 f"(it does not) in {shorten(context.config_path)}. "
-                "Everything above is reversible with `ordo undo`.",
+                f"Everything above is reversible with `ordo undo`{but}.",
                 style="dim",
             )
         )

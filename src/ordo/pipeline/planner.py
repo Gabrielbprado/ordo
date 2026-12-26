@@ -20,14 +20,19 @@ from typing import Literal
 
 from ordo.config.models import Config
 from ordo.errors import FileSystemError, OrdoError, SourceInUseError
-from ordo.journal.store import PlannedOperation
+from ordo.journal.store import OperationRecord, PlannedOperation
 from ordo.pipeline.decision import Decision, FileCandidate
 from ordo.pipeline.naming import build_filename
-from ordo.safety.fsops import HASH_ALGORITHM, hash_file, open_regular_file
+from ordo.safety.fsops import (
+    HASH_ALGORITHM,
+    hash_file,
+    may_delete_duplicate,
+    open_regular_file,
+)
 from ordo.safety.paths import numbered_variants, resolve_safe_destination
 from ordo.safety.writers import no_writers
 
-__all__ = ["PreviewOutcome", "plan_operation", "preview_operation"]
+__all__ = ["PreviewOutcome", "may_delete_source", "plan_operation", "preview_operation"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,7 +94,7 @@ def plan_operation(
 
 
 def preview_operation(
-    operation: PlannedOperation,
+    operation: PlannedOperation | OperationRecord,
     *,
     occupied: Mapping[Path, tuple[int, str]] | None = None,
     max_collisions: int = 1000,
@@ -113,7 +118,15 @@ def preview_operation(
     return outcome
 
 
-def _is_on_another_disk(operation: PlannedOperation, final_path: Path) -> bool:
+def may_delete_source(operation: PlannedOperation | OperationRecord, kept_at: Path) -> bool:
+    """Whether `duplicate_disposal = "unlink"` deletes this file as a duplicate of `kept_at`."""
+    try:
+        return may_delete_duplicate(operation.source_path.lstat(), kept_at.lstat())
+    except OSError:
+        return False
+
+
+def _is_on_another_disk(operation: PlannedOperation | OperationRecord, final_path: Path) -> bool:
     """Whether the move would leave the disk the source is on.
 
     A folder that does not exist yet will be on the disk of the nearest one
@@ -140,7 +153,9 @@ def _in_use(source: Path) -> str | None:
 
 
 def _preview_name(
-    operation: PlannedOperation, reserved: Mapping[Path, tuple[int, str]], max_collisions: int
+    operation: PlannedOperation | OperationRecord,
+    reserved: Mapping[Path, tuple[int, str]],
+    max_collisions: int,
 ) -> PreviewOutcome:
     try:
         source_stat = operation.source_path.stat()
@@ -169,7 +184,7 @@ def _preview_name(
             return PreviewOutcome(candidate, "collision" if attempt > 0 else "planned")
         if stat.S_ISREG(existing.st_mode) and existing.st_size == operation.size_bytes:
             try:
-                digest, _ = hash_file(candidate)
+                digest, _ = hash_file(candidate, operation.hash_algorithm)
             except (OrdoError, OSError):
                 digest = ""
             if digest == operation.content_hash:

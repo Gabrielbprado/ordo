@@ -28,11 +28,10 @@ from ordo.config.models import Config
 from ordo.errors import FileSystemError, HandledElsewhereError, OrdoError
 from ordo.journal.store import Journal, PlannedOperation
 from ordo.pipeline.decision import Decision
-from ordo.pipeline.planner import PreviewOutcome
+from ordo.pipeline.planner import PreviewOutcome, may_delete_source
 from ordo.pipeline.router import SkipReason
 from ordo.privacy.retention import enforce_retention
 from ordo.safety.firefox import listed_once
-from ordo.safety.fsops import may_delete_duplicate
 from ordo.visible import one_line
 
 __all__ = ["DELETED_FOR_GOOD", "PlanRow", "PlanSummary", "plain", "plan_folder", "words"]
@@ -235,7 +234,7 @@ def _row(
 def _warning(preview: PreviewOutcome, operation: PlannedOperation, config: Config) -> str:
     if preview.state == "in_place" or config.safety.duplicate_disposal != "unlink":
         return ""
-    if _already_there(preview) and not _on_another_device(preview, operation):
+    if _already_there(preview) and may_delete_source(operation, preview.final_path):
         return "The same file is already there, so Approve deletes this one for good."
     return DELETED_FOR_GOOD
 
@@ -243,15 +242,6 @@ def _warning(preview: PreviewOutcome, operation: PlannedOperation, config: Confi
 def _already_there(preview: PreviewOutcome) -> bool:
     """The same file may also be in this plan, and not have been approved."""
     return preview.state == "duplicate" and os.path.lexists(preview.final_path)
-
-
-def _on_another_device(preview: PreviewOutcome, operation: PlannedOperation) -> bool:
-    """Whether `duplicate_disposal = "unlink"` would not delete this file now."""
-    try:
-        source, kept = operation.source_path.lstat(), preview.final_path.lstat()
-    except OSError:
-        return False
-    return not may_delete_duplicate(source, kept)
 
 
 def _hint(
@@ -270,7 +260,7 @@ def _hint(
     if _already_there(preview):
         where = "already there"
         if for_good:
-            if not _on_another_device(preview, operation):
+            if may_delete_source(operation, preview.final_path):
                 return _REJECT  # `_warning` says the rest
             where = "already there, on another device"
         approve = f"The same file is {where}, so Approve puts this one in the trash."

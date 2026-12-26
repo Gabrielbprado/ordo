@@ -552,7 +552,8 @@ second copy would fill the trash for no safety gain.
 Setting `duplicate_disposal = "unlink"` means `ordo undo` cannot restore a
 de-duplicated source that was deleted: there is nothing left to restore. The
 window of `ordo gui` then says so for each move, and moves nothing if this
-setting changed to `"unlink"` after the plan was made.
+setting changed to `"unlink"` after the plan was made. `ordo review` says so
+before it asks, if the same file is already at the destination by then.
 
 Even with `"unlink"`, a duplicate on another device than the file it repeats goes
 to the trash, and ordo says so. An overlay or an `sshfs` mount can show one file

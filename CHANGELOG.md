@@ -314,6 +314,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`ordo review` says when approving deletes a file for good.** With
+  `duplicate_disposal = "unlink"`, a duplicate on the same device was deleted
+  without a word before the question, and the last line said that everything
+  could be undone. Now ordo says it before it asks, says it again once the file
+  is deleted, and promises `ordo undo` only for the rest. So does the advice that
+  `ordo scan --apply` gives in `shadow` mode. With `"trash"`, what both print is
+  the same as before.
+  ([#94](https://github.com/Gabrielbprado/ordo/issues/94))
 - `ordo doctor` no longer suggests `ordo extract --redact` while
   `[extract] enabled = false`, where that command refuses to run, and it names the
   right package for `pdftotext` on Fedora: `poppler-utils`.

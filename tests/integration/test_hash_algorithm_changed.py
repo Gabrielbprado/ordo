@@ -454,6 +454,30 @@ class TestQueue:
 
         assert contents(home) == {source: CONTENT}
 
+    @pytest.mark.parametrize("before", [False, True], ids=["installed later", "removed later"])
+    def test_a_duplicate_is_not_deleted_without_a_warning(
+        self,
+        *,
+        home: Path,
+        source: Path,
+        filed: Path,
+        queued: Callable[[], None],
+        blake3: Install,
+        before: bool,
+    ) -> None:
+        blake3(before)
+        queued()
+        config = home / ".config" / "ordo" / "config.toml"
+        text = config.read_text(encoding="utf-8")
+        config.write_text(f'{text}\n[safety]\nduplicate_disposal = "unlink"\n', encoding="utf-8")
+        filed.write_bytes(CONTENT)
+        blake3(not before)
+
+        said = CliRunner().invoke(app, ["review"], input="a\n").output
+
+        assert ("so approving deletes this one for good" in said) is not before
+        assert source.exists() is before, "without the algorithm nothing can be approved"
+
     def test_a_file_that_did_change_is_not_approved(
         self, home: Path, source: Path, queued: Callable[[], None], blake3: Install
     ) -> None:

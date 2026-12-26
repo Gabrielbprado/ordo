@@ -94,7 +94,7 @@ def test_unreadable_destination_falls_through_to_next_name(
     destination.parent.mkdir()
     destination.write_text("conteudo-b", encoding="utf-8")
 
-    def unreadable(path: Path) -> tuple[str, int]:
+    def unreadable(path: Path, algorithm: str) -> tuple[str, int]:
         raise FileSystemError(f"cannot read {path}")
 
     monkeypatch.setattr("ordo.pipeline.planner.hash_file", unreadable)
