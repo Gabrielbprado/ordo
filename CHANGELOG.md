@@ -784,3 +784,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `history --since` and `purge --older-than` ended in a traceback for a very large
   number. Nothing is undone or erased in that case.
   ([#61](https://github.com/Gabrielbprado/ordo/issues/61))
+- Ctrl+C while a document was being read closed ordo and left `pdftotext`,
+  `pdftoppm` or `tesseract` running by itself until it was done. ordo now stops
+  the program it started before it goes away.
+  ([#113](https://github.com/Gabrielbprado/ordo/issues/113))

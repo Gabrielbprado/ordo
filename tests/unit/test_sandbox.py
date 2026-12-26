@@ -21,8 +21,11 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -279,6 +282,116 @@ class TestKillingTheGroup:
             readable, _, _ = select.select([process.stdout], [], [], 5.0)
             assert readable, "something still holds the pipe after the group was killed"
             assert process.stdout.read() == b""
+
+
+class TestInterruption:
+    """Whatever ends the reading, the tool must not go on without ordo.
+
+    The child is in a session of its own, so the Ctrl+C of a terminal never
+    reaches it.  Every tool here ignores `SIGTERM` and says `pronto` once it
+    does.  The proof is again the end of file on its output, read from a copy
+    because `run_tool` closes its own.
+    """
+
+    SCRIPT = 'trap "" TERM; echo pronto; exec sleep 30'
+
+    @pytest.fixture
+    def output(self) -> Iterator[list[int]]:
+        copies: list[int] = []
+        yield copies
+        for copy in copies:
+            os.close(copy)
+
+    def interrupt(self, sample: Path, expected: type[BaseException], output: list[int]) -> None:
+        handler = signal.getsignal(signal.SIGINT)
+        started = time.monotonic()
+        with pytest.raises(expected):
+            run_tool("sh", ["-c", self.SCRIPT], source=sample, limits=LIMITS)
+        assert time.monotonic() - started < 2, "nobody waits for the tool after an interruption"
+        assert signal.getsignal(signal.SIGINT) is handler
+
+        readable, _, _ = select.select(output, [], [], 1.0)
+        assert readable, "the tool is still running"
+        assert os.read(output[0], 64) == b""
+
+    @staticmethod
+    def once_ready(process: subprocess.Popen[bytes], output: list[int]) -> None:
+        assert process.stdout is not None
+        output.append(os.dup(process.stdout.fileno()))
+        assert os.read(output[0], 64) == b"pronto\n"
+
+    def test_ctrl_c_stops_the_tool(
+        self, sample: Path, output: list[int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def drain(process: subprocess.Popen[bytes], **_: object) -> None:
+            self.once_ready(process, output)
+            signal.raise_signal(signal.SIGINT)
+
+        monkeypatch.setattr(sandbox, "_drain", drain)
+        self.interrupt(sample, KeyboardInterrupt, output)
+
+    def test_any_other_exception_stops_the_tool(
+        self, sample: Path, output: list[int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def drain(process: subprocess.Popen[bytes], **_: object) -> None:
+            self.once_ready(process, output)
+            raise MemoryError
+
+        monkeypatch.setattr(sandbox, "_drain", drain)
+        self.interrupt(sample, MemoryError, output)
+
+    def test_a_second_ctrl_c_during_the_cleanup_stops_it_too(
+        self, sample: Path, output: list[int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def again(**_: object) -> None:
+            signal.raise_signal(signal.SIGINT)
+
+        def drain(process: subprocess.Popen[bytes], **_: object) -> None:
+            self.once_ready(process, output)
+            monkeypatch.setattr(process, "wait", again)
+            signal.raise_signal(signal.SIGINT)
+
+        monkeypatch.setattr(sandbox, "_drain", drain)
+        self.interrupt(sample, KeyboardInterrupt, output)
+
+    def test_ctrl_c_while_the_tool_is_being_started_stops_it(
+        self, sample: Path, output: list[int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The child exists by then, and `run_tool` has no way to name it yet."""
+        popen = subprocess.Popen
+
+        def start(*args: Any, **options: Any) -> subprocess.Popen[bytes]:
+            process: subprocess.Popen[bytes] = popen(*args, **options)
+            self.once_ready(process, output)
+            signal.raise_signal(signal.SIGINT)
+            return process
+
+        monkeypatch.setattr(subprocess, "Popen", start)
+        self.interrupt(sample, KeyboardInterrupt, output)
+
+    def test_ctrl_c_is_not_lost_when_the_tool_does_not_start(
+        self, sample: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def start(*_: object, **__: object) -> None:
+            signal.raise_signal(signal.SIGINT)
+            raise PermissionError(13, "Permission denied")
+
+        monkeypatch.setattr(subprocess, "Popen", start)
+        handler = signal.getsignal(signal.SIGINT)
+        with pytest.raises(KeyboardInterrupt):
+            run_tool("cat", [INPUT], source=sample, limits=LIMITS)
+        assert signal.getsignal(signal.SIGINT) is handler
+
+    def test_reading_leaves_the_handler_as_it_was(self, sample: Path) -> None:
+        handler = signal.getsignal(signal.SIGINT)
+        run_tool("cat", [INPUT], source=sample, limits=LIMITS)
+        assert signal.getsignal(signal.SIGINT) is handler
+
+    def test_a_thread_other_than_the_main_one_can_read(self, sample: Path) -> None:
+        """Only the main thread may set a handler, and the window reads in another."""
+        with ThreadPoolExecutor(1) as pool:
+            result = pool.submit(run_tool, "cat", [INPUT], source=sample, limits=LIMITS).result()
+        assert result.stdout == b"conteudo original\n"
 
 
 class TestOutputCeiling:

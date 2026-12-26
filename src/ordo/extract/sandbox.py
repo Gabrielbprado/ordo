@@ -45,10 +45,12 @@ import shutil
 import signal
 import stat as stat_module
 import subprocess
+import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import FrameType
 
 from ordo.errors import ExtractionError, FileSystemError
 from ordo.extract.base import ExtractLimits
@@ -242,6 +244,65 @@ def _terminate(process: subprocess.Popen[bytes]) -> None:
         process.wait(timeout=_GRACE_SECONDS)
 
 
+def _kill(process: subprocess.Popen[bytes]) -> None:
+    """Kill the child and everything it spawned, with nothing to wait for."""
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+
+
+@contextlib.contextmanager
+def _running(start: Callable[[], subprocess.Popen[bytes]]) -> Iterator[subprocess.Popen[bytes]]:
+    """The child that `start` starts, which no exception leaves running.
+
+    The child is in a session of its own, so the Ctrl+C of a terminal reaches
+    only ordo.  An `except` alone would miss one that arrives while `Popen` is
+    starting the child, before there is anything to kill, and a second one that
+    arrives before the `except` has killed it.  So `SIGINT` kills the child
+    first and becomes an exception after that.
+
+    There is no `SIGTERM` first here, unlike in `_terminate`: whoever pressed
+    Ctrl+C is waiting, and nobody wants what the tool would still write.
+    """
+    process: subprocess.Popen[bytes] | None = None
+    early = False
+    before = signal.getsignal(signal.SIGINT)
+
+    def interrupted(signum: int, frame: FrameType | None) -> None:
+        nonlocal early
+        if process is None:
+            early = True
+            return
+        _kill(process)
+        # Before the exception, because a second one could skip the `finally`.
+        signal.signal(signal.SIGINT, before)
+        if callable(before):
+            before(signum, frame)
+
+    # Python handles signals in the main thread, whichever thread reads the file,
+    # and only that one may set a handler.  One that is not a function raises
+    # nothing: `SIGINT` is then ignored, or ends ordo without running any of this.
+    ours = callable(before) and threading.current_thread() is threading.main_thread()
+    if ours:
+        signal.signal(signal.SIGINT, interrupted)
+    try:
+        process = start()
+        with process:
+            try:
+                if early:
+                    interrupted(signal.SIGINT, None)
+                yield process
+            except BaseException:
+                _kill(process)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=_GRACE_SECONDS)
+                raise
+    finally:
+        if ours:
+            signal.signal(signal.SIGINT, before)
+        if early and process is None and callable(before):
+            before(signal.SIGINT, None)
+
+
 @dataclass(frozen=True, slots=True)
 class _Drained:
     """The bytes read from a child, and why reading stopped."""
@@ -392,29 +453,30 @@ def run_tool(
         handle = f"/proc/self/fd/{fd}"
         argv = [binary, *(handle if argument == INPUT else argument for argument in arguments)]
 
-        try:
-            # No shell, argv as a list, and `binary` already resolved to an
-            # absolute path inside the fixed tool path.  The bandit rules for
-            # this call are disabled for the whole module in pyproject, with
-            # the reasoning written there.
-            process = subprocess.Popen(
-                argv,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                env=_clean_env(),
-                cwd="/",
-                close_fds=True,
-                pass_fds=(fd,),
-                start_new_session=True,
-                preexec_fn=_limiter(limits),
-            )
-        except OSError as exc:
-            msg = f"could not start {executable}: {exc.strerror}"
-            raise ExtractionError(msg) from exc
+        def start() -> subprocess.Popen[bytes]:
+            try:
+                # No shell, argv as a list, and `binary` already resolved to an
+                # absolute path inside the fixed tool path.  The bandit rules for
+                # this call are disabled for the whole module in pyproject, with
+                # the reasoning written there.
+                return subprocess.Popen(
+                    argv,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    env=_clean_env(),
+                    cwd="/",
+                    close_fds=True,
+                    pass_fds=(fd,),
+                    start_new_session=True,
+                    preexec_fn=_limiter(limits),
+                )
+            except OSError as exc:
+                msg = f"could not start {executable}: {exc.strerror}"
+                raise ExtractionError(msg) from exc
 
         deadline = started + budget
-        with process:
+        with _running(start) as process:
             drained = _drain(process, deadline=deadline, max_stdout=limits.max_output_bytes)
             timed_out = _settle(process, drained, deadline=deadline)
             exit_code = (
