@@ -7,16 +7,24 @@ stance `pdftotext` gets everywhere else in this suite.
 
 from __future__ import annotations
 
+import errno
+import os
+import tempfile
+from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from ordo.errors import ExtractionError
 from ordo.extract.base import ExtractLimits
+from ordo.extract.builtins import ocr
 from ordo.extract.builtins.ocr import OCR_TOOL, RASTER_TOOL, OcrExtractor
 from ordo.extract.builtins.pdf import PdfExtractor
 from ordo.extract.probe import probe_file
 from ordo.extract.registry import builtin_extractors
-from ordo.extract.sandbox import tool_available
+from ordo.extract.sandbox import ToolResult, run_tool, tool_available
 from tests.integration.test_extract_real_files import build_pdf
 
 pytestmark = pytest.mark.skipif(
@@ -84,6 +92,54 @@ class TestReadingAScan:
         self.extractor.extract(scanned, LIMITS)
 
         assert list(cwd.iterdir()) == []
+
+    def test_the_page_image_has_no_name(
+        self, scanned: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        temporary = tmp_path / "temporarios"
+        temporary.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(temporary))
+        seen: dict[str, list[Path]] = {}
+
+        def run(tool: str, arguments: Sequence[str], **options: Any) -> ToolResult:
+            result = run_tool(tool, arguments, **options)
+            seen[tool] = list(temporary.iterdir())
+            return result
+
+        monkeypatch.setattr(ocr, "run_tool", run)
+        result = self.extractor.extract(scanned, replace(LIMITS, pdf_max_pages=1))
+
+        assert "CERTIFICADO" in result.text.upper()
+        assert seen == {RASTER_TOOL: [], OCR_TOOL: []}
+
+    def test_half_an_image_is_not_recognised(
+        self, scanned: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The output ceiling cuts the picture; what is left is not the page.
+
+        The exit code is no help: a tool that had written everything by then
+        may have ended well before it could be stopped.
+        """
+        ran: list[str] = []
+
+        def run(tool: str, arguments: Sequence[str], **options: Any) -> ToolResult:
+            ran.append(tool)
+            return replace(run_tool(tool, arguments, **options), exit_code=0)
+
+        monkeypatch.setattr(ocr, "run_tool", run)
+        with pytest.raises(ExtractionError, match="nothing could be recognised"):
+            self.extractor.extract(scanned, replace(LIMITS, max_output_bytes=4096))
+        assert ran == [RASTER_TOOL]
+
+    def test_no_room_for_the_image_is_said_and_not_a_crash(
+        self, scanned: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def full() -> None:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+        monkeypatch.setattr(tempfile, "TemporaryFile", full)
+        with pytest.raises(ExtractionError, match="No space left"):
+            self.extractor.extract(scanned, LIMITS)
 
 
 class TestOrdering:
