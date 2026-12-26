@@ -438,8 +438,8 @@ def run_tool(
                 drained = _drain(process, deadline=deadline, max_stdout=limits.max_output_bytes)
                 timed_out = _settle(process, drained, deadline=deadline)
             except BaseException:
-                # `Popen` waits for the child on the way out, so without this
-                # an interrupted reading would sit there for the tool to finish.
+                # `Popen` waits for the child on the way out: briefly after a
+                # Ctrl+C, for as long as the tool takes after anything else.
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(process.pid, signal.SIGKILL)
                 raise
