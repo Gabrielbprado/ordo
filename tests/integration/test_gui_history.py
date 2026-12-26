@@ -468,8 +468,8 @@ class TestSeveral:
 
     def test_the_same_file_moved_twice_goes_back_the_way_it_came(self, home: Path) -> None:
         self.move(home, "photo.png")
-        first = ('destination = "{home}/Images"', 'destination = "{home}/Pictures"')
-        configure(home, "auto", first)
+        elsewhere = (f'destination = "{home}/Images"', f'destination = "{home}/Pictures"')
+        configure(home, "auto", elsewhere)
         terminal("scan", "--apply", str(home / "Images"))
         assert (home / "Pictures" / "photo.png").exists()
 
@@ -523,8 +523,7 @@ class TestSeveral:
 
     def test_it_can_be_stopped_between_two(self, home: Path) -> None:
         self.move(home, "a.png", "b.png", "c.png")
-        asked: list[int] = []
-        group, _ = self.undo_all(cancelled=lambda: len(asked) == 2 or asked.append(1) is not None)
+        group, _ = self.undo_all(cancelled=iter([False, False, True]).__next__)
         assert "Put back 2 of 3 files. Stopped. Left as before: 1." in group.summary()
         assert [row.state for row in listed().rows] == ["undone", "undone", "moved"]
 

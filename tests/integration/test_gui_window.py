@@ -25,7 +25,7 @@ from typer.testing import CliRunner
 pytest.importorskip("PySide6.QtWidgets", exc_type=ModuleNotFoundError)
 
 from PySide6.QtCore import QEventLoop, QModelIndex, Qt, QTimer
-from PySide6.QtGui import QAction, QFont
+from PySide6.QtGui import QFont
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -1756,7 +1756,7 @@ class TestTheConfiguredFolder:
             )
             (home / "disk" / "Inbox").mkdir(parents=True)
             (home / "disk" / "Inbox" / "a.png").write_text("a", encoding="utf-8")
-            (again,) = [a for a in window.configured.menu().actions() if isinstance(a, QAction)]
+            (again,) = window.configured.menu().actions()
             again.trigger()
             until(lambda: window.model.rowCount() == 1 and not window.busy)
 
