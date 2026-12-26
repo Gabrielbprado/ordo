@@ -394,10 +394,10 @@ class ExtractConfig(_Strict):
 class ClassifyConfig(_Strict):
     """Whether to ask a model where a file belongs, and under what terms.
 
-    Off by default, and that is the same rule shadow mode follows: a feature
-    that reads your documents should be switched on deliberately rather than
-    inherited from an installer.  With `enabled = false` ordo behaves exactly
-    as it did before there was a classifier — rules, then triage.
+    Off by default, and that is the same rule shadow mode follows: handing the
+    text of your documents to another program should be switched on deliberately
+    rather than inherited from an installer.  With `enabled = false` ordo goes by
+    its rules, then by the words it finds in the document, then to triage.
 
     Two providers exist.  `local` reaches Ollama on this machine and sends
     nothing anywhere.  `remote` reaches an OpenAI-compatible API, and is only

@@ -1,0 +1,294 @@
+# Sentences and words of the invented English pages.  See bench/README.md.
+
+# about {T}, as an article tells it
+[telling]
+{T} has changed more in the past two decades than in the century before
+the first settlers knew little about {T} and wrote even less
+most of what is written about {T} rests on a small number of observations
+at first nobody in the village believed the news
+the data were collected over eighteen months in three regions
+a second group was asked the same questions six weeks later
+it is tempting to see this as a simple story, but it is not
+the difference was small, though it held in every group we looked at
+she remembered the kitchen, the long table and the smell of bread
+we walked until the light went and then we walked back
+several authors have argued that the opposite is true
+this section describes how the sample was chosen
+no single explanation accounts for all the cases
+the older residents still speak of that winter
+what follows is an attempt to describe {T} without exaggeration
+prices rose, then fell, and by spring had returned to where they began
+he put the letter in his pocket and said nothing
+the committee discussed the matter for some time
+in many countries {T} is now a matter of public policy
+the figures should be read with some caution
+there was a dog, a grey one, that followed us as far as the bridge
+earlier work on {T} relied on interviews
+the results vary with age and with place
+as one of them told us, you get used to it
+the team met again on the following week
+
+# more of the same, as papers, reports and stories write
+[reading]
+{T} is often treated as a settled question, yet the evidence remains thin
+in this chapter we consider how {T} came to matter
+the first part of the book follows a family over three generations
+her brother had left for the city the year before and nobody spoke of him
+the old captain filled his pipe and looked out over the harbour
+scholars have long disagreed about the causes of the decline
+these findings are consistent with earlier studies of {T}
+a century later the same argument returned under another name
+the experiment was repeated with a larger sample and gave a similar result
+it was the kind of morning that made people kind to one another
+the reader may wonder why so little was written about it at the time
+between 1950 and 1980 the population of the region doubled
+economists call this effect a feedback loop, and it can work in both directions
+the word itself comes from the Latin and originally meant a boundary
+Figure 2 shows the relation between the two variables
+in theory the two approaches should agree, but in practice they rarely do
+he had been a schoolteacher, then a soldier, and at last a gardener
+the train stopped in the middle of the fields and no one could say why
+respondents were grouped by age, income and level of education
+many of the firms we interviewed had changed their strategy within a year
+however, this interpretation has been criticised on several grounds
+such changes are slow and can only be seen over decades
+she laughed, and for a moment he forgot what he had come to ask
+governments responded with subsidies, with mixed results
+according to the model, a small increase in temperature is enough
+the authors conclude that further research is needed
+most species adapt to these conditions within a few generations
+the market is expected to grow, driven by demand from younger consumers
+by the time they reached the river the sun was already low
+this process releases energy, which the cell then stores
+we begin with a simple example and return to the general case later
+critics praised the style of the book but not its argument
+nobody remembers who planted the first trees along the avenue
+the main lesson is that institutions matter more than intentions
+it would be wrong, though, to blame a single decision
+the door was open, the lamp was lit, and the house was empty
+a sentence can be true and still mislead
+compared with the previous decade, growth was modest
+the theory explains why prices do not always fall when demand does
+his mother kept the photographs in a biscuit tin under the bed
+three factors help to explain the difference between regions
+in the last twenty years, researchers have changed their minds about {T}
+two hours later the storm had passed and the birds had come back
+the sample included 412 adults from urban and rural areas
+such stories were told in winter, when there was little work to do
+large organisations tend to adopt new tools slowly
+what the numbers do not show is how people felt
+as we saw in the previous chapter, the opposite can also happen
+there were, in those days, only two roads into the valley
+the results suggest that habits formed early are hard to change
+
+# as ordinary letters, notices and notes write
+[writing]
+thank you for your message of last week
+I am writing to let you know about the changes to our timetable
+please bring a packed lunch and a waterproof coat
+we look forward to seeing you on Thursday
+could you let me know if that works for you
+the meeting started at ten and everyone was present
+if you have any questions, call the office before noon
+I hope you are well and that the move went smoothly
+we are sorry for any trouble this may cause
+the group agreed to meet again next month
+your child will need a signed form to take part
+I worked there for four years and led a small team
+doors open at seven and there is parking behind the hall
+we have received your request and will answer soon
+remember to buy bread and call the dentist
+please reply to this letter within ten days
+the road will be closed between eight and four
+she is reliable, friendly and always on time
+all are welcome and entry is free
+let me know when you get home
+the patient reports pain in the left knee since Monday
+we would like to invite you to an interview
+volunteers are needed for the spring fair
+I enclose a copy of my letter of the third
+stir the sauce until it thickens and serve hot
+the vehicle was parked outside the house when it was damaged
+your comments will help us to improve
+staff must sign in at the front desk
+thanks again for all your help with the garden
+sorry, I can't make it tonight
+
+# of a contract
+[clauses]
+the parties agree as follows
+this Agreement may be amended only in writing signed by both parties
+notices shall be delivered to the addresses stated above
+either party may end this Agreement on thirty days written notice
+any dispute shall be settled by the courts of the place where it is signed
+if any provision is held invalid the remainder shall continue in effect
+this Agreement constitutes the entire agreement between the parties
+the obligations in this section survive termination
+neither party shall assign its rights without consent
+payment shall be made within the period stated in the schedule
+breach of any term entitles the other party to damages
+signed by the parties on the date first written above
+each party shall keep the other's confidential information secret
+this Agreement is governed by the laws of the State
+the Provider shall perform the Services with reasonable skill and care
+the Client shall pay each invoice within thirty days of receipt
+neither party is liable for delay caused by events beyond its control
+this Agreement begins on the Effective Date and continues for twelve months
+the Recipient shall return or destroy all materials upon request
+the Contractor is an independent contractor and not an employee
+title passes to the Buyer upon full payment of the price
+the Tenant shall keep the premises clean and in good repair
+the Landlord may enter the premises after giving reasonable notice
+no failure to enforce a term is a waiver of that term
+all intellectual property created under this Agreement belongs to the Client
+the Employee is entitled to paid holiday each year
+"Services" means the work described in Schedule 1
+the liability of either party shall not exceed the fees paid
+in witness whereof the parties have executed this Agreement
+the Licensor grants the Licensee a non-exclusive licence
+upon termination each party shall settle what it owes
+the Borrower shall repay the loan in equal monthly instalments
+the parties have read and understood these terms
+the Tenant shall not sublet without written consent
+either party may terminate for material breach
+the deposit will be returned at the end of the term less any damage
+this Agreement may be signed in counterparts
+the Company may change these terms by giving notice
+the Employee shall not disclose trade secrets during or after employment
+each party warrants that it has authority to enter into this Agreement
+by signing below you accept these terms
+all changes to the scope must be agreed in writing
+
+# of a manual
+[steps]
+unplug the unit before you begin
+hold the button for three seconds
+turn it clockwise until it clicks
+wipe with a dry cloth
+wait ten minutes
+check that everything is in place
+repeat the previous step on the other side
+do not use force
+place it on a flat surface
+see page 14
+remove the cover
+switch it on and check the light
+
+# what any page may carry
+[anywhere]
+Page 1 of 2
+www.example.com
+Questions? Call us
+Customer service
+Phone
+Mon to Fri 9 to 5
+Tel
+Date
+Ref
+Confidential
+Printed on
+Email
+Copy
+Continued
+All amounts in local currency
+Registered office
+Name
+Address
+Signature
+Total
+Notes
+Description
+Amount
+
+# on a till receipt or an invoice
+[items]
+Milk 2L
+Notebook
+USB cable
+Paint 5L
+Labour
+Desk lamp
+Apples
+Coffee beans
+Consulting
+T-shirt
+Batteries AA
+Service visit
+Printer paper
+Delivery
+Basic plan
+Shampoo
+
+# on an account
+[movements]
+Card purchase
+Direct deposit
+ATM withdrawal
+Transfer in
+Transfer out
+Grocery store
+Salary
+Check 1021
+Interest
+Monthly fee
+Dividend
+Pharmacy
+
+# that fill in a field
+[words]
+Standard
+Monthly
+North
+Blue
+General
+Annual
+Spring
+Main
+Basic
+March 2025 to April 2025
+Regular
+Female
+Male
+M
+F
+Single
+Teacher
+
+# that {T} stands for
+[topics]
+memory and sleep
+coastal erosion
+the bicycle
+urban trees
+rail travel
+bees
+soil health
+public libraries
+migration
+coffee
+small farms
+language learning
+remote work
+glass
+the printing press
+river deltas
+food prices
+teenage reading
+volcanoes
+housing
+solar energy
+chess
+birdsong
+antibiotics
+city buses
+music education
+tides
+fishing villages
+cotton
+sleep in infants
+energy bills
+household debt
+tenancy law
+identity cards
+consumer credit
+bank mergers

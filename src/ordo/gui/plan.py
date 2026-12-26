@@ -28,11 +28,10 @@ from ordo.config.models import Config
 from ordo.errors import FileSystemError, HandledElsewhereError, OrdoError
 from ordo.journal.store import Journal, PlannedOperation
 from ordo.pipeline.decision import Decision
-from ordo.pipeline.planner import PreviewOutcome
+from ordo.pipeline.planner import PreviewOutcome, may_delete_source
 from ordo.pipeline.router import SkipReason
 from ordo.privacy.retention import enforce_retention
 from ordo.safety.firefox import listed_once
-from ordo.safety.fsops import may_delete_duplicate
 from ordo.visible import one_line
 
 __all__ = ["DELETED_FOR_GOOD", "PlanRow", "PlanSummary", "plain", "plan_folder", "words"]
@@ -119,12 +118,16 @@ def plan_folder(
     journal_path: Path,
     on_row: Callable[[PlanRow], None],
     on_progress: Callable[[int, int], None],
+    on_scan: Callable[[int, int], None],
     cancelled: Callable[[], bool],
 ) -> PlanSummary:
     """Work out the plan for `directory`, one file at a time.
 
     The configuration is read again each time, so that a change to it counts
     without closing the window.  `cancelled` is asked between two files.
+
+    `on_progress` and `on_scan` get how many files are done and how many there
+    are.  The second is called when the next one is a scan, which takes seconds.
     """
     summary = PlanSummary()
     config = load_config(config_path)
@@ -137,9 +140,12 @@ def plan_folder(
 
     folder = folder_for(config, directory)
     planned_targets: dict[Path, tuple[int, str]] = {}
+    done = 0
     with Journal(journal_path) as journal, listed_once(directory):
-        content = build_content_layer(config, journal, state_dir=state_dir)
-        if content is not None:
+        content = build_content_layer(
+            config, journal, state_dir=state_dir, on_scan=lambda: on_scan(done, len(paths))
+        )
+        if content is not None and content.model is not None:
             # Answers of the model may be written below, so this is one of the
             # commands that keep `retention_days`.  Otherwise nothing is
             # written, and looking at a plan is no reason to delete history.
@@ -149,11 +155,11 @@ def plan_folder(
                     f"Removed {report.operations} operation(s) and {report.classifications} "
                     f"remembered classification(s) older than {config.journal.retention_days} days."
                 )
-        for number, path in enumerate(paths):
+        for done, path in enumerate(paths):
             if cancelled():
                 summary.cancelled = True
                 break
-            on_progress(number, len(paths))
+            on_progress(done, len(paths))
             decision: Decision | None = None
             try:
                 planned = plan_file(
@@ -228,7 +234,7 @@ def _row(
 def _warning(preview: PreviewOutcome, operation: PlannedOperation, config: Config) -> str:
     if preview.state == "in_place" or config.safety.duplicate_disposal != "unlink":
         return ""
-    if _already_there(preview) and not _on_another_device(preview, operation):
+    if _already_there(preview) and may_delete_source(operation, preview.final_path):
         return "The same file is already there, so Approve deletes this one for good."
     return DELETED_FOR_GOOD
 
@@ -236,15 +242,6 @@ def _warning(preview: PreviewOutcome, operation: PlannedOperation, config: Confi
 def _already_there(preview: PreviewOutcome) -> bool:
     """The same file may also be in this plan, and not have been approved."""
     return preview.state == "duplicate" and os.path.lexists(preview.final_path)
-
-
-def _on_another_device(preview: PreviewOutcome, operation: PlannedOperation) -> bool:
-    """Whether `duplicate_disposal = "unlink"` would not delete this file now."""
-    try:
-        source, kept = operation.source_path.lstat(), preview.final_path.lstat()
-    except OSError:
-        return False
-    return not may_delete_duplicate(source, kept)
 
 
 def _hint(
@@ -263,7 +260,7 @@ def _hint(
     if _already_there(preview):
         where = "already there"
         if for_good:
-            if not _on_another_device(preview, operation):
+            if may_delete_source(operation, preview.final_path):
                 return _REJECT  # `_warning` says the rest
             where = "already there, on another device"
         approve = f"The same file is {where}, so Approve puts this one in the trash."

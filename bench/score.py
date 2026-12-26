@@ -31,8 +31,14 @@ from bench.corpus.api import CATEGORIES, TRIAGE, Template
 from bench.corpus.noise import truncate_like_extraction
 from bench.corpus.pools import columns
 from bench.corpus.templates import module_names, templates_in
+from ordo.classify.keywords import declared_slugs
+from ordo.classify.layer import KeywordLayer
+from ordo.cli.template import render_config
 from ordo.config.defaults import SUGGESTED_CATEGORIES, SUGGESTED_RULES
-from ordo.config.models import TRIAGE_SLUG, Category, Config, Rule, Triage
+from ordo.config.loader import parse_config
+from ordo.config.models import TRIAGE_SLUG, Config
+from ordo.extract.base import ExtractedText, FileProbe
+from ordo.extract.runner import ExtractionOutcome
 from ordo.pipeline.decision import FileCandidate
 from ordo.pipeline.router import route
 
@@ -160,29 +166,55 @@ def score(
 # --- what ordo does today ------------------------------------------------------------------
 
 
-def ordo_today(_documents: Sequence[Labelled]) -> Classifier:
-    """ordo as `ordo init` leaves it with no language model: its own cascade and rules."""
-    # Never written to: `route` only decides, and no file of the corpus exists.
-    root = Path("/mnt/ordo-bench")
-    config = Config(
-        triage=Triage(destination=root / "triage"),
-        categories=tuple(
-            Category(slug=slug, label=label, destination=root / where, description=description)
-            for slug, label, where, description in SUGGESTED_CATEGORIES
-        ),
-        rules=tuple(
-            Rule(name=name, category=category, extensions=extensions)
-            for name, category, extensions in SUGGESTED_RULES
-        ),
+#: Never written to: `route` only decides, and no file of the corpus exists.
+_ROOT: Final = Path("/mnt/ordo-bench")
+
+
+def _config_from_init() -> Config:
+    """The configuration `ordo init --yes` writes, read back the way every command reads it."""
+    return parse_config(
+        render_config(
+            home=_ROOT,
+            watch_paths=[_ROOT / "Downloads"],
+            triage=_ROOT / "Documents/_triagem",
+            categories=[
+                (slug, label, _ROOT / "Documents" / where, description)
+                for slug, label, where, description in SUGGESTED_CATEGORIES
+            ],
+            rules=SUGGESTED_RULES,
+        )
     )
+
+
+def _as_extracted(seen: Seen, path: Path) -> ExtractionOutcome:
+    """`seen` as ordo's extraction would report it.  Its text is already cleaned and cut."""
+    size = len(seen.text.encode())
+    probe = FileProbe(
+        path, size, path.suffix.lstrip("."), seen.media_type, seen.media_type, b"", is_binary=False
+    )
+    text = ExtractedText(seen.text, "bench", "1", seen.media_type)
+    return ExtractionOutcome(probe, text, None, (), None, 0)
+
+
+def ordo_today(_documents: Sequence[Labelled]) -> Classifier:
+    """ordo as `ordo init` leaves it, with no language model: its rules, then its keywords.
+
+    This is the cascade `ordo run` goes through, and not a copy of it.  The one thing
+    replaced is reading the file, because the corpus has text and no files.
+    """
+    config = _config_from_init()
+    slugs = declared_slugs(config)
     canonical = {portuguese: english for english, portuguese in CATEGORIES.items()}
     canonical[TRIAGE_SLUG] = TRIAGE
 
     def classify(seen: Seen) -> str:
-        candidate = FileCandidate(
-            path=root / seen.filename, size_bytes=len(seen.text.encode()), mtime_ns=0
+        content = KeywordLayer(
+            slugs=slugs, read=lambda path: _as_extracted(seen, path), digest=lambda _path: ""
         )
-        slug = route(candidate, config).decision.category
+        candidate = FileCandidate(
+            path=_ROOT / seen.filename, size_bytes=len(seen.text.encode()), mtime_ns=0
+        )
+        slug = route(candidate, config, content=content).decision.category
         return canonical.get(slug, slug)
 
     return classify

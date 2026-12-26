@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import typer
+from rich.live import Live
 from rich.table import Table
 from rich.text import Text
 
-from ordo.classify.layer import ContentClassifier, build_content_layer
+from ordo.classify.layer import KeywordLayer, build_content_layer
 from ordo.cli.context import AppContext
 from ordo.cli.render import (
     console,
@@ -70,6 +73,46 @@ class _ScanCounts:
     unfinished: list[str] = field(default_factory=list)
 
 
+class _Progress:
+    """One line that says which file is being read, for somebody at a terminal.
+
+    It is gone when the scan ends, and output that goes to a file or to another
+    program never has it.
+    """
+
+    def __init__(self, seconds: float) -> None:
+        self._seconds = seconds
+        self._number = 0
+        self._total = 0
+        self._live: Live | None = None
+
+    @contextmanager
+    def shown(self, total: int) -> Iterator[None]:
+        self._total = total
+        if not console.is_terminal:
+            yield
+            return
+        # Without refreshing by itself, which would take a thread, and every tool
+        # that reads a file is started with a fork.
+        with Live(console=console, auto_refresh=False, transient=True) as self._live:
+            yield
+        self._live = None
+
+    def reading(self, number: int) -> None:
+        self._number = number
+        self._say(f"Reading file {number} of {self._total}")
+
+    def scanned(self) -> None:
+        self._say(
+            f"Reading scanned document, file {self._number} of {self._total} "
+            f"(up to {self._seconds:g} seconds)"
+        )
+
+    def _say(self, line: str) -> None:
+        if self._live is not None:
+            self._live.update(Text(line, style="dim"), refresh=True)
+
+
 def _shadowed(config: Config) -> Config:
     """Return `config` forced into shadow mode."""
     return config.model_copy(update={"mode": "shadow"})
@@ -115,13 +158,13 @@ def _run(context: AppContext, path: Path, *, dry_run: bool, force: bool) -> None
     _apply_retention(context, config)
     candidate = FileCandidate.from_path(path)
     content = build_content_layer(config, context.journal, state_dir=context.state_dir)
-    outcome = route(candidate, config, content=content)
-    decision = outcome.decision
 
     try:
+        outcome = route(candidate, config, content=content)
+        decision = outcome.decision
         operation = plan_operation(candidate, decision, config, content_hash=outcome.content_hash)
     except OrdoError as exc:
-        # `OrdoError` rather than `SafetyError`: planning hashes the file, so an
+        # `OrdoError` rather than `SafetyError`: both steps read the file, so an
         # unreadable source raises `FileSystemError`, which is not a
         # `SafetyError` and used to escape to `main()` instead of exiting here.
         context.journal.ensure_not_handled_elsewhere(path)
@@ -202,15 +245,20 @@ def scan_command(
     config = context.config if apply else _shadowed(context.config)
     _apply_retention(context, config)
     folder = folder_for(config, directory)
-    content = build_content_layer(config, context.journal, state_dir=context.state_dir)
+    progress = _Progress(config.extract.timeout_seconds)
+    content = build_content_layer(
+        config, context.journal, state_dir=context.state_dir, on_scan=progress.scanned
+    )
 
     rows: list[tuple[str, str, Text, str]] = []
     skipped: dict[str, int] = {}
     planned_targets: dict[Path, tuple[int, str]] = {}
     counts = _ScanCounts()
 
-    with listed_once(directory):
-        for path in sorted(directory.iterdir()):
+    paths = sorted(directory.iterdir())
+    with listed_once(directory), progress.shown(len(paths)):
+        for number, path in enumerate(paths, start=1):
+            progress.reading(number)
             try:
                 row = _scan_file(
                     path,
@@ -261,7 +309,7 @@ def plan_file(
     journal: Journal,
     config: Config,
     folder: WatchFolder,
-    content: ContentClassifier | None,
+    content: KeywordLayer | None,
 ) -> PlannedFile | SkipReason:
     """Work out what should happen to one file, without recording or moving it.
 
@@ -318,7 +366,7 @@ def _scan_file(
     context: AppContext,
     config: Config,
     folder: WatchFolder,
-    content: ContentClassifier | None,
+    content: KeywordLayer | None,
     planned_targets: dict[Path, tuple[int, str]],
     skipped: dict[str, int],
     counts: _ScanCounts,
@@ -436,11 +484,13 @@ def _print_next_step(
                 "them out. --apply follows that setting rather than overriding it.",
             )
         )
+        unlink = config.safety.duplicate_disposal == "unlink"
+        but = ', except a duplicate that "unlink" deletes for good' if unlink else ""
         console.print(
             Text(
                 f'To let ordo act, set mode = "assisted" (it asks first) or "auto" '
                 f"(it does not) in {shorten(context.config_path)}. "
-                "Everything above is reversible with `ordo undo`.",
+                f"Everything above is reversible with `ordo undo`{but}.",
                 style="dim",
             )
         )

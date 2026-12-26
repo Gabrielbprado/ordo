@@ -427,7 +427,7 @@ class TestDoctor:
 
         assert f"{EMBEDDING_MODEL} runs on Ollama's servers" in output
         assert f"{EMBEDDING_MODEL} on this machine" not in output
-        assert "every file goes to triage" in output
+        assert "what neither a rule nor the words in a file settle goes to triage" in output
 
     def test_an_unclear_embedding_model_does_not_promise_triage(
         self, home: Path, ollama: FakeOllama

@@ -491,6 +491,34 @@ class TestRunAndScan:
         assert len(moved) == 1
         assert moved[0].read_text(encoding="utf-8") == "imagem"
 
+    def test_a_story_is_filed_right_after_init_and_explain_names_its_words(
+        self, home: Path
+    ) -> None:
+        """No phrase of ordo's is in it: the page is weighed as a whole."""
+        initialized(home)
+        set_mode(home, "auto")
+        story = home / "Downloads" / "a-casa-do-rio.txt"
+        story.write_text(
+            "Capítulo 1\nA casa do rio\n\nNaquela manhã Wilson acordou cedo e foi até o rio. "
+            "A avó dizia que as águas guardavam histórias, e ele queria ouvir uma.\n"
+            "Caminhou devagar, com medo de acordar os pássaros. Quando chegou à margem, o "
+            "barco não estava mais lá.\n",
+            encoding="utf-8",
+        )
+
+        invoke("run", str(story))
+
+        assert not story.exists()
+        assert len(list((home / "Documents" / "leitura").iterdir())) == 1
+        explained = invoke("explain", "1")
+        assert "weighed the whole page" in explained
+        assert '"capítulo"' in explained
+        assert "Wilson" not in explained
+        assert "wilson" not in explained
+
+        invoke("undo", "1")
+        assert story.exists()
+
     def test_run_on_a_missing_file_fails_clearly(self, home: Path) -> None:
         initialized(home)
         output = invoke_failing("run", str(home / "Downloads" / "ausente.pdf"))

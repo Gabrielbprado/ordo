@@ -1,6 +1,6 @@
 """Shared fixtures.
 
-Four matter here.  `other_fs`: several guarantees in ordo only hold if the
+Five matter here.  `other_fs`: several guarantees in ordo only hold if the
 cross-filesystem code path is exercised for real, and mocking `st_dev` would
 test the mock rather than the kernel.  `/dev/shm` is a tmpfs on every Linux
 system we target, including GitHub's runners, so it gives us a genuine second
@@ -8,6 +8,8 @@ device without needing privileges to mount anything.
 
 `no_hard_links` is the exception: a FAT disk cannot be had without mounting one,
 so the one call that it refuses is made to fail the way it fails there.
+`phrases_alone` leaves out the weighing of the whole page, for the tests of what the
+phrases say by themselves.
 
 And two that every test gets.  `trash_mounts`: the trash code under test is the
 real one, and whoever runs the tests has a real trash too.  It keeps the two
@@ -28,6 +30,7 @@ from typing import NoReturn
 import pytest
 
 from ordo import trash
+from ordo.classify.learned import NOTHING, Opinion
 from ordo.pipeline import router
 
 TMPFS = Path("/dev/shm")
@@ -80,6 +83,13 @@ def an_hour_later(monkeypatch: pytest.MonkeyPatch) -> None:
     clock that moves, for this one check.
     """
     monkeypatch.setattr(router, "time_ns", lambda: time.time_ns() + 3600 * 10**9)
+
+
+@pytest.fixture
+def phrases_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the phrases ordo knows decide, with no weighing of the whole page after them."""
+    unsure = Opinion(NOTHING, 0.0, False, {}, ())
+    monkeypatch.setattr("ordo.classify.keywords.read_likeness", lambda _text: unsure)
 
 
 @pytest.fixture

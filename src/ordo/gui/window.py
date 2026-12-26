@@ -95,6 +95,8 @@ class _PlanThread(QThread):
     """Works out one plan, and hands it over in pieces."""
 
     progress = Signal(list, int, int)
+    #: How many files are done, and how many there are, as a scan is read.
+    scan = Signal(int, int)
     #: The summary, or `None` and what went wrong.
     ended = Signal(object, str)
 
@@ -116,6 +118,7 @@ class _PlanThread(QThread):
                 journal_path=self._context.journal_path,
                 on_row=self._rows.append,
                 on_progress=self._hand_over,
+                on_scan=self.scan.emit,
                 cancelled=self.isInterruptionRequested,
             )
         except ConfigError as exc:
@@ -343,6 +346,7 @@ class PlanWindow(QWidget):
         self.cancel.setFocus()
         thread = _PlanThread(self._context, directory, self)
         thread.progress.connect(self._add)
+        thread.scan.connect(self._scanning)
         thread.ended.connect(self._ended)
         self._thread = thread
         self._show_answers()
@@ -362,6 +366,12 @@ class PlanWindow(QWidget):
         self.model.add(rows)
         if total and self._thread is not None and not self._thread.isInterruptionRequested():
             self.status.setText(f"Working out the plan: {done} of {total}…")
+
+    def _scanning(self, done: int, total: int) -> None:
+        if self._thread is not None and not self._thread.isInterruptionRequested():
+            self.status.setText(
+                f"Working out the plan: {done} of {total}. Reading a scanned document…"
+            )
 
     def _ended(self, summary: PlanSummary | None, failure: str) -> None:
         self._let_go()

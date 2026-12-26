@@ -46,7 +46,7 @@ PDF_MEDIA_TYPE = "application/pdf"
 
 #: Named packages rather than "install poppler", because the package is called
 #: something different everywhere and guessing wrong wastes the user's time.
-POPPLER_HINT = "install poppler-utils (Debian/Ubuntu) or poppler (Fedora/Arch)"
+POPPLER_HINT = "install poppler-utils (Debian/Ubuntu/Fedora) or poppler (Arch)"
 
 #: poppler's documented exit codes.  Anything else falls through to a generic
 #: message carrying whatever the tool said for itself.

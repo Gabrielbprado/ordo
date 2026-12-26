@@ -18,11 +18,14 @@ fato caem no disco é tomada por código determinístico, auditável e reversív
 
 Em desenvolvimento inicial. **As fases 1 a 4 estão prontas, e metade da fase
 5.** O ordo organiza arquivos pelas regras que você escrever, registra cada
-decisão e reverte qualquer uma delas; lê um trecho limitado e higienizado de um
-PDF, de um documento, de um arquivo comprimido ou dos metadados de uma foto;
-consegue perguntar a um modelo onde um arquivo pertence quando nenhuma regra
-casou; retira dados pessoais de tudo que sai da máquina — coisa que ele não faz
-sem o seu consentimento gravado; e consegue enfileirar cada movimentação para a
+decisão e reverte qualquer uma delas; separa documentos comuns, em português e em
+inglês, pelas palavras que estão neles, sem baixar modelo, e deixa os recibos na
+triagem, porque uma conta não paga arquivada como recibo é uma conta esquecida;
+lê um trecho limitado e higienizado de um PDF, de um documento, de um arquivo
+comprimido ou dos metadados de uma foto; consegue perguntar a um modelo onde um
+arquivo pertence quando nem uma regra nem essas palavras decidiram; retira dados
+pessoais de tudo que sai da máquina — coisa que ele não faz sem o seu
+consentimento gravado; e consegue enfileirar cada movimentação para a
 sua aprovação, uma de cada vez. O daemon que vigia pastas continuamente é o que
 falta da fase 5.
 
@@ -93,6 +96,21 @@ ordo doctor               # verifica dependências, permissões e configuração
 ordo scan ~/Downloads     # mostra o plano inteiro; sem --apply, nada é movido
 ordo extract ~/Downloads/nota.pdf   # exatamente o que um classificador veria
 ```
+
+Para ler PDFs, o ordo usa dois programas que o seu sistema talvez ainda não
+tenha: o `pdftotext`, para o texto de um PDF, e o `tesseract`, para páginas
+digitalizadas. Sem o `pdftotext`, um PDF vai para a triagem, a não ser que uma
+regra sua case com ele. Sem o `tesseract`, isso acontece só com os PDFs
+digitalizados. O `ordo doctor` diz qual deles está faltando.
+
+```bash
+sudo apt install poppler-utils tesseract-ocr tesseract-ocr-por     # Debian/Ubuntu
+sudo dnf install poppler-utils tesseract tesseract-langpack-por    # Fedora
+```
+
+Um PDF digitalizado pode levar até 10 segundos, e o `ordo scan` mostra qual
+arquivo está lendo. Para não ler PDFs digitalizados, ponha
+`disabled_extractors = ["ocr"]` em `[extract]` na configuração.
 
 Depois, quando você confiar:
 

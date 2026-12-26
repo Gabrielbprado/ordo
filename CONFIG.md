@@ -172,6 +172,46 @@ and a bank slip are both a page with an amount and a company on it. Naming the
 axis does settle it, which is why the pair above leads with *already paid* and
 *still owed* rather than with the nouns.
 
+### Which categories work without a model
+
+When no rule matches, ordo reads the document and files it if its words settle what
+it is. It does that in Portuguese and English, on this machine, with nothing to
+download or configure, and it goes by the slug. Either name works:
+
+| Slug | Or | Filed there |
+|---|---|---|
+| `boletos` | `bills` | A charge still to be paid |
+| `extratos` | `statements` | Bank and card statements |
+| `contratos` | `contracts` | Contracts, terms and signed proposals |
+| `documentos` | `identity` | Identity documents and certificates |
+| `manuais` | `manuals` | Manuals, guides and product documentation |
+| `leitura` | `reading` | Books, articles, papers, reports and magazines |
+
+`nf`, or `receipts`, is left out on purpose. A document that reads like a receipt waits
+in triage, or for the model if you turned one on, and a rule of yours can still file it.
+
+A category under any other slug is filled by your rules, or by a model. A document
+whose words point two ways, or not clearly enough, goes to triage, or to the model if
+you turned one on. A heading of one everyday word, such as "Invoice" or "Contrato",
+counts for little: the rest of the page has to say the same.
+
+It goes in two steps. First ordo looks for phrases it knows, such as "Total a pagar" or
+"Tax invoice". When they settle nothing, it weighs the whole page: every word, and how
+the page is laid out. That step learned from invented documents, needs nothing but the
+installed package, and files only when it is quite sure and the page has what its kind
+should have: a manual tells you to do something, and an identity document tells of a
+person. It can also overrule the phrases, and leave in triage what only looks like a
+bill, an identity document or a manual. A page with fewer than 20 words skips it, because
+a short note says too little. `ordo explain <id>` names the words that decided or that
+counted most.
+
+A configuration written by an earlier version has no `leitura`. To file books and
+articles, add that category and run `ordo doctor`, which creates its folder.
+
+The words are looked for in the first `[extract] max_chars` characters. A scanned PDF
+has none until it goes through OCR, which can take up to `[extract] timeout_seconds`
+for a file. To file by rules alone, set `[extract] enabled = false`.
+
 Rejected destinations:
 
 - anything inside a forbidden zone (see below);
@@ -206,7 +246,8 @@ longer tell that the copy is its own, so it keeps both.
 
 Deterministic rules: the cheapest layer of the cascade, evaluated in declaration
 order. The first match wins, so put specific rules above general ones. Whatever
-a rule settles, the classifier never has to look at.
+a rule settles, ordo never has to open the file for. When none matches, [the words
+in the document](#which-categories-work-without-a-model) come next.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -322,7 +363,8 @@ and running third-party code is a larger grant than moving one file. Set
 
 ## `[classify]`
 
-Asking a local model where a file belongs, when no rule matched.
+Asking a model where a file belongs, when neither a rule nor [the words in the
+document](#which-categories-work-without-a-model) settled it.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -342,10 +384,12 @@ Asking a local model where a file belongs, when no rule matched.
 | `neighbour_threshold` | float | `0.75` | How close the nearest has to be before any of it counts. |
 | `neighbour_agreement` | float | `0.6` | What share of the weighted vote the winner needs. |
 
-**Off by default, on purpose.** A feature that reads your documents should be
-switched on deliberately rather than inherited from an installer — the same
-reason shadow mode is the default. With it off, ordo behaves exactly as it did
-before it could classify anything: rules, then triage.
+**Off by default, on purpose.** Handing the text of your documents to another
+program should be switched on deliberately rather than inherited from an
+installer, the same reason shadow mode is the default. With it off, ordo goes by
+your rules, then by the words in the document, then to triage. The words never file
+a receipt: an unpaid bill filed as a receipt is a forgotten bill, so receipts wait in
+triage unless a rule of yours says where they go.
 
 **The model never names a destination.** It picks one value from an enum
 generated from your `[[categories]]`, so a folder you did not declare is a
@@ -508,7 +552,8 @@ second copy would fill the trash for no safety gain.
 Setting `duplicate_disposal = "unlink"` means `ordo undo` cannot restore a
 de-duplicated source that was deleted: there is nothing left to restore. The
 window of `ordo gui` then says so for each move, and moves nothing if this
-setting changed to `"unlink"` after the plan was made.
+setting changed to `"unlink"` after the plan was made. `ordo review` says so
+before it asks, if the same file is already at the destination by then.
 
 Even with `"unlink"`, a duplicate on another device than the file it repeats goes
 to the trash, and ordo says so. An overlay or an `sshfs` mount can show one file

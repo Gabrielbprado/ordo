@@ -18,12 +18,14 @@ disk is made by deterministic, auditable, reversible code.
 
 Early development. **Phases 1 to 4 are done, and so is half of phase 5.** ordo
 organizes files by rules you write, records every decision, and reverses any of
-them; it reads a bounded, sanitized excerpt out of a PDF, a document, an
-archive or a photo's metadata; it can ask a model where a file belongs when no
-rule matched; it strips personal data out of anything that leaves the machine,
-which it will not do at all without your recorded consent; and it can queue
-every move for your approval and let you work through the queue one file at a
-time. The daemon that watches folders continuously is what remains of phase 5.
+them; it files common documents, in Portuguese and English, by the words in them,
+with no model to download, and leaves receipts in triage, because an unpaid bill
+filed as a receipt is a forgotten bill; it reads a bounded, sanitized excerpt out
+of a PDF, a document, an archive or a photo's metadata; it can ask a model where
+a file belongs when neither a rule nor those words settled it; it strips
+personal data out of anything that leaves the machine, which it will not do at
+all without your recorded consent; and it can queue every move for your approval
+and let you work through the queue one file at a time. The daemon that watches folders continuously is what remains of phase 5.
 
 ## Design guarantees
 
@@ -90,6 +92,21 @@ ordo doctor               # checks dependencies, permissions and configuration
 ordo scan ~/Downloads     # shows the whole plan; moves nothing without --apply
 ordo extract ~/Downloads/nota.pdf   # exactly what a classifier would ever see
 ```
+
+To read PDFs, ordo uses two programs that your system may not have yet:
+`pdftotext`, for the text of a PDF, and `tesseract`, for scanned pages. Without
+`pdftotext`, a PDF goes to triage unless one of your rules matches it. Without
+`tesseract`, the same happens to scanned PDFs only. `ordo doctor` says which one
+is missing.
+
+```bash
+sudo apt install poppler-utils tesseract-ocr tesseract-ocr-por     # Debian/Ubuntu
+sudo dnf install poppler-utils tesseract tesseract-langpack-por    # Fedora
+```
+
+A scanned PDF can take up to 10 seconds, and `ordo scan` shows which file it is
+reading. To leave scanned PDFs alone, put `disabled_extractors = ["ocr"]` under
+`[extract]` in the configuration.
 
 Then, once you trust it:
 
