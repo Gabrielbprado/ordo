@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   history and its own undo. One that changed or failed stays where it is and does
   not stop the others, and **Stop** finishes the current file and leaves the rest.
   ([#117](https://github.com/Gabrielbprado/ordo/issues/117))
+- **A warning when a program is named like a document.** `ordo scan` and
+  `ordo run --dry-run` point out names such as `nota.pdf.exe`, `foto.jpg.sh` or
+  `boleto.pdf.desktop`. What ordo plans for the file does not change.
+  ([#85](https://github.com/Gabrielbprado/ordo/issues/85))
 
 ### Fixed
 

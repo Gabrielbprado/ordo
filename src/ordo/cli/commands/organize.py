@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -30,6 +30,7 @@ from ordo.config.models import Config, WatchFolder
 from ordo.errors import HandledElsewhereError, OrdoError
 from ordo.journal.store import Journal, PlannedOperation
 from ordo.pipeline.decision import Decision, FileCandidate
+from ordo.pipeline.disguise import disguise_warning
 from ordo.pipeline.executor import execute
 from ordo.pipeline.planner import PreviewOutcome, plan_operation, preview_operation
 from ordo.pipeline.router import SkipReason, may_still_change, route, should_consider
@@ -126,6 +127,8 @@ def _shadowed(config: Config) -> Config:
 
 def run_command(context: AppContext, path: Path, *, dry_run: bool, force: bool = False) -> None:
     """Show — and in a non-shadow mode, carry out — the decision for one file."""
+    if dry_run:
+        _warn_disguised(path)
     try:
         _run(context, path, dry_run=dry_run, force=force)
     except HandledElsewhereError as exc:
@@ -267,10 +270,16 @@ def scan_command(
     planned_targets: dict[Path, tuple[int, str]] = {}
     counts = _ScanCounts()
 
+    disguised: list[str] = []
     paths = sorted(directory.iterdir())
     with listed_once(directory), progress.shown(len(paths)):
         for number, path in enumerate(paths, start=1):
             progress.reading(number)
+            warning = disguise_warning(path.name)
+            if warning is not None:
+                with suppress(OSError):
+                    if path.is_file() and not path.is_symlink():
+                        disguised.append(warning)
             try:
                 row = _scan_file(
                     path,
@@ -293,6 +302,7 @@ def scan_command(
 
     _print_scan(
         rows,
+        disguised=disguised,
         directory=directory,
         applied=counts.applied,
         in_place=counts.in_place,
@@ -544,9 +554,22 @@ def folder_for(config: Config, directory: Path) -> WatchFolder:
     return WatchFolder(path=directory)
 
 
+def _warn_disguised(path: Path) -> None:
+    """Warn when a program's name makes it look like a document."""
+    message = disguise_warning(path.name)
+    if message is None:
+        return
+    path = path.expanduser()
+    path = path.parent.resolve() / path.name
+    with suppress(OSError):
+        if path.is_file():
+            warn(message)
+
+
 def _print_scan(
     rows: list[tuple[str, str, Text, str]],
     *,
+    disguised: list[str],
     directory: Path,
     applied: int,
     in_place: int,
@@ -558,6 +581,8 @@ def _print_scan(
     unfinished: list[str],
 ) -> None:
     """The plan, one row per file."""
+    for message in disguised:
+        warn(message)
     if not rows and not unfinished and not elsewhere:
         warn(f"no eligible files in {shorten(directory)}")
     if rows:
