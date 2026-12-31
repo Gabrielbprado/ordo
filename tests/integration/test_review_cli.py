@@ -258,7 +258,7 @@ class TestSettlingOneById:
 
         output = invoke("review", "--reject", "1")
 
-        assert "will not propose this again" in output
+        assert "will not propose this again in assisted mode" in output
         assert target.exists()
 
     def test_an_unknown_id_fails_clearly(self, home: Path) -> None:

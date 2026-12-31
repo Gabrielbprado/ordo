@@ -987,6 +987,78 @@ class TestScanPlanOutcomes:
         assert "already in place" not in output
 
 
+class TestRunDryRunPreview:
+    """`ordo run --dry-run` predicts the same outcome as the real run (#22)."""
+
+    def test_dry_run_shows_suffixed_name_matching_real_run(self, home: Path) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        target = home / "Downloads" / "foto.png"
+        target.write_text("antiga", encoding="utf-8")
+        invoke("run", str(target))
+        existing = next((home / "Documents" / "imagens").iterdir())
+        expected = existing.with_name(f"{existing.stem}-2{existing.suffix}")
+
+        target.write_text("nova", encoding="utf-8")
+        preview = invoke("run", "--dry-run", str(target))
+
+        assert expected.name in preview
+        assert "collision" in preview
+        assert "duplicate" not in preview
+        assert target.exists()
+
+        real = invoke("run", str(target))
+
+        assert f"moved → ~/Documents/imagens/{expected.name}" in real
+        assert expected.read_text(encoding="utf-8") == "nova"
+        assert existing.read_text(encoding="utf-8") == "antiga"
+        assert not target.exists()
+
+    def test_dry_run_announces_identical_content_as_duplicate_matching_real_run(
+        self, home: Path
+    ) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        target = home / "Downloads" / "foto.png"
+        target.write_text("igual", encoding="utf-8")
+        invoke("run", str(target))
+        existing = next((home / "Documents" / "imagens").iterdir())
+        suffixed = existing.with_name(f"{existing.stem}-2{existing.suffix}")
+
+        target.write_text("igual", encoding="utf-8")
+        preview = invoke("run", "--dry-run", str(target))
+
+        assert existing.name in preview
+        assert suffixed.name not in preview
+        assert "duplicate" in preview
+        assert "collision" not in preview
+        assert target.exists()
+
+        real = invoke("run", str(target))
+
+        assert f"de-duplicated → ~/Documents/imagens/{existing.name}" in real
+        assert not suffixed.exists()
+        assert not target.exists()
+
+    def test_dry_run_reports_preview_error_cleanly(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        target = home / "Downloads" / "foto.png"
+        target.write_text("imagem", encoding="utf-8")
+
+        def failing_preview(operation: PlannedOperation) -> PreviewOutcome:
+            raise FileSystemError("no free name")
+
+        monkeypatch.setattr("ordo.cli.commands.organize.preview_operation", failing_preview)
+
+        output = invoke_failing("run", "--dry-run", str(target))
+
+        assert "no free name" in output
+        assert target.exists()
+
+
 class TestHistoryExplainUndo:
     def test_history_is_empty_before_anything_happens(self, home: Path) -> None:
         initialized(home)
@@ -1205,3 +1277,103 @@ class TestMarkupInWhatCameOutOfAFile:
 class TestVersion:
     def test_prints_the_version(self) -> None:
         assert __version__ in invoke("version")
+
+
+class TestDisguisedProgramNames:
+    """Issue #85: a program whose name looks like a document gets a warning."""
+
+    def test_scan_warns_for_each_disguised_program_and_nothing_else(self, home: Path) -> None:
+        initialized(home)
+        downloads = home / "Downloads"
+        names = (
+            "nota.pdf.exe",
+            "foto.jpg.sh",
+            "boleto.pdf.desktop",
+            "nota.pdf      .exe",
+            "FOTO.JPG.EXE",
+            "setup-1.2.exe",
+            "app.v2.AppImage",
+            "backup.tar.gz",
+            "install.sh",
+        )
+        for name in names:
+            (downloads / name).write_text(name, encoding="utf-8")
+
+        output = invoke("scan", str(downloads))
+
+        assert "warning: nota.pdf.exe is a program, although its name looks like a PDF." in output
+        assert "warning: foto.jpg.sh is a program, although its name looks like an image." in output
+        expected = "warning: boleto.pdf.desktop is a program, although its name looks like a PDF."
+        assert expected in output
+        expected = "warning: nota.pdf      .exe is a program, although its name looks like a PDF."
+        assert expected in output
+        expected = "warning: FOTO.JPG.EXE is a program, although its name looks like an image."
+        assert expected in output
+        for ordinary in ("setup-1.2.exe", "app.v2.AppImage", "backup.tar.gz", "install.sh"):
+            assert f"warning: {ordinary}" not in output
+        assert sorted(path.name for path in downloads.iterdir()) == sorted(names)
+
+    def test_scan_warns_for_a_non_breaking_space_before_the_last_extension(
+        self, home: Path
+    ) -> None:
+        initialized(home)
+        downloads = home / "Downloads"
+        (downloads / "nota.pdf\u00a0.exe").write_text("x", encoding="utf-8")
+
+        output = invoke("scan", str(downloads))
+
+        expected = "warning: nota.pdf\u00a0.exe is a program, although its name looks like a PDF."
+        assert expected in output
+
+    @pytest.mark.parametrize(
+        ("name", "kind", "folder"),
+        [
+            ("nota.pdf.exe", "a PDF", "instaladores"),
+            ("foto.jpg.sh", "an image", "_triagem"),
+            ("boleto.pdf.desktop", "a PDF", "_triagem"),
+        ],
+    )
+    def test_run_dry_run_warns_without_changing_the_plan(
+        self, home: Path, name: str, kind: str, folder: str
+    ) -> None:
+        initialized(home)
+        set_mode(home, "auto")
+        target = home / "Downloads" / name
+        target.write_text(name, encoding="utf-8")
+
+        output = invoke("run", "--dry-run", str(target))
+
+        assert f"warning: {name} is a program, although its name looks like {kind}." in output
+        assert folder in output
+        assert "nothing moved" in output
+        assert target.exists()
+
+    @pytest.mark.skipif(os.name == "nt", reason="control characters in names are not for Windows")
+    def test_scan_escapes_control_characters_in_the_warning(self, home: Path) -> None:
+        initialized(home)
+        name = "nota\x1b[31m.pdf.exe"
+        downloads = home / "Downloads"
+        (downloads / name).write_text("x", encoding="utf-8")
+
+        output = invoke("scan", str(downloads))
+
+        expected = (
+            "warning: nota\\x1b[31m.pdf.exe is a program, although its name looks like a PDF."
+        )
+        assert expected in output
+        assert "\x1b[31m" not in output
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root can read every folder")
+    def test_scan_of_a_folder_it_cannot_enter_goes_on(self, home: Path) -> None:
+        initialized(home)
+        downloads = home / "Downloads"
+        (downloads / "nota.pdf.exe").write_text("x", encoding="utf-8")
+        downloads.chmod(0o600)
+        try:
+            output = invoke("scan", str(downloads))
+        finally:
+            downloads.chmod(0o700)
+
+        assert "nota.pdf.exe" in output
+        assert "1 failed" in output
+        assert "warning: nota.pdf.exe" not in output

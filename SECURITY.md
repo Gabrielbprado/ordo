@@ -65,12 +65,14 @@ In scope, and worth reporting:
 
 - **A local model's judgement.** A classifier putting an invoice under `fotos`
   is a wrong answer, not a vulnerability. The design assumes the model can be
-  wrong or adversarially steered, which is why it chooses from a closed enum,
-  cannot name a path, cannot compose a filename and cannot cause a write.
-  Report it as a normal issue.
-- **Prompt injection that only changes the category.** Same reasoning: the blast
-  radius is bounded by the enum on purpose. Prompt injection that escapes that
-  bound *is* in scope, and that is the interesting part.
+  wrong or adversarially steered. It chooses a declared category or triage and
+  may suggest a short title and a document date. ordo validates these fields
+  and builds the filename from the configured template when renaming is enabled.
+  The model never writes a path or an extension and never moves a file.
+  Report a wrong classification as a normal issue.
+- **Prompt injection that only changes the category.** Choosing the wrong
+  declared category is still a classification error. An injection that bypasses
+  validation or filesystem protections *is* in scope.
 - **Attacks needing an already-compromised account.** Someone who can already
   run code as you can move your files without ordo's help.
 - **Third-party extractors** installed through the `ordo.extractors` entry

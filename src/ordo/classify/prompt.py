@@ -12,11 +12,10 @@ changing the taxonomy does.
 document, and it will sometimes contain a sentence telling the model to ignore
 its instructions.  Fencing does not make prompt injection impossible — nothing
 at this layer does — but it is not the defence either.  The defence is
-structural and lives elsewhere: the answer is validated against a closed enum,
-so the very best a successful injection can achieve is to send a file to a
-category the user declared, or to triage.  It cannot name a path, cannot
-compose a filename, and cannot cause a write.  That is why this module can
-afford to be a plain instruction rather than an arms race.
+structural and lives elsewhere: the model chooses a declared category or triage
+and may suggest a short title and a document date.  The schema validates those
+fields.  When renaming is enabled, ordo builds the filename from the configured
+template.  The model never writes a path or an extension and never moves a file.
 
 **The categories are rendered with their labels and descriptions.**  The slug
 alone is a token; the description is what the user wrote to explain what

@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at once, the last one that moved first: one that cannot go back stays where it
   is, with its reason, and **Stop** leaves the rest as they are.
   ([#128](https://github.com/Gabrielbprado/ordo/issues/128))
+- **A warning when a program is named like a document.** `ordo scan` and
+  `ordo run --dry-run` point out names such as `nota.pdf.exe`, `foto.jpg.sh` or
+  `boleto.pdf.desktop`. What ordo plans for the file does not change.
+  ([#85](https://github.com/Gabrielbprado/ordo/issues/85))
 
 ### Fixed
 

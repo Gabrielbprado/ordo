@@ -1678,6 +1678,7 @@ class TestTheConfiguredFolder:
                     self.close()
 
             monkeypatch.setattr(window_module, "PlanWindow", Shown)
+            monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
             monkeypatch.setattr(window_module, "create_application", lambda _platform: qt)
             invoke("gui")
             if problems:

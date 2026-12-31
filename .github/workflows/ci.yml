@@ -97,3 +97,20 @@ jobs:
         env:
           ORDO_COVERAGE_OMIT: ${{ contains(matrix.extras, 'gui') && 'nothing' || 'src/ordo/gui/window.py' }}
         run: uv run pytest --cov --cov-report=term-missing
+
+  minimum-dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.11"
+
+      - name: Smoke-test CLI help with minimum dependencies
+        # Resolve the direct requirements from pyproject.toml, not uv.lock;
+        # transitive dependencies such as Click still get their newest fit.
+        run: |
+          uv venv
+          uv pip install --python .venv --resolution lowest-direct -r pyproject.toml .
+          .venv/bin/ordo --help
+          .venv/bin/ordo scan --help
