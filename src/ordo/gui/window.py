@@ -2,6 +2,7 @@
 
 A file moves only when the person approves its move.  Nothing selects several rows
 but the person, and then one answer is about all of them: see `ordo.gui.group`.
+Opening it works out a plan by itself, if one folder is configured, and no more.
 The move itself is not made here: see `ordo.gui.settle`.  The history of what was
 done takes the place of the plan when asked for: see `ordo.gui.history`.
 
@@ -31,11 +32,14 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import (
+    QItemSelection,
+    QItemSelectionModel,
     QLibraryInfo,
     QSettings,
     QSocketNotifier,
     Qt,
     QThread,
+    QTimer,
     Signal,
 )
 from PySide6.QtGui import QCloseEvent, QResizeEvent
@@ -43,6 +47,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPushButton,
     QVBoxLayout,
@@ -53,7 +58,7 @@ from rich.text import Text
 from ordo.cli.context import AppContext
 from ordo.cli.render import console, shorten, warn
 from ordo.errors import OrdoError
-from ordo.gui.group import Group, about, settle_group
+from ordo.gui.group import Group, UndoGroup, about, settle_group, undo_group
 from ordo.gui.history import History, HistoryRow, Undone, read_history, undo
 from ordo.gui.history_view import HistoryView
 from ordo.gui.menu import APP_ID, is_in_menu
@@ -69,6 +74,7 @@ from ordo.gui.widgets import (
     hint_label,
     list_of,
     message_label,
+    selected_rows,
 )
 from ordo.visible import printable
 
@@ -139,6 +145,11 @@ class _PlanThread(QThread):
             if not known:
                 raise
             failure = known
+            if isinstance(exc.__cause__, FileNotFoundError):
+                failure += (
+                    ". If it is on a disk that is not connected, connect it and choose the "
+                    "folder again."
+                )
         finally:
             self.progress.emit(self._rows, 0, 0)
             self.ended.emit(summary, failure)
@@ -187,7 +198,7 @@ class _SettleThread(QThread):
 
 
 class _GroupThread(QThread):
-    """Approves or rejects several moves, one after the other."""
+    """Approves, rejects or undoes several moves, one after the other."""
 
     #: Which file of the group is next, and its name.
     progress = Signal(int, str)
@@ -196,18 +207,22 @@ class _GroupThread(QThread):
     #: What went wrong, if it was not about one file.
     ended = Signal(str)
 
-    def __init__(self, context: AppContext, group: Group, parent: QWidget) -> None:
+    def __init__(self, context: AppContext, group: Group | UndoGroup, parent: QWidget) -> None:
         super().__init__(parent)
-        self._context = context
         self.group = group
+        journal_path = context.journal_path
+        self._work = (
+            partial(undo_group, group, journal_path=journal_path)
+            if isinstance(group, UndoGroup)
+            else partial(
+                settle_group, group, config_path=context.config_path, journal_path=journal_path
+            )
+        )
 
     def run(self) -> None:
         failure = f"{_WENT_WRONG} There, ordo doctor says whether a move was interrupted."
         try:
-            settle_group(
-                self.group,
-                config_path=self._context.config_path,
-                journal_path=self._context.journal_path,
+            self._work(
                 on_file=self.progress.emit,
                 on_row=self.row.emit,
                 cancelled=self.isInterruptionRequested,
@@ -262,6 +277,8 @@ class PlanWindow(QWidget):
         self._undoing: tuple[int, HistoryRow] | None = None
         #: What was said about the plan before the history took its place.
         self._said_of_plan = ""
+        #: Whether files of the folder may be missing from the plan.
+        self._incomplete = False
         #: The rows that were selected when each button was pressed.
         self._aimed: dict[QPushButton, list[int]] = {}
         #: What the summary of the last answer leaves out, by name, if it was about several.
@@ -271,6 +288,11 @@ class PlanWindow(QWidget):
 
         self.choose = QPushButton("Choose &folder…")
         self.choose.clicked.connect(self._pick)
+        watched = [folder.path for folder in context.config.watch if folder.enabled]
+        self._configured = list(dict.fromkeys(watched))
+        self.configured = QPushButton("Configured f&olders")
+        self.configured.setMenu(self._menu_of_folders())
+        self.configured.setHidden(not self._configured)
         self.cancel = QPushButton(_CANCEL)
         self.cancel.clicked.connect(self.stop)
         self.cancel.hide()  # until there is something to cancel
@@ -292,6 +314,11 @@ class PlanWindow(QWidget):
         self.warning.hide()
         self.approve = self._answer("&Approve", approve=True)
         self.reject = self._answer("&Reject", approve=False)
+        self.select_all = QPushButton("Select a&ll")
+        self.select_all.setAccessibleDescription(
+            "Selects every move that can be approved together with others."
+        )
+        self.select_all.clicked.connect(self._select_all)
         #: What the two buttons would do, or why they are off.
         self.hint = hint_label()
         self.details = details_box()
@@ -309,6 +336,7 @@ class PlanWindow(QWidget):
     def _lay_out(self) -> None:
         top = QHBoxLayout()
         top.addWidget(self.choose)
+        top.addWidget(self.configured)
         top.addWidget(self.folder, stretch=1)
         top.addWidget(self.cancel)
         top.addWidget(self.switch)
@@ -320,6 +348,7 @@ class PlanWindow(QWidget):
         answers = QHBoxLayout()
         answers.addWidget(self.approve)
         answers.addWidget(self.reject)
+        answers.addWidget(self.select_all)
         answers.addWidget(self.hint, stretch=1)
         layout.addLayout(answers)
         layout.addWidget(self.details)
@@ -332,16 +361,18 @@ class PlanWindow(QWidget):
     @property
     def settling(self) -> bool:
         """Whether a move is being approved or rejected right now."""
-        return isinstance(self._thread, (_SettleThread, _GroupThread))
+        return isinstance(self._thread, _SettleThread) or isinstance(self.group, Group)
 
     @property
-    def group(self) -> Group | None:
-        """The moves that are being approved or rejected together right now."""
+    def group(self) -> Group | UndoGroup | None:
+        """The moves that are being approved, rejected or undone together right now."""
         return self._thread.group if isinstance(self._thread, _GroupThread) else None
 
     @property
     def undoing(self) -> int | None:
         """The number of the move that is being undone right now, if there is one."""
+        if isinstance(self.group, UndoGroup):
+            return self.group.current
         return None if self._undoing is None else self._undoing[1].number
 
     # Choosing the folder -----------------------------------------------------
@@ -353,6 +384,30 @@ class PlanWindow(QWidget):
         watched = [folder.path for folder in self._context.config.watch]
         # `Path.is_dir` raises for a folder it may not look at, before Python 3.14.
         return next((path for path in watched if os.path.isdir(path)), Path.home())  # noqa: PTH112
+
+    def _menu_of_folders(self) -> QMenu:
+        menu = QMenu(self)
+        for folder in self._configured:
+            # An `&` would be taken for the mark of an Alt key.
+            action = menu.addAction(plain(shorten(folder)).replace("&", "&&"))
+            action.triggered.connect(partial(self._show_configured, folder))
+        return menu
+
+    def _show_configured(self, folder: Path, _checked: bool = False) -> None:
+        self.show_plan(folder)
+
+    def open_configured(self) -> None:
+        """Start with the plan of the configured folder, or ask which one if there are several."""
+        if self._thread is not None or not self._configured or not self.isVisible():
+            return
+        if len(self._configured) == 1:
+            self.show_plan(self._configured[0])
+            return
+        self.configured.setFocus()
+        self._say(
+            f"Choose one of your {len(self._configured)} configured folders, or any other, to see "
+            "what ordo would do with each file. A file moves only when you approve its move."
+        )
 
     # Working out the plan ----------------------------------------------------
 
@@ -402,7 +457,8 @@ class PlanWindow(QWidget):
 
     def _ended(self, summary: PlanSummary | None, failure: str) -> None:
         self._let_go()
-        moving_on = self.focusWidget() in (None, self.cancel, self.choose)
+        moving_on = self.focusWidget() in (None, self.cancel, self.choose, self.configured)
+        self._incomplete = summary is None or summary.cancelled
         self.cancel.hide()
         if self.model.rows:
             if not self.table.currentIndex().isValid():
@@ -424,6 +480,7 @@ class PlanWindow(QWidget):
 
     def _offer_other_views(self, on: bool) -> None:
         self.choose.setEnabled(on)
+        self.configured.setEnabled(on)
         self.switch.setEnabled(on)
 
     # Approving and rejecting -------------------------------------------------
@@ -437,7 +494,7 @@ class PlanWindow(QWidget):
         button = QPushButton(text)
 
         def aim() -> None:
-            self._aimed[button] = self._selected()
+            self._aimed[button] = selected_rows(self.table)
             if approve and not self._warning_is_readable():
                 del self._aimed[button]
                 self._say(
@@ -456,17 +513,46 @@ class PlanWindow(QWidget):
         button.clicked.connect(settle_it)
         return button
 
-    def _selected(self) -> list[int]:
-        """The numbers of the selected rows, from the top."""
-        selection = self.table.selectionModel().selection()
-        parts = [selection.at(number) for number in range(selection.count())]
-        return sorted({row for part in parts for row in range(part.top(), part.bottom() + 1)})
+    def _select_all(self) -> None:
+        """Select every move that Approve takes together with others, and say what is left out."""
+        rows = self.model.rows
+        group = Group(dict(enumerate(rows)), approve=True)
+        nothing = len(rows) - len(group.rows) - len(group.alone)
+        left = [
+            group.left_out,
+            f"Nothing to approve: {nothing}." if nothing else "",
+            "The plan is not complete, so the folder may have more files than this list."
+            if self._incomplete
+            else "",
+        ]
+        self.table.setFocus()
+        if group.rows:
+            self._select(list(group.rows))
+            said = f"Selected {len(group.rows)} of the {len(rows)} files in the list."
+            if self.table.verticalScrollBar().maximum() > 0:
+                said += " Scroll to see them all."
+        else:
+            said = "Nothing was selected: no move here can be approved together with others."
+        self._say(" ".join(part for part in (said, *left) if part))
+
+    def _select(self, numbers: list[int]) -> None:
+        """Select these rows, in ascending order, and no other."""
+        selection = QItemSelection()
+        first = numbers[0]
+        for number, after in zip(numbers, [*numbers[1:], -1], strict=True):
+            if after != number + 1:
+                selection.select(self.model.index(first, 0), self.model.index(number, 0))
+                first = after
+        flags = QItemSelectionModel.SelectionFlag
+        chosen = self.table.selectionModel()
+        chosen.setCurrentIndex(self.model.index(numbers[0], 0), flags.NoUpdate)
+        chosen.select(selection, flags.ClearAndSelect | flags.Rows)
 
     def _settle(self, number: int, *, approve: bool) -> None:
         if self._thread is not None:
             return
         row = self.model.rows[number]
-        if self.focusWidget() in (None, self.approve, self.reject):
+        if self.focusWidget() in (None, self.approve, self.reject, self.select_all):
             self.table.setFocus()  # the buttons are off for now, and it leads on
         self._offer_other_views(False)
         self._say(
@@ -494,21 +580,33 @@ class PlanWindow(QWidget):
         group = Group({number: self.model.rows[number] for number in numbers}, approve=approve)
         if self._thread is not None or not group.rows:
             return
-        if self.focusWidget() in (None, self.approve, self.reject):
+        if self.focusWidget() in (None, self.approve, self.reject, self.select_all):
             self.table.setFocus()
+        self._start_group(
+            group,
+            "Checking and moving" if approve else "Rejecting the moves of",
+            then=self._group_ended,
+        )
+
+    def _start_group(
+        self, group: Group | UndoGroup, doing: str, *, then: Callable[[str], None]
+    ) -> None:
         self._offer_other_views(False)
         self.cancel.setText(_STOP)
         self.cancel.show()
-        doing = "Checking and moving" if approve else "Rejecting the moves of"
         self._say(f"{doing} {len(group.rows)} files…")
         thread = _GroupThread(self._context, group, self)
+        undoing = isinstance(group, UndoGroup)
         thread.progress.connect(partial(self._at_file, doing, len(group.rows)))
-        thread.row.connect(self.model.replace)
-        thread.ended.connect(self._group_ended)
+        thread.row.connect(self.history.model.replace if undoing else self.model.replace)
+        thread.ended.connect(then)
         self._thread = thread
         self.report = ""
         self._show_answers()
-        self.history.switch_off("Undo is off until ordo is done with the files you selected.")
+        self.history.switch_off(
+            "Undo is off until ordo is done with the files you selected. "
+            "Stop finishes the current one and leaves the rest as they are."
+        )
         thread.start()
 
     def _at_file(self, doing: str, total: int, number: int, name: str) -> None:
@@ -530,8 +628,9 @@ class PlanWindow(QWidget):
             self._say(f"{failure} {group.summary()}".lstrip())
 
     def _show_answers(self) -> None:
-        """Turn the two buttons on or off, and say what they do or why they are off."""
-        selected = self._selected()
+        """Turn the buttons on or off, and say what they do or why they are off."""
+        self.select_all.setEnabled(self._thread is None and bool(self.model.rows))
+        selected = selected_rows(self.table)
         if len(selected) > 1:
             self._show_group_answers(selected)
             return
@@ -567,7 +666,7 @@ class PlanWindow(QWidget):
             hint = "The other buttons are off until the plan is complete. Cancel ends it early."
         elif not self.model.rows:
             hint = "Approve and Reject are off because there is no plan."
-        elif not self._selected():
+        elif not selected_rows(self.table):
             hint = "Approve and Reject are off until you select a file."
         self.hint.setText(hint)
         if not self.history.isHidden():
@@ -621,7 +720,8 @@ class PlanWindow(QWidget):
             self._back_to_plan()
 
     def _show_view(self, *, history: bool) -> None:
-        for widget in (self.table, self.approve, self.reject, self.hint, self.details):
+        answers = (self.approve, self.reject, self.select_all, self.hint)
+        for widget in (self.table, *answers, self.details):
             widget.setHidden(history)
         self.history.setHidden(not history)
         self.switch.setText(_TO_PLAN if history else _TO_HISTORY)
@@ -661,12 +761,19 @@ class PlanWindow(QWidget):
             self.table.setFocus()
         self._say(self._said_of_plan)
 
-    def _undo(self, number: int) -> None:
+    def _undo(self, numbers: list[int]) -> None:
         if self._thread is not None:
             return
-        row = self.history.model.rows[number]
+        rows = {number: self.history.model.rows[number] for number in numbers}
         if self.focusWidget() in (None, self.history.undo):
             self.history.table.setFocus()  # the button is off for now
+        if len(rows) > 1:
+            group = UndoGroup(rows)
+            if group.rows:
+                self._start_group(group, "Putting back", then=self._undo_group_ended)
+            return
+        ((number, row),) = rows.items()
+        self.report = ""
         self._undoing = number, row
         self._say(f"Putting {row.name} back…")
         self._work_on_history(
@@ -683,14 +790,32 @@ class PlanWindow(QWidget):
         self._let_go()
         if undone is not None and self._undoing is not None:
             self.history.model.replace(self._undoing[0], undone.row)
-            if undone.row.state == "undone" and self.model.rows:
-                self._said_of_plan = (
-                    "A file was put back after this plan was made. "
-                    "Choose the folder again for a new plan."
-                )
+            if undone.row.state == "undone":
+                self._plan_is_old()
         self._undoing = None
         self.history.switch_off("")
         self._say(undone.message if undone is not None else failure)
+
+    def _undo_group_ended(self, failure: str) -> None:
+        group = self.group
+        self._let_go()
+        if self.focusWidget() in (None, self.cancel):
+            self.history.table.setFocus()
+        self.cancel.hide()
+        self.history.switch_off("")
+        if isinstance(group, UndoGroup):
+            if group.back:
+                self._plan_is_old()
+            self.report = group.report()
+            self.history.details.setPlainText(self.report)
+            self._say(f"{failure} {group.summary()}".lstrip())
+
+    def _plan_is_old(self) -> None:
+        if self.model.rows:
+            self._said_of_plan = (
+                "A file was put back after this plan was made. "
+                "Choose the folder again for a new plan."
+            )
 
     def _work_on_history(
         self,
@@ -712,7 +837,7 @@ class PlanWindow(QWidget):
 
     def _show_details(self) -> None:
         self._show_answers()
-        selected = self._selected()
+        selected = selected_rows(self.table)
         if not selected:
             self.details.clear()
             return
@@ -784,7 +909,10 @@ def _contents(history: History) -> str:
             f"The newest {len(history.rows)} operations of the history. For an older one, use "
             "ordo history and ordo undo in the terminal."
         )
-    return f"{message} Undo puts the file of the selected one back, if there is a way."
+    return (
+        f"{message} Undo puts the files of the selected ones back, if there is a way. "
+        "Select several with Shift or Ctrl."
+    )
 
 
 @contextmanager
@@ -851,6 +979,11 @@ def show_problem(what: str, advice: str) -> None:
 
 def _finishing(window: PlanWindow) -> str:
     """What the window is in the middle of, for the terminal."""
+    if isinstance(window.group, UndoGroup):
+        return (
+            "the undo of the current file, and leaves the others as they are. "
+            f"After Ctrl+C, run ordo undo {window.undoing}."
+        )
     if window.group is not None:
         return "the current file, and leaves the others as they are. After Ctrl+C, run ordo doctor."
     if window.settling:
@@ -887,6 +1020,8 @@ def run_window(context: AppContext, *, set_up: bool = False) -> int:
     window.show()
     if look_at is not None:
         window.show_plan(look_at)
+    elif not set_up:  # then somebody else made the configuration a moment ago
+        QTimer.singleShot(0, window.open_configured)  # the window comes first
     with _closing_on_interrupt(app):
         code = int(app.exec())
         # From here on Ctrl+C ends the process.  An exception instead would leave

@@ -28,6 +28,7 @@ __all__ = [
     "hint_label",
     "list_of",
     "message_label",
+    "selected_rows",
 ]
 
 _DETAIL_LINES = 8
@@ -111,6 +112,13 @@ def list_of(
     for column, width in enumerate(widths):
         table.setColumnWidth(column, width)
     return table
+
+
+def selected_rows(table: QTableView) -> list[int]:
+    """The numbers of the selected rows, from the top."""
+    selection = table.selectionModel().selection()
+    parts = [selection.at(number) for number in range(selection.count())]
+    return sorted({row for part in parts for row in range(part.top(), part.bottom() + 1)})
 
 
 def message_label() -> QLabel:
